@@ -54,8 +54,12 @@ struct LibrariesPage: View {
     @EnvironmentObject private var state: AppState
 
     @State private var sections: [LibrarySection] = []
-    /// 「我的媒体」的管理面板：排序 / 改名 / 隐藏。
-    @State private var managingLibraries = false
+    /// 「我的媒体」的库卡清单。自检 `DVPLAYER_MY_MEDIA=1` 直接打开。
+    @State private var showingMyMediaWall =
+        ProcessInfo.processInfo.environment["DVPLAYER_MY_MEDIA"] == "1"
+    /// 「我的媒体」的管理面板。自检 `DVPLAYER_MANAGE_MEDIA=1` 直接打开。
+    @State private var managingLibraries =
+        ProcessInfo.processInfo.environment["DVPLAYER_MANAGE_MEDIA"] == "1"
     /// 载入 sections 时的配置版本：用户在面板里改过就重拉。
     @State private var loadedHomeLibraryRevision = -1
     /// 正在随机挑选的库 id：按钮转圈 + 挡住连点（nil = 没在挑）。
@@ -158,6 +162,9 @@ struct LibrariesPage: View {
                            refreshToken: browseRefresh,
                            onBack: { self.browseTarget = nil },
                            onOpen: { self.detailId = $0 })
+                    .transition(.opacity)
+            } else if showingMyMediaWall {
+                myMediaWall
                     .transition(.opacity)
             } else {
                 home
@@ -835,13 +842,124 @@ struct LibrariesPage: View {
 
     // MARK: - 我的媒体
 
+    /// 库卡：首页一行和整页清单共用。
+    private func libraryCard(_ section: LibrarySection,
+                             width: CGFloat = 420,
+                             height: CGFloat = 220) -> some View {
+        LibraryCard(library: section.library,
+                    arts: section.items.prefix(3)
+                        .compactMap(\.posterPath)
+                        .filter { !$0.isEmpty }
+                        .map { Optional($0) },
+                    displayTitle: section.title,
+                    width: width,
+                    height: height,
+                    onShuffle: state.settings.libraryShuffle ? {
+                        shufflePlay(section.library.id)
+                    } : nil,
+                    isShuffling: shufflingLibrary == section.library.id) {
+            browseTarget = BrowseTarget(id: section.library.id,
+                                        title: section.title,
+                                        isLibrary: true)
+        }
+    }
+
+    /// 「我的媒体」整页：所有可见库的库卡清单，卡片比首页一行小。
+    private var myMediaWall: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button { showingMyMediaWall = false } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("返回首页")
+
+                Text("我的媒体")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+
+                Spacer()
+
+                if !renderedSections.isEmpty {
+                    Text("\(renderedSections.count) 个")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.faint)
+                        .padding(.trailing, 6)
+                }
+
+                if !rawLibraries.isEmpty {
+                    Button("管理") { managingLibraries = true }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .contentShape(Rectangle())
+                }
+            }
+            .padding(.leading, state.contentLeading)
+            .padding(.trailing, Theme.pageMargin)
+            .frame(height: 56)
+
+            Rectangle().fill(Theme.line).frame(height: 1)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {
+                    if renderedSections.isEmpty, !loading {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(visibleLibraries.isEmpty
+                                 ? "所有媒体库都已隐藏"
+                                 : "还没有可显示的媒体库")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Theme.muted)
+                            if !rawLibraries.isEmpty {
+                                Button("管理媒体库") { managingLibraries = true }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .padding(.top, 40)
+                    } else if renderedSections.isEmpty {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(.top, 40)
+                    }
+
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 280, maximum: 280),
+                                           spacing: 16, alignment: .leading)],
+                        alignment: .leading,
+                        spacing: 16
+                    ) {
+                        ForEach(renderedSections) { section in
+                            libraryCard(section, width: 280, height: 147)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 18)
+                .padding(.leading, state.contentLeading)
+                .padding(.trailing, Theme.pageMargin)
+                .padding(.bottom, 32)
+            }
+        }
+        // 首页 hero 是沉浸式的，普通页要自己让出全局顶栏。
+        .padding(.top, Theme.topBarHeight)
+        .background(Theme.bg)
+    }
+
     /// 「我的媒体」：每库一张拼图卡（库封面优先，没封面拼最近三张海报），
     /// 点卡片进库内网格。排在横幅和继续观看之间，和 Windows 一致。
     private var librariesBlock: some View {
         VStack(alignment: .leading, spacing: 11) {
             SectionTitle(text: "我的媒体",
                          trailing: rawLibraries.isEmpty ? nil : "\(rawLibraries.count)") {
-                managingLibraries = true
+                showingMyMediaWall = true
             }
 
             if visibleLibraries.isEmpty {
@@ -874,27 +992,9 @@ struct LibrariesPage: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 420, maximum: 420),
-                                             spacing: 16, alignment: .leading)],
-                          alignment: .leading, spacing: 16) {
-                    ForEach(renderedSections) { section in
-                        // 和 Windows 一样只用有海报的前三张：不过滤的话，
-                        // 缺海报的那一格会画成一块渐变占位，拼图看起来是断的。
-                        LibraryCard(library: section.library,
-                                    arts: section.items.prefix(3)
-                                        .compactMap(\.posterPath)
-                                        .filter { !$0.isEmpty }
-                                        .map { Optional($0) },
-                                    displayTitle: section.title,
-                                    onShuffle: state.settings.libraryShuffle ? {
-                                        shufflePlay(section.library.id)
-                                    } : nil,
-                                    isShuffling: shufflingLibrary == section.library.id) {
-                            browseTarget = BrowseTarget(id: section.library.id,
-                                                        title: section.title,
-                                                        isLibrary: true)
-                        }
-                    }
+                // 首页只留一行预览，箭头打开整页库卡清单。
+                HorizontalRow(items: renderedSections, itemWidth: 436, spacing: 16) { section in
+                    libraryCard(section)
                 }
             }
         }

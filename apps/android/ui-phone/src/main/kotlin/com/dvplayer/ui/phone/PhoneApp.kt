@@ -67,6 +67,8 @@ sealed interface PhoneRoute {
     data class Category(val sourceId: String, val libraryId: String, val title: String) : PhoneRoute
     data class Detail(val itemId: String) : PhoneRoute
     data class MyMedia(val sourceId: String) : PhoneRoute
+    /** 「我的媒体」的排序 / 改名 / 隐藏管理页。 */
+    data class ManageMedia(val sourceId: String) : PhoneRoute
 }
 
 private val PhoneTabs = listOf(
@@ -372,7 +374,22 @@ private fun MediaHost(
             onOpenWatch = onOpenWatch,
         )
 
-        is PhoneRoute.MyMedia -> MyMediaScreen(
+        is PhoneRoute.MyMedia -> SourceHomeScreen(
+            repo = repo,
+            sourceId = route.sourceId,
+            homePrefs = homePrefs,
+            onPlay = onPlay,
+            onOpenCategory = { libId, title -> stack.add(PhoneRoute.Category(route.sourceId, libId, title)) },
+            onOpenDetail = { stack.add(PhoneRoute.Detail(it)) },
+            onOpenSwitcher = onOpenSwitcher,
+            onOpenMyMedia = { stack.add(PhoneRoute.ManageMedia(route.sourceId)) },
+            onOpenWatch = onOpenWatch,
+            myMediaMode = true,
+            onBack = { stack.removeAt(stack.lastIndex) },
+            onManageMedia = { stack.add(PhoneRoute.ManageMedia(route.sourceId)) },
+        )
+
+        is PhoneRoute.ManageMedia -> MyMediaScreen(
             repo = repo,
             prefs = homePrefs,
             sourceId = route.sourceId,

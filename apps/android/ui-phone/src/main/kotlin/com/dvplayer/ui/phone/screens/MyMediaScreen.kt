@@ -63,7 +63,7 @@ private val RowHeight = 68.dp
 private val RowGap = 8.dp
 
 /**
- * 「我的媒体」：首页那个箭头展开后的完整列表。
+ * 「我的媒体」库卡清单右上角「管理」打开的排序 / 改名 / 隐藏页。
  *
  * 浏览态点行进库；编辑态拖动 `≡` 排序、点名称改名、行尾眼睛控制是否出现在首页。
  * 改动即时保存，没有「保存 / 取消」。全部隐藏的库留在底部「已隐藏」组里，
@@ -109,7 +109,7 @@ fun MyMediaScreen(
     ) {
         item {
             ScreenHeader(
-                title = "我的媒体",
+                title = "管理我的媒体",
                 onBack = onBack,
                 subtitle = if (editing) "拖动 ≡ 排序 · 点名称改名" else null,
             ) {

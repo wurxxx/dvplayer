@@ -1,7 +1,7 @@
 import SwiftUI
 import DvCore
 
-/// 首页「我的媒体 ›」展开的管理面板。
+/// 「我的媒体」库卡清单右上角「管理」打开的管理面板。
 ///
 /// 浏览态点行进库；编辑态用上下箭头排序、点名称改名、眼睛控制是否出现在首页。
 /// 桌面用箭头按钮而不是拖拽：鼠标下逐个点更准，也不必为 WPF / SwiftUI 各写一套
@@ -55,7 +55,7 @@ struct MyMediaSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("我的媒体")
+            Text("管理我的媒体")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.text)
 

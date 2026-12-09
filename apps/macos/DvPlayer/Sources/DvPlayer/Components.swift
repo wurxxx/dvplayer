@@ -315,6 +315,9 @@ struct LibraryCard: View {
     let arts: [String?]
     /// 用户起的显示名；nil = 服务器原名。别名已经清洗过，这里不再过 clean。
     var displayTitle: String? = nil
+    /// 卡片尺寸；首页一行 420×220，「我的媒体」整页用更小的 280×147。
+    var width: CGFloat = 420
+    var height: CGFloat = 220
     /// 随机播放按钮（设置开关开了才传）；放在卡片主 Button 外面，不跟它抢点击。
     var onShuffle: (() -> Void)? = nil
     /// 正在挑选中：按钮换成转圈指示器，用户知道点上了、也不用再点。
@@ -346,18 +349,18 @@ struct LibraryCard: View {
 
                     LinearGradient(colors: [.clear, Color.black.opacity(0.85)],
                                    startPoint: .top, endPoint: .bottom)
-                        .frame(height: 96)
+                        .frame(height: height * 0.436)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
 
                     Text(titleText)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: max(12, height * 0.064), weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.95))
                         .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 13)
+                        .padding(.horizontal, width * 0.033)
+                        .padding(.bottom, height * 0.059)
                 }
-                .frame(width: 420, height: 220)
+                .frame(width: width, height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
             }

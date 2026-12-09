@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dvplayer.core.ListQuery
@@ -112,10 +113,15 @@ fun SourceHomeScreen(
     onOpenDetail: (String) -> Unit,
     /** 左上角「源名 ▾」点开：由上层弹出整个窗口的切换面板。 */
     onOpenSwitcher: () -> Unit,
-    /** 「我的媒体 ›」：看全部库，同时是排序 / 改名 / 隐藏的入口。 */
+    /** 「我的媒体 ›」：打开全部库的斜切拼图卡清单。 */
     onOpenMyMedia: () -> Unit,
     /** 「继续观看 ›」：切到观看记录页。 */
     onOpenWatch: () -> Unit,
+    /** 库卡清单模式：隐藏 hero / 继续观看 / 库入口卡。 */
+    myMediaMode: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    /** 清单右上角「管理」。 */
+    onManageMedia: () -> Unit = {},
 ) {
     val p = DvTheme.palette
     // Hero 和桌面一样是一组（跨库挑带图的条目），底部圆点切换 + 定时轮播。
@@ -139,6 +145,11 @@ fun SourceHomeScreen(
     val libTitles = remember(resolved) { resolved.associate { it.library.id to it.title } }
     val hiddenCount = remember(resolved) { resolved.count { it.hidden } }
     val libIds = remember(libs) { libs.map { it.id } }
+    // 库卡清单一行两张：按窗口宽度二分，卡片比首页那一行小。
+    val windowWidthDp = LocalDvWindow.current.width.value
+    val wallGap = 8.dp
+    val wallCardWidth = ((windowWidthDp - DvSpace.Gutter.value * 2 - wallGap.value) / 2f)
+        .coerceIn(120f, 300f).dp
 
     // 别名已经是用户起好的名字，不再过一次文件名清洗；只有没别名时才回退到 cleanTitle。
     fun titleOf(lib: MediaLibrary): String = libTitles[lib.id] ?: cleanTitle(lib.title)
@@ -223,6 +234,31 @@ fun SourceHomeScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = TabReserve),
         ) {
+            if (myMediaMode) {
+                item {
+                    ScreenHeader(
+                        title = "我的媒体",
+                        onBack = onBack,
+                        subtitle = "${libs.size} 个媒体库",
+                        modifier = Modifier.padding(
+                            start = DvSpace.Gutter, end = DvSpace.Gutter,
+                            top = 8.dp, bottom = 4.dp,
+                        ),
+                    ) {
+                        Text(
+                            "管理",
+                            style = DvType.Caption,
+                            color = p.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .clickableNoRipple { onManageMedia() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            if (!myMediaMode) {
             // 顶部大图：和详情页同一套「上半清晰、往下渐模糊」，标题压在图的下沿。
             item {
                 val hero = heroes.getOrNull(heroIndex) ?: heroes.firstOrNull()
@@ -518,13 +554,14 @@ fun SourceHomeScreen(
 
                 }
             }
+            }
 
             if (!loaded) {
                 // 首屏数据（继续观看 / 我的媒体 / 每库第一行）要按库逐个请求，
                 // 慢的时候会空好几秒：先按真实版式铺骨架，数据回来位置不跳。
                 item { HomeSkeleton(libs) }
             } else {
-                if (watches.isNotEmpty()) {
+                if (!myMediaMode && watches.isNotEmpty()) {
                     item {
                         SectionHeader(
                             "继续观看",
@@ -552,7 +589,7 @@ fun SourceHomeScreen(
                     }
                 }
 
-                if (allLibs.isNotEmpty()) {
+                if (!myMediaMode && allLibs.isNotEmpty()) {
                     item {
                         SectionHeader(
                             "我的媒体",
@@ -582,32 +619,69 @@ fun SourceHomeScreen(
                     }
                 }
 
-                // 每个库一行（参考图里的「影视 2416 ›」）：不再放一条笼统的「最近添加」。
-                libs.forEach { lib ->
-                    val row = libRows[lib.id].orEmpty()
-                    if (row.isEmpty()) return@forEach
-                    val count = repo.counts[lib.id]?.takeIf { it > 0 } ?: row.size.toLong()
-                    val title = titleOf(lib)
-
-                    item(key = "lib-header-${lib.id}") {
-                        SectionHeader(
-                            title,
-                            trailing = "$count",
-                            onTrailing = { onOpenCategory(lib.id, title) },
-                            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-                        )
+                if (myMediaMode) {
+                    if (libs.isEmpty() && hiddenCount > 0) {
+                        item { AllLibrariesHidden(hiddenCount, onManageMedia) }
                     }
-                    item(key = "lib-row-${lib.id}") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = DvSpace.Gutter),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            itemsIndexed(row, key = { _, it -> it.id }) { index, item ->
-                                PosterCard(
-                                    item = item,
-                                    onClick = { onOpenDetail(item.id) },
-                                    modifier = Modifier.appearStagger(index),
-                                )
+                    if (libs.isEmpty() && hiddenCount == 0) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(32.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text("这个源还没有媒体库", style = DvType.Caption, color = p.faint)
+                            }
+                        }
+                    }
+                    libs.chunked(2).forEach { pair ->
+                        item(key = "my-media-row-${pair.first().id}") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = DvSpace.Gutter, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(wallGap),
+                            ) {
+                                pair.forEach { lib ->
+                                    LibraryCard(
+                                        title = titleOf(lib),
+                                        arts = libArts[lib.id].orEmpty(),
+                                        cardWidth = wallCardWidth,
+                                        cardHeight = wallCardWidth * 0.5f,
+                                        onClick = { onOpenCategory(lib.id, titleOf(lib)) },
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 每个库一行（参考图里的「影视 2416 ›」）：不再放一条笼统的「最近添加」。
+                    libs.forEach { lib ->
+                        val row = libRows[lib.id].orEmpty()
+                        if (row.isEmpty()) return@forEach
+                        val count = repo.counts[lib.id]?.takeIf { it > 0 } ?: row.size.toLong()
+                        val title = titleOf(lib)
+
+                        item(key = "lib-header-${lib.id}") {
+                            SectionHeader(
+                                title,
+                                trailing = "$count",
+                                onTrailing = { onOpenCategory(lib.id, title) },
+                                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+                            )
+                        }
+                        item(key = "lib-row-${lib.id}") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = DvSpace.Gutter),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(row, key = { _, it -> it.id }) { index, item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.id) },
+                                        modifier = Modifier.appearStagger(index),
+                                    )
+                                }
                             }
                         }
                     }
@@ -616,7 +690,9 @@ fun SourceHomeScreen(
                 // 「这个源里还没有内容」只在真的任何一行都没有内容时出现：
                 // 本地源常常没有带图的条目（heroes 为空），但列表里是有东西的。
                 // 全部隐藏是另一回事，上面已经有恢复入口。
-                if (watches.isEmpty() && libs.isNotEmpty() && libRows.values.all { it.isEmpty() }) {
+                if (!myMediaMode && watches.isEmpty() && libs.isNotEmpty() &&
+                    libRows.values.all { it.isEmpty() }
+                ) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                             Text("这个源里还没有内容", style = DvType.Caption, color = p.faint)
@@ -634,13 +710,15 @@ fun SourceHomeScreen(
 private fun LibraryCard(
     title: String,
     arts: List<String>,
+    cardWidth: Dp = 232.dp,
+    cardHeight: Dp = 126.dp,
     onClick: () -> Unit,
 ) {
     val p = DvTheme.palette
     Box(
         modifier = Modifier
-            .width(232.dp)
-            .height(126.dp)
+            .width(cardWidth)
+            .height(cardHeight)
             .clip(RoundedCornerShape(14.dp))
             .clickableNoRipple(onClick),
     ) {
