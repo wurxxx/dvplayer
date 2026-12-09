@@ -26,7 +26,7 @@ enum class DvGlyph {
     Media, Watch, Search, Settings,
     Back, ChevronRight, ChevronDown, More, Refresh, Plus,
     Heart, HeartFilled, CheckCircle, Check, Restart,
-    Audio, Subtitle, Trakt, Grid, ListRows, Filter, Sort, Play,
+    Audio, Subtitle, Trakt, Grid, ListRows, Eye, EyeOff, Filter, Sort, Play,
     Folder, Star, Link,
 }
 
@@ -226,6 +226,16 @@ private fun DrawScope.drawGlyph(glyph: DvGlyph, c: Color, u: Float, stroke: Stro
             val y = 0.26f + i * 0.24f
             drawCircle(c, u * 0.05f, Offset(u * 0.22f, u * y))
             line(0.38f, y, 0.80f, y, stroke.width * 0.9f)
+        }
+        DvGlyph.Eye, DvGlyph.EyeOff -> {
+            path {
+                moveTo(u * 0.10f, u * 0.50f)
+                cubicTo(u * 0.28f, u * 0.26f, u * 0.72f, u * 0.26f, u * 0.90f, u * 0.50f)
+                cubicTo(u * 0.72f, u * 0.74f, u * 0.28f, u * 0.74f, u * 0.10f, u * 0.50f)
+                close()
+            }
+            drawCircle(c, u * 0.115f, Offset(u * 0.50f, u * 0.50f), style = stroke)
+            if (glyph == DvGlyph.EyeOff) line(0.16f, 0.18f, 0.84f, 0.82f)
         }
         DvGlyph.Filter -> path {
             moveTo(u * 0.18f, u * 0.26f)

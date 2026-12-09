@@ -313,6 +313,8 @@ struct ContinueCard: View {
 struct LibraryCard: View {
     let library: MediaLibrary
     let arts: [String?]
+    /// 用户起的显示名；nil = 服务器原名。别名已经清洗过，这里不再过 clean。
+    var displayTitle: String? = nil
     /// 随机播放按钮（设置开关开了才传）；放在卡片主 Button 外面，不跟它抢点击。
     var onShuffle: (() -> Void)? = nil
     /// 正在挑选中：按钮换成转圈指示器，用户知道点上了、也不用再点。
@@ -320,6 +322,7 @@ struct LibraryCard: View {
     var onTap: () -> Void
 
     private var columns: Int { max(1, min(3, arts.count)) }
+    private var titleText: String { displayTitle ?? library.title }
     private var cover: String? {
         guard let poster = library.posterPath, !poster.isEmpty else { return nil }
         return poster
@@ -331,12 +334,12 @@ struct LibraryCard: View {
                 ZStack(alignment: .bottomLeading) {
                     HStack(spacing: 0) {
                         if let cover {
-                            PosterImage(path: cover, title: library.title)
+                            PosterImage(path: cover, title: titleText)
                         } else if arts.isEmpty {
                             Palette.gradient(for: library.id)
                         } else {
                             ForEach(Array(arts.enumerated()), id: \.offset) { _, art in
-                                PosterImage(path: art, title: library.title)
+                                PosterImage(path: art, title: titleText)
                             }
                         }
                     }
@@ -347,7 +350,7 @@ struct LibraryCard: View {
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
 
-                    Text(library.title)
+                    Text(titleText)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.95))
                         .lineLimit(1)

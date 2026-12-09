@@ -5,6 +5,8 @@ import DvCore
 /// 一个媒体库的首页数据：库本身 + 第一页条目（用来铺横向行）。
 struct LibrarySection: Identifiable {
     let library: MediaLibrary
+    /// 解析后的显示名（用户别名或清洗过的服务器原名）。
+    let title: String
     var items: [MediaItem]
     /// 库里条目总数（分页接口给的 total），标题右侧显示，和 Windows 的「数量 ›」一致。
     var total: Int
@@ -52,6 +54,10 @@ struct LibrariesPage: View {
     @EnvironmentObject private var state: AppState
 
     @State private var sections: [LibrarySection] = []
+    /// 「我的媒体」的管理面板：排序 / 改名 / 隐藏。
+    @State private var managingLibraries = false
+    /// 载入 sections 时的配置版本：用户在面板里改过就重拉。
+    @State private var loadedHomeLibraryRevision = -1
     /// 正在随机挑选的库 id：按钮转圈 + 挡住连点（nil = 没在挑）。
     @State private var shufflingLibrary: String?
     @State private var heroes: [HeroItem] = []
@@ -109,6 +115,31 @@ struct LibrariesPage: View {
             .map { $0 }
     }
 
+    /// 当前范围的全量库（含已隐藏）；首页只渲染其中未隐藏的。
+    private var rawLibraries: [MediaLibrary] {
+        isAll ? state.libraries : state.libraries(of: state.scope)
+    }
+
+    private var resolvedLibraries: [ResolvedHomeLibrary] {
+        HomeLibraries.resolveGrouped(rawLibraries, config: state.settings.homeLibraries)
+    }
+
+    private var visibleLibraries: [ResolvedHomeLibrary] {
+        resolvedLibraries.filter { !$0.hidden }
+    }
+
+    /// 用当前配置（顺序 / 别名 / 隐藏）投影已加载的 sections：
+    /// 面板里改完立刻生效，不用等网络回来；新取消隐藏的库等重拉后再出现。
+    private var renderedSections: [LibrarySection] {
+        let byId = Dictionary(sections.map { ($0.library.id, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        return visibleLibraries.compactMap { item in
+            guard let section = byId[item.id] else { return nil }
+            return LibrarySection(library: item.library, title: item.title,
+                                  items: section.items, total: section.total)
+        }
+    }
+
     private var currentHero: HeroItem? {
         heroes.indices.contains(heroIndex) ? heroes[heroIndex] : heroes.first
     }
@@ -149,8 +180,15 @@ struct LibrariesPage: View {
         }
         // 库列表是 refresh() 里后到的：核心就绪那一刻它可能还是空的。
         // 只按 core 是否为空重载，会先画出一个空首页，之后 libraries 到了也不再拉。
-        .task(id: "\(state.scope)|\(state.core == nil)|\(state.libraries.count)|\(state.homeRefreshSerial)") {
+        .task(id: "\(state.scope)|\(state.core == nil)|\(state.libraries.count)|\(state.homeRefreshSerial)|\(state.homeLibraryRevision)") {
             await load()
+        }
+        .sheet(isPresented: $managingLibraries) {
+            MyMediaSheet(scope: state.scope, isAll: isAll) { library, title in
+                managingLibraries = false
+                browseTarget = BrowseTarget(id: library.id, title: title, isLibrary: true)
+            }
+            .environmentObject(state)
         }
         .task(id: heroes.count) { await rotateHero() }
         // 截图巡检：`DVPLAYER_HERO_NEXT=N` 自动点 N 次「下一张」，验证翻页连续。
@@ -182,7 +220,8 @@ struct LibrariesPage: View {
                     }
 
                     // 「我的媒体」拼图卡：和 Windows 一样排在横幅和继续观看之间。
-                    if !sections.isEmpty {
+                    // 全部隐藏时也要留着栏目头，否则用户再也点不到「管理」。
+                    if !rawLibraries.isEmpty {
                         librariesBlock
                     }
 
@@ -190,13 +229,14 @@ struct LibrariesPage: View {
                         continueBlock
                     }
 
-                    ForEach(sections) { section in
+                    ForEach(renderedSections) { section in
                         sectionBlock(section)
                     }
 
                     // 首屏还没内容：连接中 / 正在读库时只留中间的加载动画，
                     // 不要同时压一张「接入第一个媒体库」的引导卡。
                     if continueRecords.isEmpty, heroes.isEmpty, sections.isEmpty,
+                       rawLibraries.isEmpty,
                        !loading, emptyHint == nil, !awaitingLibraries {
                         emptyArea
                             .padding(.top, 24)
@@ -800,26 +840,60 @@ struct LibrariesPage: View {
     private var librariesBlock: some View {
         VStack(alignment: .leading, spacing: 11) {
             SectionTitle(text: "我的媒体",
-                         trailing: sections.isEmpty ? nil : "\(sections.count)")
+                         trailing: rawLibraries.isEmpty ? nil : "\(rawLibraries.count)") {
+                managingLibraries = true
+            }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 420, maximum: 420),
-                                         spacing: 16, alignment: .leading)],
-                      alignment: .leading, spacing: 16) {
-                ForEach(sections) { section in
-                    // 和 Windows 一样只用有海报的前三张：不过滤的话，
-                    // 缺海报的那一格会画成一块渐变占位，拼图看起来是断的。
-                    LibraryCard(library: section.library,
-                                arts: section.items.prefix(3)
-                                    .compactMap(\.posterPath)
-                                    .filter { !$0.isEmpty }
-                                    .map { Optional($0) },
-                                onShuffle: state.settings.libraryShuffle ? {
-                                    shufflePlay(section.library.id)
-                                } : nil,
-                                isShuffling: shufflingLibrary == section.library.id) {
-                        browseTarget = BrowseTarget(id: section.library.id,
-                                                    title: MediaText.clean(section.library.title),
-                                                    isLibrary: true)
+            if visibleLibraries.isEmpty {
+                // 全隐藏时不能把栏目一起藏掉：这里必须留一个恢复入口。
+                Button { managingLibraries = true } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("媒体库已全部隐藏")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                            Text("\(rawLibraries.count) 个媒体库不在首页显示")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        Spacer()
+                        Text("管理")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.accent)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .stroke(Theme.line, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 420, maximum: 420),
+                                             spacing: 16, alignment: .leading)],
+                          alignment: .leading, spacing: 16) {
+                    ForEach(renderedSections) { section in
+                        // 和 Windows 一样只用有海报的前三张：不过滤的话，
+                        // 缺海报的那一格会画成一块渐变占位，拼图看起来是断的。
+                        LibraryCard(library: section.library,
+                                    arts: section.items.prefix(3)
+                                        .compactMap(\.posterPath)
+                                        .filter { !$0.isEmpty }
+                                        .map { Optional($0) },
+                                    displayTitle: section.title,
+                                    onShuffle: state.settings.libraryShuffle ? {
+                                        shufflePlay(section.library.id)
+                                    } : nil,
+                                    isShuffling: shufflingLibrary == section.library.id) {
+                            browseTarget = BrowseTarget(id: section.library.id,
+                                                        title: section.title,
+                                                        isLibrary: true)
+                        }
                     }
                 }
             }
@@ -852,7 +926,9 @@ struct LibrariesPage: View {
     private var continueBlock: some View {
         VStack(alignment: .leading, spacing: 11) {
             SectionTitle(text: "继续观看",
-                         trailing: continueRecords.isEmpty ? nil : "\(continueRecords.count)")
+                         trailing: continueRecords.isEmpty ? nil : "\(continueRecords.count)") {
+                state.page = .records
+            }
 
             HorizontalRow(items: continueRecords, itemWidth: 316) { record in
                 ContinueCard(record: record,
@@ -868,10 +944,10 @@ struct LibrariesPage: View {
     private func sectionBlock(_ section: LibrarySection) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             // 右侧显示库里总数，点它进库内网格（和 Windows 的「57 ›」一样）。
-            SectionTitle(text: section.library.title,
+            SectionTitle(text: section.title,
                          trailing: "\(section.total)") {
                 browseTarget = BrowseTarget(id: section.library.id,
-                                            title: MediaText.clean(section.library.title),
+                                            title: section.title,
                                             isLibrary: true)
             }
             // 跨源首页里不同服务器可能有同名库，悬停标一下来源。
@@ -948,8 +1024,9 @@ struct LibrariesPage: View {
             // 顶栏刷新：换随机盐重排今日主推，再重拉一遍。
             loadedRefreshSerial = state.homeRefreshSerial
             refreshSalt = String(UUID().uuidString.prefix(8))
-        } else if !sections.isEmpty, state.core != nil,
+        } else if state.core != nil, state.librariesLoaded,
                   currentLibraryCount(all: all) == sections.count,
+                  loadedHomeLibraryRevision == state.homeLibraryRevision,
                   state.debugDetail == nil, state.debugLibrary == nil {
             // 从详情页返回时视图会重建，`.task` 跟着再跑一遍：
             // 同一个连接、首页已经有数据，直接复用，别整库重拉一遍。
@@ -970,7 +1047,11 @@ struct LibrariesPage: View {
             }
         }
 
-        let targetLibraries = all ? state.libraries : state.libraries(of: scope)
+        let resolved = HomeLibraries.resolveGrouped(
+            all ? state.libraries : state.libraries(of: scope),
+            config: state.settings.homeLibraries
+        ).filter { !$0.hidden }
+        let targetLibraries = resolved.map(\.library)
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致。
         // 不传排序时各家服务器默认值不一样（飞牛入库倒序、Emby 按名称）。
         let addedQuery = ListQuery(sort: "added", descending: true)
@@ -992,8 +1073,9 @@ struct LibrariesPage: View {
         // 等待期间换了范围：这一页是旧的，不能再铺上来。
         guard !Task.isCancelled, loadedScopeKey == scopeKey else { return }
 
-        let built = zip(targetLibraries, pages).map { library, page in
-            LibrarySection(library: library,
+        let built = zip(resolved, pages).map { item, page in
+            LibrarySection(library: item.library,
+                           title: item.title,
                            items: page?.items ?? [],
                            total: page?.total ?? 0)
         }
@@ -1004,6 +1086,7 @@ struct LibrariesPage: View {
         await applyHeroPool(buildHeroPool(from: built))
         guard !Task.isCancelled, loadedScopeKey == scopeKey else { return }
         sections = built
+        loadedHomeLibraryRevision = state.homeLibraryRevision
         startHeroUpgrade(built, scopeKey: scopeKey)
 
         // 截图巡检：直接打开某个条目 / 某个库。
@@ -1014,14 +1097,17 @@ struct LibrariesPage: View {
                   built.map { $0.library.id }.joined(separator: ","))
             if let section = built.first(where: { $0.library.id == library }) {
                 browseTarget = BrowseTarget(id: section.library.id,
-                                            title: MediaText.clean(section.library.title),
+                                            title: section.title,
                                             isLibrary: true)
             }
         }
     }
 
     private func currentLibraryCount(all: Bool) -> Int {
-        all ? state.libraries.count : state.libraries(of: state.scope).count
+        let libs = all ? state.libraries : state.libraries(of: state.scope)
+        return HomeLibraries.resolveGrouped(libs, config: state.settings.homeLibraries)
+            .filter { !$0.hidden }
+            .count
     }
 
     // MARK: - 今日主推取数（§6.4）

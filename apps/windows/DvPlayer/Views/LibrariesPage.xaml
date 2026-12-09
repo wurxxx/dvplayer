@@ -314,6 +314,73 @@
         </Grid>
       </StackPanel>
     </DataTemplate>
+    <!-- 栏目右侧「计数 + 箭头」：有去处才画箭头，别再一个栏目一个样 -->
+    <Style x:Key="SectionMoreButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="8,4">
+              <ContentPresenter />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavHoverBrush}" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- 「我的媒体」管理面板的一行：上移/下移、点名称改名、显示/隐藏、打开 -->
+    <DataTemplate x:Key="ManageLibraryTemplate">
+      <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
+              BorderThickness="1" CornerRadius="10" Margin="0,0,0,6" Padding="10,8">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Border Width="56" Height="28" CornerRadius="5" ClipToBounds="True"
+                    Background="{Binding Background}">
+              <TextBlock Text="{Binding Initial}" FontSize="12"
+                         Foreground="{DynamicResource TextBrush}" Opacity="0.85"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"
+                         Cursor="Hand" Tag="{Binding Id}"
+                         MouseLeftButtonUp="OnManageRenameClick" ToolTip="点击重命名" />
+              <TextBlock Text="{Binding Subtitle}" FontSize="11"
+                         Foreground="{DynamicResource FaintBrush}"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <Button Content="上移" Style="{StaticResource GhostButton}" FontSize="11"
+                    Padding="8,3" Tag="{Binding Id}" Click="OnManageMoveUp"
+                    IsEnabled="{Binding CanMoveUp}" ToolTip="上移" />
+            <Button Content="下移" Style="{StaticResource GhostButton}" FontSize="11"
+                    Padding="8,3" Margin="4,0,0,0" Tag="{Binding Id}"
+                    Click="OnManageMoveDown" IsEnabled="{Binding CanMoveDown}" ToolTip="下移" />
+            <Button Content="{Binding EyeText}" Style="{StaticResource GhostButton}" FontSize="11"
+                    Padding="8,3" Margin="8,0,0,0" Tag="{Binding Id}"
+                    Click="OnManageToggleHidden" />
+            <Button Content="打开" Style="{StaticResource AccentButton}" FontSize="11"
+                    Padding="9,3" Margin="4,0,0,0" Tag="{Binding Id}"
+                    Click="OnManageOpen" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
   </Page.Resources>
 
   <Grid x:Name="PageRoot">
@@ -534,8 +601,18 @@
             <!-- 我的媒体 -->
             <Grid Margin="0,0,0,11">
               <TextBlock Text="我的媒体" Style="{StaticResource SectionTitle}" FontSize="16" />
-              <TextBlock x:Name="LibrariesCount" Style="{StaticResource Caption}"
-                         HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+              <Button x:Name="ManageLibrariesButton" Style="{StaticResource SectionMoreButton}"
+                      Visibility="Collapsed"
+                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Click="OnManageLibrariesClick" ToolTip="管理媒体库">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="LibrariesCount" FontSize="14"
+                             Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                  <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="14"
+                             Foreground="{DynamicResource FaintBrush}" Margin="5,0,0,0"
+                             VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </Grid>
             <ItemsControl x:Name="LibraryCards" ItemTemplate="{StaticResource LibraryTemplate}">
               <ItemsControl.ItemsPanel>
@@ -545,11 +622,45 @@
               </ItemsControl.ItemsPanel>
             </ItemsControl>
 
+            <!-- 全部隐藏时不能只剩一个空栏目：留一张恢复入口 -->
+            <Border x:Name="AllHiddenCard" Visibility="Collapsed" Width="640"
+                    HorizontalAlignment="Left" Margin="0,0,0,16" Padding="16,13"
+                    CornerRadius="12" Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                    Cursor="Hand" MouseLeftButtonUp="OnAllHiddenClick">
+              <Grid>
+                <StackPanel>
+                  <TextBlock Text="媒体库已全部隐藏" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextBrush}" />
+                  <TextBlock x:Name="AllHiddenHint" FontSize="11.5"
+                             Foreground="{DynamicResource FaintBrush}" Margin="0,3,0,0" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                            VerticalAlignment="Center">
+                  <TextBlock Text="管理" FontSize="12.5" VerticalAlignment="Center"
+                             Foreground="{DynamicResource AccentInkBrush}" />
+                  <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                             Margin="4,0,0,0" VerticalAlignment="Center"
+                             Foreground="{DynamicResource AccentInkBrush}" />
+                </StackPanel>
+              </Grid>
+            </Border>
+
             <!-- 继续观看 -->
             <Grid Margin="0,10,0,11">
               <TextBlock Text="继续观看" Style="{StaticResource SectionTitle}" FontSize="16" />
-              <TextBlock x:Name="ContinueCount" Style="{StaticResource Caption}"
-                         HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+              <Button x:Name="ContinueMoreButton" Style="{StaticResource SectionMoreButton}"
+                      Visibility="Collapsed"
+                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Click="OnContinueMoreClick" ToolTip="查看全部观看记录">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="ContinueCount" FontSize="14"
+                             Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                  <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="14"
+                             Foreground="{DynamicResource FaintBrush}" Margin="5,0,0,0"
+                             VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </Grid>
             <Grid>
               <controls:HorizontalRow>
@@ -881,5 +992,55 @@
           </StackPanel>
         </Border>
       </Grid>
+
+    <!-- 我的媒体：排序 / 改名 / 隐藏。和页内搜索一样盖在整页上，不跳页。 -->
+    <Grid x:Name="ManagePanel" Visibility="Collapsed" Background="#99000000">
+      <Border Width="600" MaxHeight="640" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource SurfaceBrush}"
+              BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="16">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="26" ShadowDepth="0" Opacity="0.55" Color="#000000" />
+        </Border.Effect>
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+
+          <Grid Margin="20,16,14,10">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Text="我的媒体" FontFamily="{StaticResource DisplayFont}"
+                         FontSize="17" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextBrush}" />
+              <TextBlock x:Name="ManageSourceText" Style="{StaticResource Caption}"
+                         Margin="10,0,0,1" VerticalAlignment="Bottom" />
+            </StackPanel>
+            <Button Style="{StaticResource ToolButton}" Content="&#xE711;"
+                    HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Click="OnCloseManageClick" ToolTip="关闭" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="14,0,14,0">
+            <StackPanel>
+              <ItemsControl x:Name="ManageRows"
+                            ItemTemplate="{StaticResource ManageLibraryTemplate}" />
+              <TextBlock x:Name="ManageEmpty" Text="这个源还没有媒体库"
+                         Style="{StaticResource Caption}" HorizontalAlignment="Center"
+                         Margin="0,48,0,48" Visibility="Collapsed" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <Grid Grid.Row="2" Margin="18,10,14,14">
+            <Button Content="恢复默认顺序与名称" Style="{StaticResource GhostButton}"
+                    FontSize="12" Padding="12,6" HorizontalAlignment="Left"
+                    Click="OnResetLibrariesClick" />
+            <TextBlock Text="上移 / 下移调整顺序；点名称改名；隐藏后仍能从这里打开"
+                       Style="{StaticResource Caption}" HorizontalAlignment="Right"
+                       VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
   </Grid>
 </Page>

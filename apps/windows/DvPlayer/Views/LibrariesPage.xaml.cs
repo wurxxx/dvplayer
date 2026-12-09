@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using DvPlayer.Dialogs;
 using DvPlayer.Services;
 
 namespace DvPlayer.Views;
@@ -42,6 +43,12 @@ public partial class LibrariesPage : Page
     private static int PageSize => Math.Max(10, AppServices.Instance.Settings.PageSize);
 
     private List<MediaLibraryDto> _libraries = new();
+    /// <summary>套过别名 / 隐藏状态的库；首页和「我的媒体」面板都吃这一份。</summary>
+    private List<ResolvedHomeLibrary> _resolvedLibraries = new();
+    /// <summary>首页实际要显示的库（已隐藏的不在里）。</summary>
+    private List<MediaLibraryDto> _visibleLibraries = new();
+    /// <summary>最近一次首页数据；改名 / 排序后就地重建 sections，不再拉网络。</summary>
+    private List<LibrarySnapshot> _lastSnapshots = new();
     private List<LibraryCardItem> _libraryCards = new();
     private Task? _overviewTask;
 
@@ -65,6 +72,9 @@ public partial class LibrariesPage : Page
 
     /// <summary>聚焦横幅换帧：MainWindow 拿它把同一张图映到 rail 玻璃底。</summary>
     public event Action<System.Windows.Media.Imaging.BitmapSource?>? HeroBackdropChanged;
+
+    /// <summary>「继续观看 ›」：MainWindow 负责切到记录页。</summary>
+    public event Action? RecordsRequested;
 
     /// <summary>当前落在背景上的那一帧（新打开页面时补发给 rail 镜像）。</summary>
     public System.Windows.Media.Imaging.BitmapSource? CurrentHeroBackdrop { get; private set; }
@@ -264,9 +274,9 @@ public partial class LibrariesPage : Page
             await _overviewTask.ConfigureAwait(true);
         }
 
-        if (_libraries.Count > 0)
+        if (_visibleLibraries.Count > 0)
         {
-            await ShowLibraryAsync(_libraries[0].Id).ConfigureAwait(true);
+            await ShowLibraryAsync(_visibleLibraries[0].Id).ConfigureAwait(true);
         }
     }
 
@@ -507,7 +517,11 @@ public partial class LibrariesPage : Page
             }
         }
 
+        RefreshResolvedLibraries();
         LibrariesCount.Text = $"{_libraries.Count} 个";
+        ManageLibrariesButton.Visibility = _libraries.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         // 各库首页和播放记录同时发：记录不依赖库列表，没必要排在后面。
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致；
@@ -515,7 +529,7 @@ public partial class LibrariesPage : Page
         // nas 的飞牛库会跟飞牛源显示不一样。
         var addedQuery = new ListQuery { Sort = "added", Descending = true };
         var recordsTask = Task.Run(core.Records);
-        var pages = await Task.WhenAll(_libraries.Select(library => Task.Run(() =>
+        var pages = await Task.WhenAll(_visibleLibraries.Select(library => Task.Run(() =>
         {
             var page = core.Items(library.Id, 1, PreviewPerLibrary, addedQuery);
             return (Library: library, Page: page);
@@ -530,7 +544,7 @@ public partial class LibrariesPage : Page
 
         Trace("items 全部回来");
 
-        _libraryCards = BuildLibraryCards(_libraries);
+        _libraryCards = BuildLibraryCards(_resolvedLibraries.Where(r => !r.Hidden));
         _ = ApplyLibraryCoversAsync();
 
         var snapshots = pages
@@ -543,7 +557,8 @@ public partial class LibrariesPage : Page
             })
             .ToList();
 
-        var sections = BuildSections(snapshots);
+        _lastSnapshots = snapshots;
+        var sections = BuildSections(snapshots, _resolvedLibraries);
 
         // 库首页下载失败时以前完全静默，界面看起来像「这个库是空的」。
         var failed = pages.Where(p => !p.Page.Ok).ToList();
@@ -573,9 +588,9 @@ public partial class LibrariesPage : Page
             await ShowHeroAsync(_heroPool.Count > 1 ? _heroIndex : 0).ConfigureAwait(true);
             Trace("hero 首帧（列表海报）");
         }
-        else if (_libraries.Count > 0)
+        else if (_visibleLibraries.Count > 0)
         {
-            HeroTitle.Text = _libraries[0].Title;
+            HeroTitle.Text = _visibleLibraries[0].Title;
             HeroMeta.Text = "";
             HeroOverview.Text = "这个库里还没有条目。";
             HideHeroExtras();
@@ -609,20 +624,60 @@ public partial class LibrariesPage : Page
         WriteSnapshot(sourceId, snapshots, _heroPool, recordsResult.Data);
     }
 
+    // —— 首页媒体库配置（顺序 / 别名 / 隐藏）——
+
+    private void RefreshResolvedLibraries()
+    {
+        _resolvedLibraries = HomeLibraryConfig.ResolveGrouped(
+            _libraries, AppServices.Instance.Settings.HomeLibraries);
+        _visibleLibraries = _resolvedLibraries
+            .Where(r => !r.Hidden)
+            .Select(r => r.Library)
+            .ToList();
+
+        AllHiddenCard.Visibility = _libraries.Count > 0 && _visibleLibraries.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        AllHiddenHint.Text = $"{_libraries.Count} 个媒体库不在首页显示";
+    }
+
+    private string DisplayTitle(string libraryId) =>
+        _resolvedLibraries.FirstOrDefault(r => r.Library.Id == libraryId)?.Title
+        ?? MediaText.Clean(_libraries.FirstOrDefault(l => l.Id == libraryId)?.Title);
+
+    /// <summary>改名 / 排序后就地重排，不重新请求服务器；隐藏变化走 RefreshHome。</summary>
+    private void ApplyHomeLibraryConfig()
+    {
+        RefreshResolvedLibraries();
+        LibrariesCount.Text = $"{_libraries.Count} 个";
+        _libraryCards = BuildLibraryCards(_resolvedLibraries.Where(r => !r.Hidden));
+        _ = ApplyLibraryCoversAsync();
+        LibraryCards.ItemsSource = _libraryCards;
+        var visibleIds = _visibleLibraries.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
+        var pages = _lastSnapshots.Where(p => visibleIds.Contains(p.Library.Id)).ToList();
+        Sections.ItemsSource = BuildSections(pages, _resolvedLibraries);
+    }
+
+    private string SourceNameFor(string sourceId) =>
+        AppServices.Instance.Connections.FirstOrDefault(c => c.Id == sourceId)?.Name
+        ?? AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == sourceId)?.Name
+        ?? sourceId;
+
     // —— 首页数据装配（缓存和实时共用）——
 
-    private static List<LibraryCardItem> BuildLibraryCards(IEnumerable<MediaLibraryDto> libraries) =>
+    private static List<LibraryCardItem> BuildLibraryCards(IEnumerable<ResolvedHomeLibrary> libraries) =>
         libraries
-            .Select(library =>
+            .Select(item =>
             {
+                var library = item.Library;
                 var card = new LibraryCardItem
                 {
                     Id = library.Id,
-                    Title = library.Title,
-                    Initial = Palette.InitialOf(library.Title),
+                    Title = item.Title,
+                    Initial = Palette.InitialOf(item.Title),
                     PosterPath = library.PosterPath,
                 };
-                card.UseGradient(library.Id + library.Title);
+                card.UseGradient(library.Id + item.Title);
                 card.ShuffleVisibility = AppServices.Instance.Settings.LibraryShuffle
                     ? Visibility.Visible
                     : Visibility.Collapsed;
@@ -640,15 +695,21 @@ public partial class LibrariesPage : Page
         }
     }
 
-    private List<LibrarySection> BuildSections(IReadOnlyList<LibrarySnapshot> pages)
+    private List<LibrarySection> BuildSections(
+        IReadOnlyList<LibrarySnapshot> pages,
+        IReadOnlyList<ResolvedHomeLibrary> resolved)
     {
+        var titles = resolved
+            .GroupBy(r => r.Library.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Title, StringComparer.Ordinal);
         var sections = new List<LibrarySection>();
         foreach (var page in pages)
         {
             sections.Add(new LibrarySection
             {
                 Id = page.Library.Id,
-                Title = page.Library.Title,
+                Title = titles.GetValueOrDefault(page.Library.Id)
+                        ?? MediaText.Clean(page.Library.Title),
                 CountLabel = $"{page.Total}",
                 Items = page.Items.Select(ToCard).ToList(),
             });
@@ -868,7 +929,8 @@ public partial class LibrariesPage : Page
         }
 
         ContinueEmpty.Visibility = cards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ContinueCount.Text = cards.Count == 0 ? "" : $"{cards.Count} ›";
+        ContinueCount.Text = cards.Count == 0 ? "" : $"{cards.Count}";
+        ContinueMoreButton.Visibility = cards.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         _ = Task.WhenAll(cards.Select(c => c.ApplyPosterAsync(c.PosterPath)));
     }
@@ -882,11 +944,16 @@ public partial class LibrariesPage : Page
         }
 
         _libraries = snapshot.Pages.Select(p => p.Library).ToList();
+        _lastSnapshots = snapshot.Pages;
+        RefreshResolvedLibraries();
         LibrariesCount.Text = $"{_libraries.Count} 个";
-        _libraryCards = BuildLibraryCards(_libraries);
+        ManageLibrariesButton.Visibility = _libraries.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        _libraryCards = BuildLibraryCards(_resolvedLibraries.Where(r => !r.Hidden));
         _ = ApplyLibraryCoversAsync();
         LibraryCards.ItemsSource = _libraryCards;
-        Sections.ItemsSource = BuildSections(snapshot.Pages);
+        Sections.ItemsSource = BuildSections(snapshot.Pages, _resolvedLibraries);
         StatusText.Text = "";
 
         // 用户在重载前已经翻到某帧：按 id 找回那一帧，别拉回第一张。
@@ -2100,6 +2167,217 @@ public partial class LibrariesPage : Page
         }
     }
 
+    private void OnContinueMoreClick(object sender, RoutedEventArgs e) =>
+        RecordsRequested?.Invoke();
+
+    // —— 我的媒体：管理面板 ——
+
+    private void OnManageLibrariesClick(object sender, RoutedEventArgs e)
+    {
+        RebuildManagePanel();
+        ManagePanel.Visibility = Visibility.Visible;
+    }
+
+    private void OnAllHiddenClick(object sender, MouseButtonEventArgs e) =>
+        OnManageLibrariesClick(sender, e);
+
+    private void OnCloseManageClick(object sender, RoutedEventArgs e) =>
+        ManagePanel.Visibility = Visibility.Collapsed;
+
+    private void RebuildManagePanel()
+    {
+        var resolved = HomeLibraryConfig.ResolveGrouped(
+            _libraries, AppServices.Instance.Settings.HomeLibraries);
+        _resolvedLibraries = resolved;
+
+        var multiSource = resolved
+            .Select(r => r.Library.SourceId)
+            .Distinct(StringComparer.Ordinal)
+            .Count() > 1;
+
+        var rows = new List<ManageRowItem>(resolved.Count);
+        foreach (var item in resolved)
+        {
+            var peers = resolved
+                .Where(r => !r.Hidden && r.Library.SourceId == item.Library.SourceId)
+                .ToList();
+            var index = peers.FindIndex(r => r.Library.Id == item.Library.Id);
+            var title = item.Title;
+            rows.Add(new ManageRowItem
+            {
+                Id = item.Library.Id,
+                Title = title,
+                Subtitle = item.Hidden
+                    ? (multiSource ? $"已隐藏 · {SourceNameFor(item.Library.SourceId)}" : "已隐藏")
+                    : (multiSource ? SourceNameFor(item.Library.SourceId) : "在首页显示"),
+                Initial = title.Length == 0 ? "?" : title[..1],
+                Background = Palette.GradientFor(item.Library.Id + title),
+                EyeText = item.Hidden ? "显示" : "隐藏",
+                CanMoveUp = !item.Hidden && index > 0,
+                CanMoveDown = !item.Hidden && index >= 0 && index < peers.Count - 1,
+            });
+        }
+
+        ManageRows.ItemsSource = rows;
+        ManageEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ManageSourceText.Text = _sourceTitle;
+        LibrariesCount.Text = $"{_libraries.Count} 个";
+        ManageLibrariesButton.Visibility = _libraries.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    /// <summary>按库 id 取当前源的配置副本，改完归一化写回。</summary>
+    private void MutateHomeLibraries(string libraryId, Action<List<HomeLibraryEntry>> mutate,
+                                     bool reload)
+    {
+        var library = _libraries.FirstOrDefault(l => l.Id == libraryId);
+        if (library is null)
+        {
+            return;
+        }
+
+        var settings = AppServices.Instance.Settings;
+        var libs = _libraries.Where(l => l.SourceId == library.SourceId).ToList();
+        settings.HomeLibraries.TryGetValue(library.SourceId, out var existing);
+        var entries = HomeLibraryConfig.Normalize(libs, existing);
+        mutate(entries);
+        settings.HomeLibraries[library.SourceId] = HomeLibraryConfig.Normalize(libs, entries);
+        settings.Save();
+
+        ApplyHomeLibraryConfig();
+        RebuildManagePanel();
+        if (reload)
+        {
+            RefreshHome();
+        }
+    }
+
+    private void OnManageMoveUp(object sender, RoutedEventArgs e) => MoveManaged(sender, -1);
+
+    private void OnManageMoveDown(object sender, RoutedEventArgs e) => MoveManaged(sender, 1);
+
+    private void MoveManaged(object sender, int delta)
+    {
+        if (sender is not Button { Tag: string id })
+        {
+            return;
+        }
+
+        var item = _resolvedLibraries.FirstOrDefault(r => r.Library.Id == id);
+        if (item is null || item.Hidden)
+        {
+            return;
+        }
+
+        var peers = _resolvedLibraries
+            .Where(r => !r.Hidden && r.Library.SourceId == item.Library.SourceId)
+            .ToList();
+        var from = peers.FindIndex(r => r.Library.Id == id);
+        var to = from + delta;
+        if (from < 0 || to < 0 || to >= peers.Count)
+        {
+            return;
+        }
+
+        var targetId = peers[to].Library.Id;
+        MutateHomeLibraries(id, entries =>
+        {
+            var f = entries.FindIndex(x => x.Id == id);
+            var t = entries.FindIndex(x => x.Id == targetId);
+            if (f < 0 || t < 0)
+            {
+                return;
+            }
+
+            var entry = entries[f];
+            entries.RemoveAt(f);
+            entries.Insert(Math.Min(t, entries.Count), entry);
+        }, reload: false);
+    }
+
+    private void OnManageToggleHidden(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id })
+        {
+            return;
+        }
+
+        MutateHomeLibraries(id, entries =>
+        {
+            var index = entries.FindIndex(x => x.Id == id);
+            if (index >= 0)
+            {
+                entries[index].Hidden = !entries[index].Hidden;
+            }
+        }, reload: true);
+    }
+
+    private void OnManageRenameClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string id })
+        {
+            return;
+        }
+
+        var item = _resolvedLibraries.FirstOrDefault(r => r.Library.Id == id);
+        if (item is null)
+        {
+            return;
+        }
+
+        var alias = AppServices.Instance.Settings.HomeLibraries
+            .GetValueOrDefault(item.Library.SourceId)?
+            .FirstOrDefault(x => x.Id == id)?.Alias ?? "";
+        var result = RenameLibraryDialog.Ask(Window.GetWindow(this), item.Title,
+                                             item.Library.Title, alias);
+        if (result is null)
+        {
+            return;
+        }
+
+        MutateHomeLibraries(id, entries =>
+        {
+            var index = entries.FindIndex(x => x.Id == id);
+            if (index >= 0)
+            {
+                entries[index].Alias = result;
+            }
+        }, reload: false);
+    }
+
+    private async void OnManageOpen(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id })
+        {
+            return;
+        }
+
+        ManagePanel.Visibility = Visibility.Collapsed;
+        await ShowLibraryAsync(id).ConfigureAwait(true);
+    }
+
+    private void OnResetLibrariesClick(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmDialog.Ask(Window.GetWindow(this), "恢复默认？",
+                "顺序和显示名会回到服务器原名，隐藏的媒体库也会重新显示。",
+                "恢复默认"))
+        {
+            return;
+        }
+
+        var settings = AppServices.Instance.Settings;
+        foreach (var sourceId in _libraries.Select(l => l.SourceId).Distinct(StringComparer.Ordinal))
+        {
+            settings.HomeLibraries.Remove(sourceId);
+        }
+
+        settings.Save();
+        ApplyHomeLibraryConfig();
+        RebuildManagePanel();
+        RefreshHome();
+    }
+
     /// 正在随机挑选：挡住连点（挑一条要等服务器拉页，几秒内重复点没意义）。
     private bool _shuffleBusy;
 
@@ -2179,10 +2457,12 @@ public partial class LibrariesPage : Page
             return;
         }
 
-        LibraryBar.ItemsSource = _libraries
-            .Select(l => new LibraryChip(l.Id, l.Title, l.Id == libraryId))
+        LibraryBar.ItemsSource = _visibleLibraries
+            .Select(l => new LibraryChip(l.Id, DisplayTitle(l.Id), l.Id == libraryId))
             .ToList();
-        LibraryScroll.Visibility = _libraries.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        LibraryScroll.Visibility = _visibleLibraries.Count > 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         _heroTimer.Stop();
         OverviewPanel.Visibility = Visibility.Collapsed;
@@ -2191,15 +2471,16 @@ public partial class LibrariesPage : Page
         BrowseRoot.Visibility = Visibility.Visible;
         UpdateTopBar();
 
+        var title = DisplayTitle(library.Id);
         _libraryId = library.Id;
-        _libraryTitle = library.Title;
-        BrowseTitle.Text = library.Title;
+        _libraryTitle = title;
+        BrowseTitle.Text = title;
         _stack.Clear();
         _genres.Clear();
         _activeGenre = null;
         GenreBar.ItemsSource = null;
 
-        await LoadAsync(library.Id, library.Title, children: false).ConfigureAwait(true);
+        await LoadAsync(library.Id, title, children: false).ConfigureAwait(true);
     }
 
     private async void OnChipClick(object sender, MouseButtonEventArgs e)
@@ -2430,7 +2711,10 @@ public partial class LibrariesPage : Page
 
         _continueCards.Remove(card);
         ContinueEmpty.Visibility = _continueCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ContinueCount.Text = _continueCards.Count == 0 ? "" : $"{_continueCards.Count} ›";
+        ContinueCount.Text = _continueCards.Count == 0 ? "" : $"{_continueCards.Count}";
+        ContinueMoreButton.Visibility = _continueCards.Count == 0
+            ? Visibility.Collapsed
+            : Visibility.Visible;
     }
 
     /// <summary>操作结果只在状态行闪一下，不打断列表和滚动位置。</summary>
@@ -3158,6 +3442,19 @@ public partial class LibrariesPage : Page
         public string Initial { get; init; } = "";
         public string? PosterPath { get; init; }
         public double BarWidth { get; init; }
+    }
+
+    /// <summary>「我的媒体」管理面板的一行。</summary>
+    private sealed class ManageRowItem
+    {
+        public string Id { get; init; } = "";
+        public string Title { get; init; } = "";
+        public string Subtitle { get; init; } = "";
+        public string Initial { get; init; } = "";
+        public Brush Background { get; init; } = Brushes.DimGray;
+        public string EyeText { get; init; } = "";
+        public bool CanMoveUp { get; init; }
+        public bool CanMoveDown { get; init; }
     }
 
     private sealed class LibraryCardItem : CardVisual

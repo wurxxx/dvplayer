@@ -37,6 +37,7 @@ import com.dvplayer.design.DvType
 import com.dvplayer.ui.phone.data.AppearanceMode
 import com.dvplayer.ui.phone.data.AppearancePrefs
 import com.dvplayer.ui.phone.data.DiscoverPrefs
+import com.dvplayer.ui.phone.data.HomeLibraryPrefs
 import com.dvplayer.ui.phone.data.LibraryPrefs
 import com.dvplayer.ui.phone.data.PlaybackPrefs
 import com.dvplayer.ui.phone.data.SearchPrefs
@@ -48,6 +49,7 @@ import com.dvplayer.ui.phone.screens.SourceSwitchSheet
 import com.dvplayer.ui.phone.screens.busyOf
 import com.dvplayer.ui.phone.screens.CategoryScreen
 import com.dvplayer.ui.phone.screens.DiscoverScreen
+import com.dvplayer.ui.phone.screens.MyMediaScreen
 import com.dvplayer.ui.phone.screens.DetailScreen
 import com.dvplayer.ui.phone.screens.SearchScreen
 import com.dvplayer.ui.phone.screens.SettingsScreen
@@ -64,6 +66,7 @@ sealed interface PhoneRoute {
     data class SourceHome(val sourceId: String) : PhoneRoute
     data class Category(val sourceId: String, val libraryId: String, val title: String) : PhoneRoute
     data class Detail(val itemId: String) : PhoneRoute
+    data class MyMedia(val sourceId: String) : PhoneRoute
 }
 
 private val PhoneTabs = listOf(
@@ -93,6 +96,8 @@ fun PhoneApp(onPlay: (String, String?) -> Unit = { _, _ -> }) {
     val appearance = remember { AppearancePrefs(context) }
     // 媒体库页面的版式 / 排序 / 最近打开，和源配置分开存。
     val libraryPrefs = remember { LibraryPrefs(context) }
+    // 首页媒体库的顺序 / 别名 / 隐藏，按源各一份。
+    val homePrefs = remember { HomeLibraryPrefs(context) }
     val playbackPrefs = remember { PlaybackPrefs(context) }
     val discoverPrefs = remember { DiscoverPrefs(context) }
     val searchPrefs = remember { SearchPrefs(context) }
@@ -167,7 +172,12 @@ fun PhoneApp(onPlay: (String, String?) -> Unit = { _, _ -> }) {
                         0 -> MediaHost(
                             repo = repo,
                             prefs = libraryPrefs,
+                            homePrefs = homePrefs,
                             stack = stack,
+                            onOpenWatch = {
+                                watchRevision += 1
+                                tab = 1
+                            },
                             onPlay = onPlay,
                             onAddSource = { addingSource = true },
                             onEditSource = { editingSource = it },
@@ -317,7 +327,9 @@ private fun SystemBarIcons(dark: Boolean) {
 private fun MediaHost(
     repo: PhoneRepository,
     prefs: LibraryPrefs,
+    homePrefs: HomeLibraryPrefs,
     stack: MutableList<PhoneRoute>,
+    onOpenWatch: () -> Unit,
     onPlay: (String, String?) -> Unit,
     onAddSource: () -> Unit,
     onEditSource: (SourceConfig) -> Unit,
@@ -351,10 +363,21 @@ private fun MediaHost(
         is PhoneRoute.SourceHome -> SourceHomeScreen(
             repo = repo,
             sourceId = route.sourceId,
+            homePrefs = homePrefs,
             onPlay = onPlay,
             onOpenCategory = { libId, title -> stack.add(PhoneRoute.Category(route.sourceId, libId, title)) },
             onOpenDetail = { stack.add(PhoneRoute.Detail(it)) },
             onOpenSwitcher = onOpenSwitcher,
+            onOpenMyMedia = { stack.add(PhoneRoute.MyMedia(route.sourceId)) },
+            onOpenWatch = onOpenWatch,
+        )
+
+        is PhoneRoute.MyMedia -> MyMediaScreen(
+            repo = repo,
+            prefs = homePrefs,
+            sourceId = route.sourceId,
+            onBack = { stack.removeAt(stack.lastIndex) },
+            onOpenCategory = { libId, title -> stack.add(PhoneRoute.Category(route.sourceId, libId, title)) },
         )
 
         is PhoneRoute.Category -> CategoryScreen(

@@ -82,6 +82,7 @@ import com.dvplayer.design.TabReserve
 import com.dvplayer.design.appearStagger
 import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.design.DvOnImage
+import com.dvplayer.ui.phone.data.HomeLibraryPrefs
 import com.dvplayer.ui.phone.data.PhoneRepository
 import com.dvplayer.ui.phone.ui.HeroBackdrop
 import com.dvplayer.ui.phone.ui.cleanTitle
@@ -103,6 +104,7 @@ import com.dvplayer.ui.phone.ui.WideCard
 fun SourceHomeScreen(
     repo: PhoneRepository,
     sourceId: String,
+    homePrefs: HomeLibraryPrefs,
     // 顶部不放返回键了：返回走系统手势 / 返回键，或点「源名 ⌄」弹出的面板里
     // 那一行「返回媒体库列表」。
     onPlay: (String, String?) -> Unit,
@@ -110,6 +112,10 @@ fun SourceHomeScreen(
     onOpenDetail: (String) -> Unit,
     /** 左上角「源名 ▾」点开：由上层弹出整个窗口的切换面板。 */
     onOpenSwitcher: () -> Unit,
+    /** 「我的媒体 ›」：看全部库，同时是排序 / 改名 / 隐藏的入口。 */
+    onOpenMyMedia: () -> Unit,
+    /** 「继续观看 ›」：切到观看记录页。 */
+    onOpenWatch: () -> Unit,
 ) {
     val p = DvTheme.palette
     // Hero 和桌面一样是一组（跨库挑带图的条目），底部圆点切换 + 定时轮播。
@@ -124,11 +130,25 @@ fun SourceHomeScreen(
     val libArts = state.libArts
 
     val config = repo.configs.firstOrNull { it.id == sourceId }
-    val libs = repo.libraryOf(sourceId)
-    val total = repo.totalOf(sourceId)
+    // 服务器返回的全量库；首页只显示未被隐藏的，顺序 / 别名来自 homePrefs。
+    val allLibs = repo.libraryOf(sourceId)
+    val resolved = remember(allLibs, homePrefs.revision) {
+        homePrefs.resolve(sourceId, allLibs, ::cleanTitle)
+    }
+    val libs = remember(resolved) { resolved.filterNot { it.hidden }.map { it.library } }
+    val libTitles = remember(resolved) { resolved.associate { it.library.id to it.title } }
+    val hiddenCount = remember(resolved) { resolved.count { it.hidden } }
+    val libIds = remember(libs) { libs.map { it.id } }
 
-    LaunchedEffect(sourceId, libs) {
-        if (!state.loaded) {
+    // 别名已经是用户起好的名字，不再过一次文件名清洗；只有没别名时才回退到 cleanTitle。
+    fun titleOf(lib: MediaLibrary): String = libTitles[lib.id] ?: cleanTitle(lib.title)
+
+    LaunchedEffect(sourceId, libIds) {
+        val ids = libIds.toHashSet()
+        if (!state.loaded || state.loadedLibIds != ids) {
+            // 第一次进入，或用户刚改了显示 / 隐藏：按新列表重拉首屏。
+            // 只改顺序 / 别名时 id 集合不变，不白跑一遍网络。
+            state.heroUpgraded = false
             loadSourceHome(repo = repo, state = state, sourceId = sourceId, libs = libs)
         } else {
             // 列表 / hero 用缓存，不再请求；继续观看是本地的播放记录，
@@ -508,7 +528,8 @@ fun SourceHomeScreen(
                     item {
                         SectionHeader(
                             "继续观看",
-                            trailing = if (watches.size > 2) "全部 ${watches.size} 个" else null,
+                            trailing = "全部 ${watches.size} 个",
+                            onTrailing = onOpenWatch,
                             modifier = Modifier.padding(top = 14.dp, bottom = 8.dp),
                         )
                     }
@@ -531,26 +552,33 @@ fun SourceHomeScreen(
                     }
                 }
 
-                if (libs.isNotEmpty()) {
+                if (allLibs.isNotEmpty()) {
                     item {
                         SectionHeader(
                             "我的媒体",
+                            trailing = "${allLibs.size}",
+                            onTrailing = onOpenMyMedia,
                             modifier = Modifier.padding(top = 15.dp, bottom = 8.dp),
                         )
                     }
-                    item {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = DvSpace.Gutter),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            items(libs, key = { it.id }) { lib ->
-                                LibraryCard(
-                                    title = lib.title,
-                                    arts = libArts[lib.id].orEmpty(),
-                                    onClick = { onOpenCategory(lib.id, lib.title) },
-                                )
+                    if (libs.isNotEmpty()) {
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = DvSpace.Gutter),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                items(libs, key = { it.id }) { lib ->
+                                    LibraryCard(
+                                        title = titleOf(lib),
+                                        arts = libArts[lib.id].orEmpty(),
+                                        onClick = { onOpenCategory(lib.id, titleOf(lib)) },
+                                    )
+                                }
                             }
                         }
+                    } else if (hiddenCount > 0) {
+                        // 全隐藏时不能把栏目一起藏掉：那样入口没了，用户再也恢复不了。
+                        item { AllLibrariesHidden(hiddenCount, onOpenMyMedia) }
                     }
                 }
 
@@ -559,12 +587,13 @@ fun SourceHomeScreen(
                     val row = libRows[lib.id].orEmpty()
                     if (row.isEmpty()) return@forEach
                     val count = repo.counts[lib.id]?.takeIf { it > 0 } ?: row.size.toLong()
+                    val title = titleOf(lib)
 
                     item(key = "lib-header-${lib.id}") {
                         SectionHeader(
-                            cleanTitle(lib.title),
-                            trailing = "$count ›",
-                            onTrailing = { onOpenCategory(lib.id, lib.title) },
+                            title,
+                            trailing = "$count",
+                            onTrailing = { onOpenCategory(lib.id, title) },
                             modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
                         )
                     }
@@ -586,7 +615,8 @@ fun SourceHomeScreen(
 
                 // 「这个源里还没有内容」只在真的任何一行都没有内容时出现：
                 // 本地源常常没有带图的条目（heroes 为空），但列表里是有东西的。
-                if (watches.isEmpty() && libRows.values.all { it.isEmpty() }) {
+                // 全部隐藏是另一回事，上面已经有恢复入口。
+                if (watches.isEmpty() && libs.isNotEmpty() && libRows.values.all { it.isEmpty() }) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                             Text("这个源里还没有内容", style = DvType.Caption, color = p.faint)
@@ -647,7 +677,8 @@ private fun LibraryCard(
                 .padding(start = 13.dp, end = 13.dp, bottom = 11.dp),
         ) {
             Text(
-                cleanTitle(title),
+                // 调用方传进来的已经是解析后的显示名（别名或清洗过的原名）。
+                title,
                 fontSize = DvType.Body.fontSize,
                 fontWeight = FontWeight.SemiBold,
                 color = DvOnImage.Primary,
@@ -655,6 +686,49 @@ private fun LibraryCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/**
+ * 「我的媒体」全部被隐藏时的占位卡。
+ *
+ * 栏目头保留（否则连「管理」入口都没了），条位换成这张可点的提示。
+ */
+@Composable
+private fun AllLibrariesHidden(hidden: Int, onClick: () -> Unit) {
+    val p = DvTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DvSpace.Gutter)
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.surface)
+            .border(1.dp, p.divider, RoundedCornerShape(14.dp))
+            .clickableNoRipple(onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "媒体库已全部隐藏",
+                fontSize = DvType.Body.fontSize,
+                fontWeight = FontWeight.SemiBold,
+                color = p.text,
+            )
+            Text(
+                "$hidden 个媒体库不在首页显示",
+                style = DvType.Micro,
+                color = p.muted,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        Text("管理", style = DvType.Caption, color = p.accent)
+        DvGlyph(
+            DvGlyph.ChevronRight,
+            tint = p.accent,
+            sizeDp = 12,
+            modifier = Modifier.padding(start = 2.dp),
+        )
     }
 }
 
@@ -833,6 +907,20 @@ private suspend fun loadSourceHome(
     /** 下拉刷新用：某个库这次没拉到（断网 / 超时）时保留上一次的内容。 */
     preserveOnFailure: Boolean = false,
 ): Boolean {
+    if (libs.isEmpty()) {
+        // 全部隐藏 / 这个源没有库：首页不能还挂着上一轮的 hero 和库行，
+        // 否则用户隐藏完回来看见「幽灵」内容。继续观看仍按本地记录刷。
+        state.libRows = emptyMap()
+        state.libArts = emptyMap()
+        state.heroes = emptyList()
+        state.candidates = emptyList()
+        state.heroIndex = 0
+        state.loadedLibIds = emptySet()
+        refreshWatches(repo, state, sourceId)
+        state.loaded = true
+        return true
+    }
+
     var allItems: List<MediaItem> = emptyList()
     var anyPage = false
 
@@ -889,6 +977,7 @@ private suspend fun loadSourceHome(
 
     refreshWatches(repo, state, sourceId)
     state.loaded = true
+    state.loadedLibIds = libs.mapTo(HashSet()) { it.id }
 
     state.candidates = allItems
     return true
@@ -1016,6 +1105,8 @@ private class SourceHomeState {
     var watches by mutableStateOf<List<PlayRecord>>(emptyList())
     var candidates by mutableStateOf<List<MediaItem>>(emptyList())
     var loaded by mutableStateOf(false)
+    /** 上一次首屏是按哪些库拉的；隐藏 / 取消隐藏后和当前列表对不上就重拉。 */
+    var loadedLibIds by mutableStateOf<Set<String>>(emptySet())
     var heroUpgraded by mutableStateOf(false)
     /** hero 补全的世代号：下拉刷新 +1，让还在跑的旧一轮结果作废。 */
     var heroGeneration by mutableIntStateOf(0)

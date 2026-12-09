@@ -103,19 +103,26 @@ fun SectionHeader(
         Spacer(Modifier.weight(1f))
         if (trailing != null) {
             // 计数 / 「全部 N 个」收进一枚小胶囊：比一行灰字更像栏目，也给了点击区。
-            Text(
-                trailing,
-                style = DvType.Micro,
-                color = p.faint,
+            // 有去处时箭头由这里统一画：调用方只传文字，别在文案里自己拼 `›`，
+            // 否则三端很容易出现「有的栏目有箭头、有的没有」。
+            Row(
                 modifier = Modifier
+                    .height(30.dp)
                     .clip(RoundedCornerShape(99.dp))
                     .background(
                         if (p.isDark) Color.White.copy(alpha = 0.07f)
                         else Color.Black.copy(alpha = 0.045f),
                     )
                     .then(if (onTrailing != null) Modifier.clickableNoRipple(onTrailing) else Modifier)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+                    .padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(trailing, style = DvType.Micro, color = p.faint)
+                if (onTrailing != null) {
+                    DvGlyph(DvGlyph.ChevronRight, tint = p.faint, sizeDp = 11)
+                }
+            }
         }
     }
 }

@@ -71,6 +71,12 @@ public sealed class AppSettings
     /// <summary>媒体库随机播放：开了首页库封面卡右下角出随机播放按钮，点一下从库里随机挑一条直接起播。</summary>
     public bool LibraryShuffle { get; set; }
 
+    /// <summary>
+    /// 每个源首页媒体库的顺序 / 别名 / 隐藏；key = sourceId，数组顺序 = 显示顺序。
+    /// 只存本机偏好，不写回服务器。
+    /// </summary>
+    public Dictionary<string, List<HomeLibraryEntry>> HomeLibraries { get; set; } = new();
+
     /// <summary>播放窗置顶（播放页右上角图钉）：置顶后切到别的 App 也盖在上面。</summary>
     public bool AlwaysOnTop { get; set; }
 

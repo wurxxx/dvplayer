@@ -1,5 +1,21 @@
 import Foundation
 
+/// 一个媒体库在首页上的显示设置。顺序由数组顺序决定。
+///
+/// - `alias`：只改本机显示名，空 = 用服务器原名；
+/// - `hidden`：只隐藏首页入口，不影响搜索 / 详情 / 继续观看。
+public struct HomeLibraryEntry: Codable, Sendable, Identifiable, Equatable {
+    public var id: String
+    public var alias: String
+    public var hidden: Bool
+
+    public init(id: String, alias: String = "", hidden: Bool = false) {
+        self.id = id
+        self.alias = alias
+        self.hidden = hidden
+    }
+}
+
 /// 本地配置：媒体源列表与播放偏好。
 /// 存 `~/Library/Application Support/DvPlayer/settings.json`。
 public struct AppSettings: Codable, Sendable {
@@ -21,6 +37,9 @@ public struct AppSettings: Codable, Sendable {
     public var libraryShuffle: Bool = false
     /// 图标导航栏是否钉住展开（v2：56px 紧凑 ↔ 216px 常驻展开）。
     public var railPinned: Bool = false
+
+    /// 每个源首页媒体库的顺序 / 别名 / 隐藏；key = sourceId，数组顺序 = 显示顺序。
+    public var homeLibraries: [String: [HomeLibraryEntry]] = [:]
 
     /// 播放缓冲上限（MB）。默认 512，设置页可选 256 / 512 / 1024 / 2048 / 4096。
     /// 用可选值是为了老配置（没有这个键）能直接解出来，读的时候用 `?? 512`。
@@ -126,6 +145,8 @@ public struct AppSettings: Codable, Sendable {
         prefetchNextEpisode = try c.decodeIfPresent(Bool.self, forKey: .prefetchNextEpisode) ?? true
         libraryShuffle = try c.decodeIfPresent(Bool.self, forKey: .libraryShuffle) ?? false
         railPinned = try c.decodeIfPresent(Bool.self, forKey: .railPinned) ?? false
+        homeLibraries = try c.decodeIfPresent([String: [HomeLibraryEntry]].self,
+                                              forKey: .homeLibraries) ?? [:]
         bufferSizeMb = try c.decodeIfPresent(Int.self, forKey: .bufferSizeMb)
         videoAspect = try c.decodeIfPresent(String.self, forKey: .videoAspect)
         audioDevice = try c.decodeIfPresent(String.self, forKey: .audioDevice)

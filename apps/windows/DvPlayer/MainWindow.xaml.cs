@@ -2391,7 +2391,7 @@ public partial class MainWindow : FluentWindow
         if (Environment.GetCommandLineArgs().Contains("--browse"))
         {
             Nav.SelectedItem = null;
-            ContentFrame.Navigate(new LibrariesPage());
+            ContentFrame.Navigate(CreateLibrariesPage());
             await Task.Delay(6000);
 
             if (ContentFrame.Content is LibrariesPage page)
@@ -3176,7 +3176,7 @@ public partial class MainWindow : FluentWindow
             // 首页是菜单第一项：高亮落在「首页」上，不是把菜单清空。
             // 服务器项另有自己的高亮（表示当前范围），两者分工不冲突。
             SelectHomeNav();
-            ContentFrame.Navigate(new LibrariesPage());
+            ContentFrame.Navigate(CreateLibrariesPage());
             RefreshSourceNav(null);
             return;
         }
@@ -3199,7 +3199,7 @@ public partial class MainWindow : FluentWindow
         // 后者是「哪个源是当前范围」。先换页面再刷新侧栏：
         // RefreshSourceNav 靠当前页是不是源首页来决定高亮。
         SelectHomeNav();
-        ContentFrame.Navigate(new LibrariesPage());
+        ContentFrame.Navigate(CreateLibrariesPage());
         // 导航是异步落地的：这里直接点名要高亮哪个源，别等 Content 更新。
         RefreshSourceNav(id);
     }
@@ -3309,6 +3309,14 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    /// <summary>首页统一从这里创建：挂上「继续观看 ›」跳记录页。</summary>
+    private LibrariesPage CreateLibrariesPage()
+    {
+        var page = new LibrariesPage();
+        page.RecordsRequested += () => NavigateTo("records");
+        return page;
+    }
+
     private void Navigate(string tag)
     {
         // 已经在源首页了就别重建：重建会让首页把库列表、每个库、海报全再拉一遍。
@@ -3320,13 +3328,13 @@ public partial class MainWindow : FluentWindow
         Trace.Write("nav " + tag);
         Page page = tag switch
         {
-            "libraries" => new LibrariesPage(),
+            "libraries" => CreateLibrariesPage(),
             "sources" => new SourcesPage(),
             "daily" => new DailyPage(),
             "records" => new RecordsPage(),
             "search" => new SearchPage(),
             "settings" => new SettingsPage(),
-            _ => new LibrariesPage(),
+            _ => CreateLibrariesPage(),
         };
 
         ContentFrame.Navigate(page);

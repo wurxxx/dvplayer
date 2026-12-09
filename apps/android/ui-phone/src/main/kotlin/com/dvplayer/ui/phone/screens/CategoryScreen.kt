@@ -46,7 +46,6 @@ import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.ui.phone.data.PhoneRepository
 import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.ScreenHeader
-import com.dvplayer.ui.phone.ui.cleanTitle
 import com.dvplayer.ui.phone.ui.PosterCard
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -205,7 +204,7 @@ fun CategoryScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             ScreenHeader(
-                title = cleanTitle(title),
+                title = title,
                 subtitle = buildString {
                     if (total > 0) append("$total 部")
                     if (total > 0) append(" · ")

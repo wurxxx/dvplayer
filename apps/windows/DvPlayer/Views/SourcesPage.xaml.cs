@@ -1026,6 +1026,7 @@ public partial class SourcesPage : Page
 
         NetMount.Release(id);
         settings.Sources.RemoveAll(s => s.Id == id);
+        settings.HomeLibraries.Remove(id);
         if (_editingId == id)
         {
             // 编辑的就是这条：不收表单的话，之后点保存会用同一个 id 把它写回来。
@@ -1094,6 +1095,7 @@ public partial class SourcesPage : Page
                 Paths: paths.Count > 1 ? paths : null);
 
             localSettings.Sources.RemoveAll(s => s.Id == localConfig.Id);
+            localSettings.HomeLibraries.Remove(localConfig.Id);
             localSettings.Sources.Add(localConfig);
             localSettings.LastSourceId = localConfig.Id;
             localSettings.Save();
@@ -1200,6 +1202,7 @@ public partial class SourcesPage : Page
         {
             NetMount.Release(old.Id);
             settings.Sources.Remove(old);
+            settings.HomeLibraries.Remove(old.Id);
         }
 
         settings.Sources.RemoveAll(s => s.Id == config.Id);

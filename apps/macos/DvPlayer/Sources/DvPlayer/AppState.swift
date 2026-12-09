@@ -193,6 +193,29 @@ final class AppState: ObservableObject {
         libraries(of: sourceId).count
     }
 
+    /// 首页媒体库配置改了就 +1：首页据此重建顺序 / 重拉可见库。
+    @Published var homeLibraryRevision = 0
+
+    /// 按当前服务器的库列表归一化后再改：第一次拖动 / 改名时顺带把新库补进配置。
+    func updateHomeLibraries(
+        sourceId: String,
+        libs: [MediaLibrary],
+        _ body: (inout [HomeLibraryEntry]) -> Void
+    ) {
+        var entries = HomeLibraries.normalize(libs: libs,
+                                              entries: settings.homeLibraries[sourceId] ?? [])
+        body(&entries)
+        settings.homeLibraries[sourceId] = HomeLibraries.normalize(libs: libs, entries: entries)
+        homeLibraryRevision &+= 1
+        settings.save()
+    }
+
+    func resetHomeLibraries(sourceId: String) {
+        guard settings.homeLibraries.removeValue(forKey: sourceId) != nil else { return }
+        homeLibraryRevision &+= 1
+        settings.save()
+    }
+
     /// 切到某个 scope 的首页：源胶囊、导航栏服务器列表、菜单都走这一条。
     /// 「全部源」(scopeAll) 也算——它就是跨源首页。
     func openSource(_ id: String) {
@@ -757,6 +780,7 @@ final class AppState: ObservableObject {
     func removeSource(_ id: String) async {
         await releaseMount(id)
         settings.sources.removeAll { $0.id == id }
+        settings.homeLibraries.removeValue(forKey: id)
         if settings.lastSourceId == id {
             settings.lastSourceId = settings.sources.first?.id
         }
