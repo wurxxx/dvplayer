@@ -206,6 +206,20 @@ private struct Target {
         }
     }
 
+    /// 凭据只能拼进 URL 走 argv，挂载期间对本机其他用户经 `ps` 短暂可见——
+    /// 调查过环境变量 / stdin / 配置文件 / keychain 等替代通道，两个工具都
+    /// 不提供，接受现状（item 132，2026-12）：
+    ///
+    /// - `mount_smbfs`（macOS 版）：凭据只有 URL 或交互提示两种来路。没有
+    ///   `-A authfile`（FreeBSD 独有，实测 illegal option）；nsmb.conf 的
+    ///   关键字全集只是连接调优参数（查过共享缓存里解析器的字符串表），
+    ///   没有凭据键——man page 里「从 nsmb.conf 读 password」一句已过时。
+    /// - `mount_webdav`：fork+exec 壳，argv 原样转给 webdavfs_agent（反汇编
+    ///   确认），env 固定为 PATH + __CF_USER_TEXT_ENCODING，无凭据通道。
+    ///   agent 内部有 keychain 查询，但实测命中后触发 securityd 授权弹窗
+    ///   （无界面场景直接挂起），fd 凭据通道 CLI 不走；均不可用。
+    ///
+    /// 暴露窗口只有挂载命令的存活期；实测连接失败的报错不回显带凭据的 URL。
     func mount(to point: String) throws {
         switch kind {
         case "smb", "cifs":
