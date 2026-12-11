@@ -85,8 +85,8 @@ public class HomeLibraryConfigTests
     public void AliasTrimmedAndLengthCappedByGraphemes()
     {
         var libs = new[] { Lib("a") };
-        var long = new string('字', HomeLibraryConfig.MaxAlias + 8);
-        var resolved = Resolve(libs, new[] { new HomeLibraryEntry { Id = "a", Alias = $"  {long}  " } });
+        var longAlias = new string('字', HomeLibraryConfig.MaxAlias + 8);
+        var resolved = Resolve(libs, new[] { new HomeLibraryEntry { Id = "a", Alias = $"  {longAlias}  " } });
         Assert.Equal(HomeLibraryConfig.MaxAlias, resolved.Single().Title.GraphemeCount());
         Assert.False(resolved.Single().Title.StartsWith(' '));
     }
@@ -140,8 +140,14 @@ public class HomeLibraryConfigTests
         for (var i = 0; i < count; i++) builder.Append(value);
         return builder.ToString();
     }
+}
 
-    private static int GraphemeCount(this string value)
+/// <summary>
+/// C# 要求扩展方法定义在非泛型静态类里，字素计数助手单独放这里。
+/// </summary>
+file static class GraphemeExtensions
+{
+    public static int GraphemeCount(this string value)
     {
         var info = StringInfo.GetTextElementEnumerator(value);
         var count = 0;
