@@ -337,11 +337,27 @@ final class DanmakuService {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DanmakuError.notMatched }
         guard http.statusCode == 200 else {
+            // X-Error-Message 是服务器给的任意文本，会进 toast / 状态栏：先清洗
+            // （口径同 Android sanitizeErrorDetail / Windows Danmaku.cs）。
             throw DanmakuError.http(http.statusCode,
-                                    http.value(forHTTPHeaderField: "X-Error-Message") ?? "")
+                                    Self.sanitizeErrorDetail(http.value(forHTTPHeaderField: "X-Error-Message") ?? ""))
         }
         guard data.count <= limit else { throw DanmakuError.tooLarge }
         return data
+    }
+
+    /// X-Error-Message 是服务器给的任意文本：去控制字符（防终端 / toast 注入）、
+    /// 收首尾空白、限长，别把乱码或超长串直接甩给用户。口径同 Android 的
+    /// sanitizeErrorDetail 与 Windows Danmaku.cs 的 SanitizeErrorDetail
+    /// （ISO 控制字符：U+0000–U+001F、U+007F–U+009F）。
+    private static func sanitizeErrorDetail(_ raw: String) -> String {
+        if raw.isEmpty { return "" }
+        let cleaned = String(raw.unicodeScalars.filter { scalar in
+            let value = scalar.value
+            return !(value <= 0x1F || (value >= 0x7F && value <= 0x9F))
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        let max = 200
+        return cleaned.count > max ? String(cleaned.prefix(max)) + "…" : cleaned
     }
 }
 

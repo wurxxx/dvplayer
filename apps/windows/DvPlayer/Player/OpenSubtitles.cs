@@ -390,13 +390,39 @@ public sealed class OpenSubtitlesService
         try
         {
             using var doc = JsonDocument.Parse(body);
+            // message 字段是服务器给的任意文本，会进字幕 toast：先清洗再给用户
+            // （口径同 Android 的 sanitizeErrorDetail 与 Danmaku.cs 的 SanitizeErrorDetail）。
+            // 字段缺失 / JSON null 时保持返回 null——消费方三处都是 Message(body) ?? fallback，
+            // 靠它触发兜底文案；有值才清洗，保留旧语义零漂移。
             return doc.RootElement.TryGetProperty("message", out var message)
-                ? message.GetString()
+                ? message.GetString() is { } m ? SanitizeErrorDetail(m) : null
                 : null;
         }
         catch (Exception)
         {
             return null;
         }
+    }
+
+    /// <summary>错误详情限长，同 Android 的 MAX_ERROR_DETAIL 与 Danmaku.cs。</summary>
+    private const int MaxErrorDetail = 200;
+
+    /// <summary>
+    /// 服务器给的错误文本是任意内容：去控制字符（防终端 / toast 注入）、收首尾
+    /// 空白、限长，别把乱码或超长串直接甩给用户。口径同 Android 的
+    /// sanitizeErrorDetail 与 Danmaku.cs 的 SanitizeErrorDetail（char.IsControl
+    /// 与 ISO 控制字符同范围：0x00–0x1F、0x7F–0x9F）。
+    /// </summary>
+    private static string SanitizeErrorDetail(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return "";
+        }
+
+        var cleaned = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return cleaned.Length > MaxErrorDetail
+            ? cleaned[..MaxErrorDetail] + "…"
+            : cleaned;
     }
 }
