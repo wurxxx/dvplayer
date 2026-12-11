@@ -372,6 +372,12 @@ class DvRepository(context: Context) {
 
     // ---------------------------------------------------------------- 配置
 
+    /** 同步应用后整表替换（保留排序习惯）。 */
+    fun replaceSources(next: List<SourceConfig>) {
+        store.save(next)
+        configs = store.load().sortedBy { it.name }
+    }
+
     fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions? = null) {
         // 编辑已有源时类型锁定：类型决定适配器与地址含义，界面之外的调用也不能改。
         val existing = configs.firstOrNull { it.id == config.id }

@@ -681,6 +681,41 @@ fn init_commit_pull_and_request_budget() {
     assert!(!outcome.pending);
 }
 
+/// 远端只改了值分区、本机没改：必须下发可应用包，不能回 noChanges 把变化吞掉。
+#[test]
+fn remote_only_value_change_is_applied() {
+    let mock = MockDav::start(MockConfig::default());
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let mut a = Engine::open(dir_a.path()).unwrap();
+    let init = a
+        .sync(request(&mock.url(), "aaaaaaaa", "init", sections_value(json!({"theme": "a"}))))
+        .unwrap();
+    a.commit(&init.package_id).unwrap();
+
+    let mut b = Engine::open(dir_b.path()).unwrap();
+    let first = b
+        .sync(request(&mock.url(), "bbbbbbbb", "merge", sections_value(json!({"theme": "a"}))))
+        .unwrap();
+    assert_eq!(first.status, "merged");
+    b.commit(&first.package_id).unwrap();
+
+    let mut a = Engine::open(dir_a.path()).unwrap();
+    let push = a
+        .sync(request(&mock.url(), "aaaaaaaa", "merge", sections_value(json!({"theme": "b"}))))
+        .unwrap();
+    a.commit(&push.package_id).unwrap();
+
+    let mut b = Engine::open(dir_b.path()).unwrap();
+    let pull = b
+        .sync(request(&mock.url(), "bbbbbbbb", "merge", sections_value(json!({"theme": "a"}))))
+        .unwrap();
+    assert_eq!(pull.status, "merged", "远端值变化必须下发");
+    let package = pull.package.expect("远端变化应返回可应用包");
+    assert_eq!(package["sections"]["appearance"]["data"]["theme"], "b");
+}
+
 #[test]
 fn concurrent_push_with_strong_etag_merges_both() {
     let mock = MockDav::start(MockConfig { concurrent_writers: true, ..Default::default() });
@@ -1413,12 +1448,16 @@ fn push_overwrite_does_not_resurrect_on_other_devices() {
     let outcome = engine_d
         .sync(request(&url, "dddddddd", "merge", sections_sources(&[("a", "A")])))
         .unwrap();
-    // 远端已经带着覆盖产生的墓碑：D 合并后与远端一致，不产生新包、
-    // 更不会把 A 推回去。
-    assert_eq!(outcome.status, "noChanges");
-    if outcome.pending {
-        engine_d.commit(&outcome.package_id).unwrap();
-    }
+    // 远端已经带着覆盖产生的墓碑：D 必须收到「A 已删除」的可应用包
+    //（远端变化不能因为本机没改就被 noChanges 跳过），合并后与远端一致。
+    assert_eq!(outcome.status, "merged");
+    assert!(outcome.pending);
+    let applied = outcome.package.as_ref().unwrap();
+    let items = applied["sections"]["sources"]["items"].as_array().unwrap();
+    assert!(items
+        .iter()
+        .any(|item| item["id"] == "a" && item["deleted"].as_bool().unwrap_or(false)));
+    engine_d.commit(&outcome.package_id).unwrap();
 
     let dir_c = tempfile::tempdir().unwrap();
     let package = pull_package(&url, dir_c.path());

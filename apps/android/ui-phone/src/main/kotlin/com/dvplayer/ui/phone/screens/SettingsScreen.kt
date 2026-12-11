@@ -301,6 +301,18 @@ fun SettingsScreen(
         }
 
         // 关于
+        item { GroupLabel("同步") }
+        item {
+            CardBox {
+                SyncSettingsSection(
+                    repo = repo,
+                    playback = playback,
+                    subtitleStyle = subtitleStyle,
+                    danmaku = danmaku,
+                )
+            }
+        }
+
         item { GroupLabel("关于") }
         item {
             CardBox {

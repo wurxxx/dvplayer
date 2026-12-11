@@ -362,6 +362,8 @@ struct SettingsPage: View {
                         }
                     }
 
+                    SyncSettingsCard()
+
                     SurfaceCard(padding: 18) {
                         VStack(alignment: .leading, spacing: 14) {
                             SectionTitle(text: "播放")

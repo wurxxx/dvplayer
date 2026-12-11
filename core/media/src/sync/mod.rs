@@ -601,6 +601,10 @@ impl Engine {
         let no_changes = remote_snapshot.is_some()
             && remote_same
             && local_changed.is_empty()
+            // 远端没变不代表本机不用应用：`applied` 非空说明远端内容还没落到本机。
+            // 少了这一条，B 端在 A 端只改值分区时会拿到 noChanges + package=None，
+            // 远端变化被静默跳过。
+            && applied.is_empty()
             && !state.sections.is_empty();
 
         if no_changes {

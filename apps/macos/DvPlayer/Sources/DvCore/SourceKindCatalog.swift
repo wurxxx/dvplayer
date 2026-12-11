@@ -47,6 +47,7 @@ public enum SourceKindCatalog {
         SourceKindEntry(id: "smb", label: "SMB", group: .storage),
         SourceKindEntry(id: "nfs", label: "NFS", group: .storage),
         SourceKindEntry(id: "webdav", label: "WebDAV", group: .storage),
+        SourceKindEntry(id: "strm", label: "STRM 文件夹", group: .storage),
         SourceKindEntry(id: "fnos", label: "飞牛影视", group: .media),
         SourceKindEntry(id: "emby", label: "Emby", group: .media),
         SourceKindEntry(id: "jellyfin", label: "Jellyfin", group: .media),

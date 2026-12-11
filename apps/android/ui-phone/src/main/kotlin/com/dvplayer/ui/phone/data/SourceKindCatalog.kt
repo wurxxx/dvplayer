@@ -26,6 +26,7 @@ object SourceKindCatalog {
         SourceKindEntry(id = "local", label = "本地文件夹", group = SourceKindGroup.Storage),
         SourceKindEntry(id = "p115", label = "115 网盘", group = SourceKindGroup.Storage),
         SourceKindEntry(id = "quark", label = "夸克网盘", group = SourceKindGroup.Storage),
+        SourceKindEntry(id = "strm", label = "STRM 文件夹", group = SourceKindGroup.Storage),
         SourceKindEntry(id = "fnos", label = "飞牛影视", group = SourceKindGroup.Media),
         SourceKindEntry(id = "emby", label = "Emby", group = SourceKindGroup.Media),
         SourceKindEntry(id = "jellyfin", label = "Jellyfin", group = SourceKindGroup.Media),

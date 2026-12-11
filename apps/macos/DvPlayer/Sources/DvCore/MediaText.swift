@@ -110,6 +110,7 @@ extension MediaText {
         case "local": return "本地文件夹"
         case "p115": return "115 网盘"
         case "quark": return "夸克网盘"
+        case "strm": return "STRM 文件夹"
         case "smb", "cifs": return "SMB"
         case "nfs": return "NFS"
         case "webdav": return "WebDAV"

@@ -59,8 +59,9 @@ object Native {
     /// 联网刷新库统计并写缓存；`maxAgeMs > 0` 且缓存新鲜时核心直接回缓存。
     external fun sourceCounts(config: String, cacheDir: String, maxAgeMs: Long): String
 
-    // —— 手动刮削 / 同步 ——
+    // —— 手动刮削 / WebDAV 同步 ——
     external fun scrapeRun(payload: String): String
+    external fun scrapeSource(payload: String): String
     external fun scrapeSync(payload: String): String
     external fun progressSync(payload: String): String
     external fun syncCall(op: String, payload: String): String

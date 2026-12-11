@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use cache::{CacheStats, CachedScrape, FileKind, ScrapeCache};
 use name::ParsedName;
 
-/// 单次手动刮削最多处理多少条；防止一次点选整个大库卡住界面。
+/// 单批手动刮削最多处理多少条；只是性能保护。调用方按 offset 循环，
+/// 必须跑完 `total` 条，不能像旧版那样只处理前 200 条就结束。
 pub const MAX_ITEMS: usize = 200;
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -46,6 +47,13 @@ pub struct ScrapeOptions {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrapeReport {
+    /// 本源的条目总数（所有批次一致）。
+    pub total: usize,
+    /// 本批起点。
+    pub offset: usize,
+    /// 下一批起点；等于 total 表示已跑完。
+    pub next_offset: usize,
+    pub done: bool,
     pub scraped: usize,
     pub skipped: usize,
     pub online: usize,
@@ -54,8 +62,30 @@ pub struct ScrapeReport {
 }
 
 /// 执行一次手动刮削。任何单条失败只记 warning，不影响其它条目。
+///
+/// 一次性处理所有条目；需要分批/进度的调用方用 [`run_batch`]。
 pub fn run(data_dir: &Path, inputs: &[ScrapeInput], options: &ScrapeOptions) -> ScrapeReport {
-    let mut report = ScrapeReport::default();
+    run_batch(data_dir, inputs, options, 0, inputs.len())
+}
+
+/// 处理 `[offset, offset+limit)` 这一批。`total` 是整源条目数，供界面显示进度。
+pub fn run_batch(
+    data_dir: &Path,
+    inputs: &[ScrapeInput],
+    options: &ScrapeOptions,
+    offset: usize,
+    limit: usize,
+) -> ScrapeReport {
+    let total = inputs.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let mut report = ScrapeReport {
+        total,
+        offset: start,
+        next_offset: end,
+        done: end >= total,
+        ..ScrapeReport::default()
+    };
     let mut cache = ScrapeCache::open(data_dir);
     let mut online_client = if options.online && !options.tmdb_api_key.trim().is_empty() {
         Some(tmdb::TmdbClient::new(
@@ -76,7 +106,7 @@ pub fn run(data_dir: &Path, inputs: &[ScrapeInput], options: &ScrapeOptions) -> 
         None
     };
 
-    for input in inputs.iter().take(MAX_ITEMS) {
+    for input in &inputs[start..end] {
         if input.source_id.trim().is_empty() || input.item_id.trim().is_empty() {
             report.skipped += 1;
             continue;
@@ -288,6 +318,49 @@ fn now_seconds() -> i64 {
         .unwrap_or(0)
 }
 
+/// 直接刮一个本地 / STRM 源：登录（扫描目录）后把扫描结果交给 [`run`]。
+pub fn run_source(
+    config: &crate::sources::SourceConfig,
+    online: bool,
+    tmdb_api_key: &str,
+    language: &str,
+    proxy: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<ScrapeReport, String> {
+    let mut source = crate::sources::create(config)
+        .ok_or_else(|| format!("不支持的源类型：{}", config.kind))?;
+    source.login().map_err(|error| error.to_string())?;
+    let inputs = source.scrape_inputs();
+    if inputs.is_empty() {
+        return Err("这个源没有可刮削的条目".to_owned());
+    }
+    let data_dir = if config.data_dir.trim().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        std::path::PathBuf::from(config.data_dir.trim())
+    };
+    let total = inputs.len();
+    let start = offset.unwrap_or(0).min(total);
+    // 不传 limit（旧调用方）时一次跑完，绝不静默丢数据；传了才按批上限截断。
+    let batch = match limit {
+        Some(value) => value.min(MAX_ITEMS),
+        None => total - start,
+    };
+    Ok(run_batch(
+        &data_dir,
+        &inputs,
+        &ScrapeOptions {
+            online,
+            tmdb_api_key: tmdb_api_key.to_owned(),
+            language: language.to_owned(),
+            proxy: proxy.to_owned(),
+        },
+        start,
+        batch,
+    ))
+}
+
 pub fn cache_stats(data_dir: &Path) -> CacheStats {
     ScrapeCache::open(data_dir).stats()
 }
@@ -394,18 +467,63 @@ mod tests {
         assert_eq!(cache.get("s", "f/a").unwrap().year, Some(2020));
     }
 
-    #[test]
-    fn caps_inputs() {
-        let dir = tempfile::tempdir().unwrap();
-        let inputs: Vec<ScrapeInput> = (0..(MAX_ITEMS + 10))
+    fn many_inputs(count: usize) -> Vec<ScrapeInput> {
+        (0..count)
             .map(|index| ScrapeInput {
                 source_id: "s".into(),
                 item_id: format!("f/{index}"),
                 name: format!("Movie.{index}.mkv"),
                 ..ScrapeInput::default()
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn one_shot_run_processes_all_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = many_inputs(MAX_ITEMS + 50);
         let report = run(dir.path(), &inputs, &ScrapeOptions::default());
-        assert_eq!(report.scraped, MAX_ITEMS);
+        assert_eq!(report.total, MAX_ITEMS + 50);
+        assert_eq!(report.scraped, MAX_ITEMS + 50);
+        assert!(report.done);
+    }
+
+    #[test]
+    fn batched_scrape_covers_every_item_with_monotonic_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = many_inputs(MAX_ITEMS + 50);
+        let mut offset = 0;
+        let mut scraped = 0;
+        let mut progress = Vec::new();
+        loop {
+            let report = run_batch(dir.path(), &inputs, &ScrapeOptions::default(), offset, MAX_ITEMS);
+            assert_eq!(report.total, MAX_ITEMS + 50);
+            assert_eq!(report.offset, offset);
+            assert!(report.next_offset > report.offset);
+            progress.push(report.next_offset);
+            scraped += report.scraped;
+            if report.done {
+                break;
+            }
+            offset = report.next_offset;
+        }
+        assert_eq!(progress, vec![MAX_ITEMS, MAX_ITEMS + 50]);
+        assert_eq!(scraped, MAX_ITEMS + 50, "分批不能静默丢条目");
+    }
+
+    #[test]
+    fn empty_strm_source_still_reports_error() {
+        let root = tempfile::tempdir().unwrap();
+        let config: crate::sources::SourceConfig = serde_json::from_value(serde_json::json!({
+            "id": "empty",
+            "name": "空库",
+            "kind": "strm",
+            "base": root.path().to_string_lossy(),
+            "paths": [root.path().to_string_lossy()],
+            "dataDir": root.path().join("data").to_string_lossy(),
+        }))
+        .unwrap();
+        let error = run_source(&config, false, "", "zh-CN", "", None, None).unwrap_err();
+        assert!(error.contains("没有认得的视频文件"), "{error}");
     }
 }

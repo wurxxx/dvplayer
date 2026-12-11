@@ -119,6 +119,7 @@ fun AddSourceSheet(
         SourceKindCatalog.normalize(presetKind ?: "emby")
     }
     var kind by remember { mutableStateOf(startingKind) }
+    var onlineScrape by remember { mutableStateOf(initial?.onlineScrape ?: false) }
     var name by remember {
         mutableStateOf(
             initial?.name
@@ -186,7 +187,7 @@ fun AddSourceSheet(
         }
     }
 
-    val isLocal = kind == "local"
+    val isLocal = kind == "local" || kind == "strm"
     // Plex 没有账号密码，也不让手填地址：登录后由核心带出主地址和全部线路。
     val isPlex = kind == "plex"
     // 网盘源没有地址 / 用户名密码：扫码或粘贴 Cookie，凭据写 Keystore。
@@ -313,7 +314,7 @@ fun AddSourceSheet(
         // 编辑已有源时类型锁定：沿用原类型（含 feiniu 旧别名），只有新增才用
         // 弹框里选的类型。#26 的规则，和 DvRepository 保存前的兜底同一份。
         val savedKind = lockedSourceKind(initial, kind)
-        val savedLocal = savedKind == "local"
+        val savedLocal = savedKind == "local" || savedKind == "strm"
         val savedPlex = savedKind == "plex"
         // 本地源先把目录清单理干净：去空白、去重，第一个当 base。
         val dirs = if (savedLocal) {
@@ -348,6 +349,7 @@ fun AddSourceSheet(
                 account = if (isCloud) cloudAccount else "",
                 // 别名以 URL 为键：切线路 / 自动换线不会让名字错位。
                 // Plex 的线路由登录带出、表单里没有别名输入：保留已有别名。
+                onlineScrape = savedKind == "strm" && onlineScrape,
                 lineNames = if (savedLocal || isCloud) {
                     emptyMap()
                 } else if (savedPlex) {
@@ -619,6 +621,22 @@ fun AddSourceSheet(
                                 .clickableNoRipple { moreDirs = moreDirs + "" }
                                 .padding(vertical = 6.dp, horizontal = 2.dp),
                         )
+                        if (kind == "strm") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("联网刮削（TMDB，默认关）", style = DvType.Body, color = p.text)
+                                    Text(
+                                        "只在点「刮削」时请求 TMDB，不访问网盘。",
+                                        style = DvType.Micro,
+                                        color = p.faint,
+                                    )
+                                }
+                                DvToggle(onlineScrape) { onlineScrape = it }
+                            }
+                        }
                     }
                     if (!isLocal && !isPlex && !isCloud) {
                         BackupLines(

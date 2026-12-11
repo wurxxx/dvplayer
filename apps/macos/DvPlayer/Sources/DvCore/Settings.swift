@@ -129,6 +129,17 @@ public struct AppSettings: Codable, Sendable {
     /// 只影响 TMDB 的 API 与海报，豆瓣 / MoviePilot 不走它。
     public var tmdbProxy: String?
 
+    /// WebDAV 配置同步：地址 / 用户名 / 密码 / 同步口令。
+    /// 口令只在本机，不上传；同步清单存本机，不同步。
+    public var syncRemoteUrl: String?
+    public var syncUsername: String?
+    public var syncPassword: String?
+    public var syncPassphrase: String?
+    /// 勾选的类别 id；nil = 用默认值（见 `SyncCatalog`）。
+    public var syncCategories: [String]?
+    /// 服务器配置是否包含登录凭据（加密后上传）。
+    public var syncIncludeCredentials: Bool?
+
     /// MoviePilot 地址（如 https://moviepilot.example.com）与 API Token。
     /// 没匹配到媒体源的推荐条目可以一键推到 MoviePilot 订阅。
     public var moviePilotUrl: String?
@@ -192,6 +203,12 @@ public struct AppSettings: Codable, Sendable {
         githubProxy = c.contains(.githubProxy)
             ? try c.decodeIfPresent(String.self, forKey: .githubProxy)
             : AppSettings.defaultGithubProxy
+        syncRemoteUrl = try c.decodeIfPresent(String.self, forKey: .syncRemoteUrl)
+        syncUsername = try c.decodeIfPresent(String.self, forKey: .syncUsername)
+        syncPassword = try c.decodeIfPresent(String.self, forKey: .syncPassword)
+        syncPassphrase = try c.decodeIfPresent(String.self, forKey: .syncPassphrase)
+        syncCategories = try c.decodeIfPresent([String].self, forKey: .syncCategories)
+        syncIncludeCredentials = try c.decodeIfPresent(Bool.self, forKey: .syncIncludeCredentials)
         tmdbProxy = try c.decodeIfPresent(String.self, forKey: .tmdbProxy)
         moviePilotUrl = try c.decodeIfPresent(String.self, forKey: .moviePilotUrl)
         moviePilotToken = try c.decodeIfPresent(String.self, forKey: .moviePilotToken)

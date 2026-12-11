@@ -1,6 +1,7 @@
 <Page x:Class="DvPlayer.Views.SettingsPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:sync="clr-namespace:DvPlayer.Views.Sync"
       Background="Transparent">
 
   <Grid Margin="32,18,32,0">
@@ -280,6 +281,8 @@
                          Margin="0,12,0,0" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
+          <sync:SyncSettingsCard />
+
         </StackPanel>
 
         <!-- 列表 -->

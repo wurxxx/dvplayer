@@ -34,6 +34,8 @@ struct SourcesPage: View {
     /// 每个源上次拿到的库统计；没有就整行不显示。
     @State private var sourceCounts: [String: SourceCounts] = [:]
     @State private var collage = LibraryCollageOptions()
+    /// STRM 库：是否允许手动刮削时联网请求 TMDB。
+    @State private var onlineScrape = false
     @State private var saving = false
 
     // —— Plex 网页登录 ——
@@ -159,7 +161,7 @@ struct SourcesPage: View {
     }
 
     /// 本地文件夹源：地址是一个目录（或单个视频 / ISO），没有账号密码。
-    private var isFolder: Bool { kind == "local" }
+    private var isFolder: Bool { kind == "local" || kind == "strm" }
 
     /// Plex 登录后由核心回报服务器名称；Emby / Jellyfin 也是如此。
     /// 留空名称无需阻塞添加或编辑。
@@ -170,7 +172,7 @@ struct SourcesPage: View {
     /// 卡片上的一行地址：多目录时显示数量 + 第一个路径；多线路时显示线路数。
     private func addressSummary(_ config: SourceConfig) -> String {
         let paths = config.paths?.filter { !$0.isEmpty } ?? []
-        if config.kind == "local", paths.count > 1 {
+        if config.isFolderKind, paths.count > 1 {
             return "\(paths.count) 个文件夹 · \(paths.first ?? "")"
         }
         if config.kind == "p115" || config.kind == "quark" {
@@ -202,6 +204,7 @@ struct SourcesPage: View {
 
     private static func typeNoun(_ kind: String) -> String {
         if kind == "local" { return "本地文件夹" }
+        if kind == "strm" { return "STRM 文件夹" }
         if kind == "smb" || kind == "cifs" { return "SMB" }
         let label = MediaText.sourceKindLabel(kind)
         return label == kind ? "服务器" : label
@@ -210,7 +213,7 @@ struct SourcesPage: View {
     /// 新增时 `editing` 也有值（拿着表单的临时配置），别把标题写成「编辑」。
     private var addressLabel: String {
         switch kind {
-        case "local": return "文件夹 / ISO"
+        case "local", "strm": return "文件夹 / ISO"
         case "smb", "cifs": return "SMB 地址"
         case "nfs": return "NFS 地址"
         case "webdav": return "WebDAV 地址"
@@ -220,7 +223,7 @@ struct SourcesPage: View {
 
     private var addressPlaceholder: String {
         switch kind {
-        case "local": return "/Volumes/Media 或 /path/to/movie.iso"
+        case "local", "strm": return "/Volumes/Media 或 /path/to/movie.iso"
         case "smb", "cifs": return "smb://192.168.1.10/影视"
         case "nfs": return "nfs://192.168.1.10:/volume1/media"
         case "webdav": return "https://192.168.1.10:5006/dav"
@@ -245,6 +248,8 @@ struct SourcesPage: View {
         switch kind {
         case "local":
             return "可以选多个目录：里面的每个视频是一个条目，剧按 Season / S01E01 分季分集；同目录的 .nfo 和海报会一起读。"
+        case "strm":
+            return "目录里的每个 .strm 是一个条目；同目录 .nfo 和海报会一起读，播放时才解析 .strm 里的地址。默认不联网。"
         case "smb", "cifs":
             return "写到共享名；系统会把它挂载成目录，播放器直接读本地路径，ISO 原盘也能播。"
         case "nfs":
@@ -540,6 +545,20 @@ struct SourcesPage: View {
 
             HStack(spacing: 2) {
                 Spacer(minLength: 0)
+                if config.kind == "strm" {
+                    Button {
+                        scrape(config)
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.surfaceHover,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .help("刮削并缓存：只读已扫描的文件名与同目录 NFO/海报")
+                }
                 Button {
                     beginEdit(config)
                 } label: {
@@ -739,6 +758,13 @@ struct SourcesPage: View {
                                 .buttonStyle(SecondaryButtonStyle())
                             Button("+ 添加一个") { folderPaths.append("") }
                                 .buttonStyle(SecondaryButtonStyle())
+                        }
+                        if kind == "strm" {
+                            Toggle("联网刮削（TMDB，默认关）", isOn: $onlineScrape)
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text)
+                                .toggleStyle(DvSwitchStyle())
+                                .help("手动刮削时用 TMDB 补齐标题/海报；只在点「刮削」时请求，不访问网盘。")
                         }
                     }
                 } else {
@@ -971,6 +997,56 @@ struct SourcesPage: View {
         editing = nil
     }
 
+    /// 手动刮削：核心重新登录扫描这个 STRM 库，只读文件名 / NFO / 海报。
+    private func scrape(_ config: SourceConfig) {
+        guard let json = SyncBridge.object(config) as? [String: Any] else {
+            state.showToast("这个源无法序列化")
+            return
+        }
+        state.showToast("正在刮削「\(config.name)」…")
+        let settings = state.settings
+        Task.detached(priority: .userInitiated) {
+            var offset = 0
+            var total = 0
+            var scraped = 0
+            var skipped = 0
+            while true {
+                let result = SyncBridge.scrapeSource([
+                    "config": json,
+                    "online": config.onlineScrape ?? false,
+                    "tmdbApiKey": settings.tmdbApiKey ?? "",
+                    "language": "zh-CN",
+                    "proxy": settings.tmdbProxy ?? "",
+                    "offset": offset,
+                    "limit": 200,
+                ])
+                guard result["ok"] as? Bool == true else {
+                    await MainActor.run {
+                        state.showToast(result["error"] as? String ?? "刮削失败")
+                    }
+                    return
+                }
+                let data = result["data"] as? [String: Any] ?? [:]
+                total = data["total"] as? Int ?? total
+                scraped += data["scraped"] as? Int ?? 0
+                skipped += data["skipped"] as? Int ?? 0
+                let next = data["nextOffset"] as? Int ?? total
+                if data["done"] as? Bool ?? true {
+                    let text = "已刮削 \(scraped) 条" +
+                        (skipped > 0 ? "，跳过 \(skipped) 条" : "")
+                    await MainActor.run { state.showToast(text) }
+                    return
+                }
+                await MainActor.run { state.showToast("刮削中 \(next)/\(total)…") }
+                if next <= offset {
+                    await MainActor.run { state.showToast("刮削失败：批次进度没有前进") }
+                    return
+                }
+                offset = next
+            }
+        }
+    }
+
     /// 类型由「添加」弹框选定；表单里不再放类型切换，编辑也沿用原类型。
     private func beginAdd(kind requested: String) {
         let selected = SourceKindCatalog.normalize(requested)
@@ -981,10 +1057,11 @@ struct SourcesPage: View {
         }
         editing = SourceConfig(name: "", kind: selected, base: "")
         kind = selected
-        name = ["local", "p115", "quark"].contains(selected)
+        name = ["local", "strm", "p115", "quark"].contains(selected)
             ? Self.defaultName(for: selected) : ""
         base = ""
         folderPaths = [""]
+        onlineScrape = false
         username = ""
         password = ""
         proxy = ""
@@ -998,6 +1075,7 @@ struct SourcesPage: View {
     private static func defaultName(for kind: String) -> String {
         switch kind {
         case "local": return "本地文件夹"
+        case "strm": return "STRM 文件夹"
         case "smb", "cifs": return "SMB"
         case "nfs": return "NFS"
         case "webdav": return "WebDAV"
@@ -1051,6 +1129,7 @@ struct SourcesPage: View {
             .filter { !$0.isEmpty }
             .map { LineDraft(name: config.lineNames?[$0] ?? "", url: $0) }
         mainLineName = config.lineNames?[config.base] ?? ""
+        onlineScrape = config.onlineScrape ?? false
         collage = state.settings.libraryCollages[config.id] ?? LibraryCollageOptions()
     }
 
@@ -1062,11 +1141,12 @@ struct SourcesPage: View {
             selected: kind
         )
         config.name = name.trimmingCharacters(in: .whitespaces)
-        if config.kind == "local" {
+        if config.isFolderKind {
             let paths = cleanedFolderPaths
             // 只有一个目录时仍然只写 base，老版本核心/老配置都能直接读。
             config.paths = paths.count > 1 ? paths : nil
             config.base = paths.first ?? ""
+            config.onlineScrape = config.kind == "strm" ? onlineScrape : nil
         } else {
             config.paths = nil
             config.base = base.trimmingCharacters(in: .whitespaces)

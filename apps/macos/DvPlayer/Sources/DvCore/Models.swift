@@ -35,8 +35,11 @@ public struct SourceConfig: Codable, Identifiable, Hashable, Sendable {
     public var account: String?
     /// 网盘根目录 id，默认 0。界面暂不暴露。
     public var rootId: String?
-    /// 联网刮削（TMDB），只对手动刮削生效。
+    /// STRM 库是否允许联网刮削（TMDB）。默认关；只影响手动刮削。
     public var onlineScrape: Bool?
+
+    /// 是否是一个「文件夹型」源（本地 / STRM）。
+    public var isFolderKind: Bool { kind == "local" || kind == "strm" }
 
     public init(id: String = UUID().uuidString, name: String, kind: String = "fnos",
                 base: String, username: String = "", password: String = "",

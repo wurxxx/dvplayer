@@ -32,6 +32,12 @@
                        VerticalAlignment="Center" Margin="0,7,8,0"
                        ToolTip="{Binding DotTip}" />
               <Button Style="{StaticResource ToolButton}" Tag="{Binding Id}"
+                      Visibility="{Binding ScrapeVisibility}" IsEnabled="{Binding ScrapeEnabled}"
+                      Click="OnScrapeClick" ToolTip="刮削并缓存（只读已扫描文件名与同目录 NFO/海报）">
+                <TextBlock Text="&#xE7C3;" FontFamily="{StaticResource IconFont}"
+                           FontSize="13" />
+              </Button>
+              <Button Style="{StaticResource ToolButton}" Tag="{Binding Id}"
                       Click="OnEditClick" ToolTip="编辑这个源">
                 <TextBlock Text="&#xE70F;" FontFamily="{StaticResource IconFont}"
                            FontSize="13" />
@@ -89,6 +95,13 @@
           <TextBlock Text="{Binding CountsText}" FontSize="12.5"
                      Foreground="{DynamicResource MutedBrush}" Margin="0,7,0,0"
                      Visibility="{Binding CountsVisibility}" />
+
+          <!-- 手动刮削的就地反馈：进行中 / 成功条数 / 失败原因。 -->
+          <TextBlock Text="{Binding ScrapeStatusText}" FontSize="11.5"
+                     Foreground="{Binding ScrapeStatusBrush}" Margin="0,6,0,0"
+                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                     ToolTip="{Binding ScrapeStatusTip}"
+                     Visibility="{Binding ScrapeStatusVisibility}" />
 
           <!-- 只在不健康时给一句原因：正在连接 / 失败。 -->
           <TextBlock Text="{Binding HintText}" FontSize="11.5"
@@ -402,6 +415,9 @@
             <Button Content="+ 添加一个" Click="OnAddPathRow" Margin="8,0,0,0"
                     Style="{StaticResource GhostButton}" />
           </StackPanel>
+          <CheckBox x:Name="OnlineScrapeCheck" Content="联网刮削（TMDB，默认关）"
+                    Visibility="Collapsed" Margin="0,8,0,0"
+                    ToolTip="只在点「刮削」时请求 TMDB，不访问网盘。" />
         </StackPanel>
 
         <StackPanel x:Name="CredentialPanel">

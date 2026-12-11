@@ -1000,6 +1000,46 @@ impl LocalSource {
         }
     }
 
+    /// 手动刮削：电影 + 剧 + 单集，带绝对路径，核心直接读 sidecar。
+    fn scrape_inputs(&self) -> Vec<crate::scrape::ScrapeInput> {
+        let mut out = Vec::new();
+        for film in &self.index.films {
+            out.push(crate::scrape::ScrapeInput {
+                source_id: self.id.clone(),
+                item_id: format!("f/{}", encode_id(&film.rel)),
+                name: film.title.clone(),
+                local_path: Some(self.path_of(&film.rel).to_string_lossy().into_owned()),
+                thumb_url: None,
+                kind: Some("movie".into()),
+            });
+        }
+        for show in &self.index.shows {
+            out.push(crate::scrape::ScrapeInput {
+                source_id: self.id.clone(),
+                item_id: format!("d/{}", encode_id(&show.rel)),
+                name: show.title.clone(),
+                local_path: Some(self.path_of(&show.rel).to_string_lossy().into_owned()),
+                thumb_url: None,
+                kind: Some("tv".into()),
+            });
+            for season in &show.seasons {
+                for episode in &season.episodes {
+                    out.push(crate::scrape::ScrapeInput {
+                        source_id: self.id.clone(),
+                        item_id: format!("f/{}", encode_id(&episode.rel)),
+                        name: format!("{} S{:02}E{:02}", show.title, season.number, episode.number),
+                        local_path: Some(self.path_of(&episode.rel).to_string_lossy().into_owned()),
+                        thumb_url: None,
+                        kind: Some("tv".into()),
+                    });
+                }
+            }
+        }
+        // 不在源层截断：批次大小由 scrape::run_source 的 limit 控制，
+        // 否则大库永远只暴露前 200 条，界面拿不到真实总数。
+        out
+    }
+
     /// 播放地址。本地源不用 HTTP，直接给绝对路径，mpv 能开。
     fn play_episode(&self, show: &Show, episode: &Episode) -> Result<PlaySource> {
         self.play_file(&episode.rel, Some(show), Some(episode))
@@ -1148,6 +1188,13 @@ impl MediaSource for LocalSource {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// 具体实现写在 `impl LocalSource` 里；这里必须显式转发，否则
+    /// `Box<dyn MediaSource>` 会落到 trait 的默认空实现，STRM 刮削永远
+    /// 报「没有可刮削的条目」。
+    fn scrape_inputs(&self) -> Vec<crate::scrape::ScrapeInput> {
+        LocalSource::scrape_inputs(self)
     }
 
     fn login(&mut self) -> Result<()> {
@@ -4362,6 +4409,14 @@ mod tests {
         assert_eq!(page.items[0].title, "Dune");
         assert_eq!(page.items[0].year, Some(2021));
         assert!(page.items[0].poster_path.as_deref().unwrap_or("").starts_with("img/"));
+
+        let inputs = source.scrape_inputs();
+        assert_eq!(inputs.len(), 1);
+        // 走 trait 的路径（FFI/run_source 实际用的就是 Box<dyn MediaSource>）：
+        // 只测具体类型会漏掉「trait 默认空实现盖住固有方法」这种错。
+        assert_eq!(MediaSource::scrape_inputs(&source).len(), 1);
+        assert_eq!(inputs[0].item_id, page.items[0].id);
+        assert!(inputs[0].local_path.as_deref().unwrap_or("").ends_with("Dune.2021.strm"));
 
         let play = source.play_source(&page.items[0].id).unwrap();
         assert_eq!(play.url, "https://cdn.example/dune.mkv");

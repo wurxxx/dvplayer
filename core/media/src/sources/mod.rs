@@ -222,6 +222,14 @@ pub trait MediaSource: Send + Sync {
     /// 取播放源：直链、请求头、续播点、轨道。
     fn play_source(&self, item_id: &str) -> Result<PlaySource>;
 
+    /// 手动刮削要处理的条目（id / 名称 / 本地路径）。
+    ///
+    /// 默认没有：网盘和服务器源需要界面把「当前已加载」的条目传进来，
+    /// 不能由核心重新扫描。本地 / STRM 库直接给扫描结果。
+    fn scrape_inputs(&self) -> Vec<crate::scrape::ScrapeInput> {
+        Vec::new()
+    }
+
     /// 某个演职员参与过的作品。
     fn person_works(&self, _person_id: &str) -> Result<Vec<MediaItem>> {
         Ok(Vec::new())

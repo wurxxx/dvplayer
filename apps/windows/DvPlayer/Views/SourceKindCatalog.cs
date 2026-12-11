@@ -28,6 +28,7 @@ public static class SourceKindCatalog
         new SourceKindEntry("smb", "SMB", SourceKindGroup.Storage),
         new SourceKindEntry("nfs", "NFS", SourceKindGroup.Storage),
         new SourceKindEntry("webdav", "WebDAV", SourceKindGroup.Storage),
+        new SourceKindEntry("strm", "STRM 文件夹", SourceKindGroup.Storage),
         new SourceKindEntry("fnos", "飞牛影视", SourceKindGroup.Media),
         new SourceKindEntry("emby", "Emby", SourceKindGroup.Media),
         new SourceKindEntry("jellyfin", "Jellyfin", SourceKindGroup.Media),

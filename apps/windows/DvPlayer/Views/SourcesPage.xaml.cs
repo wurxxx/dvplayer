@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -17,6 +20,12 @@ namespace DvPlayer.Views;
 /// </summary>
 public partial class SourcesPage : Page
 {
+    /// <summary>核心按 camelCase 解析；直接 Serialize 匿名对象会是 PascalCase。</summary>
+    private static readonly JsonSerializerOptions CoreJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
     public SourcesPage()
     {
         InitializeComponent();
@@ -38,6 +47,9 @@ public partial class SourcesPage : Page
     private string? _lineProbingId;
     /// <summary>探测代际：每次打开选择器 / 关闭弹窗都 +1，旧探测回来对不上号就丢弃。</summary>
     private int _lineProbeGeneration;
+
+    /// <summary>每张卡片最近一次刮削的就地反馈；卡片重建（刷新统计/连接）后仍然保留。</summary>
+    private readonly Dictionary<string, (string Text, bool Error, bool Busy)> _scrapeStates = new();
 
     /// <summary>每个源当前线路的显示名（来自核心 `LineInfo.name`）。</summary>
     private Dictionary<string, string> _lineNames = new(StringComparer.Ordinal);
@@ -93,6 +105,7 @@ public partial class SourcesPage : Page
     private static string TypeNoun(string kind) => kind switch
     {
         "local" => "本地文件夹",
+        "strm" => "STRM 文件夹",
         "smb" or "cifs" => "SMB",
         "nfs" => "NFS",
         "webdav" => "WebDAV",
@@ -118,7 +131,7 @@ public partial class SourcesPage : Page
         }
 
         var kind = SelectedKind();
-        var local = kind == "local";
+        var local = kind is "local" or "strm";
         // 飞牛影视也要账号密码（原来漏了，加文件协议源时把凭据面板一起藏掉了）。
         // Plex 例外：它没有账号密码，走官方网页登录，凭据面板换成登录面板。
         var plex = kind == "plex";
@@ -168,6 +181,10 @@ public partial class SourcesPage : Page
         LinePanel.Visibility = http && !plex && !cloud ? Visibility.Visible : Visibility.Collapsed;
         AddressPanel.Visibility = local || plex || cloud ? Visibility.Collapsed : Visibility.Visible;
         LocalPathsPanel.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        if (OnlineScrapeCheck is not null)
+        {
+            OnlineScrapeCheck.Visibility = kind == "strm" ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (local)
         {
             EnsureLocalPathRows();
@@ -175,7 +192,7 @@ public partial class SourcesPage : Page
         BaseLabel.Visibility = plex || cloud ? Visibility.Collapsed : Visibility.Visible;
         BaseLabel.Text = kind switch
         {
-            "local" => "文件夹 / ISO（可以加多个）",
+            "local" or "strm" => "文件夹 / ISO（可以加多个）",
             "smb" or "cifs" => "SMB 地址",
             "nfs" => "NFS 地址",
             "webdav" => "WebDAV 地址",
@@ -185,6 +202,7 @@ public partial class SourcesPage : Page
         FormHint.Text = kind switch
         {
             "local" => "可以加多个目录：里面的每个视频是一个条目；剧按 Season / S01E01 分季分集，同目录的 .nfo 和海报会一起读。",
+            "strm" => "目录里的每个 .strm 是一个条目；同目录 .nfo 和海报会一起读，播放时才解析 .strm 里的地址。默认不联网。",
             "smb" or "cifs" => "写到共享名，例如 smb://192.168.1.10/影视；系统挂载后直接读本地路径，ISO 原盘也能播。",
             "nfs" => "Windows 需要先启用「NFS 客户端」功能；不需要账号密码就留空。",
             "webdav" => "Windows 需要启用「WebClient」服务（默认关闭），服务器要支持 WebDAV。",
@@ -213,7 +231,7 @@ public partial class SourcesPage : Page
         // 切换类型时别把上一个类型的示例值留在框里。
         var sample = kind switch
         {
-            "local" or "p115" or "quark" => string.Empty,
+            "local" or "strm" or "p115" or "quark" => string.Empty,
             "smb" or "cifs" => "smb://192.168.1.10/影视",
             "nfs" => "nfs://192.168.1.10:/volume1/media",
             "webdav" => "https://192.168.1.10:5006/dav",
@@ -450,7 +468,7 @@ public partial class SourcesPage : Page
         }
         var paths = source.Paths?.Where(path => !string.IsNullOrWhiteSpace(path)).ToList()
                     ?? new List<string>();
-        if (source.Kind == "local" && paths.Count > 1)
+        if (source.Kind is "local" or "strm" && paths.Count > 1)
         {
             return $"{paths.Count} 个文件夹 · {paths[0]}";
         }
@@ -926,11 +944,14 @@ public partial class SourcesPage : Page
             hint = "连接失败：" + (connection.Error ?? "未知错误");
         }
 
+        var scrape = _scrapeStates.GetValueOrDefault(source.Id);
+        var scrapeText = scrape.Busy ? "刮削中…" : scrape.Text;
         return new SourceCard
         {
             Id = source.Id,
             Name = source.Name,
             IconPath = SourceIcons.Pack(source.Kind),
+            ScrapeVisibility = source.Kind == "strm" ? Visibility.Visible : Visibility.Collapsed,
             Base = subtitle,
             BaseTip = http ? source.Base : subtitle,
             BaseVisibility = hasLines ? Visibility.Collapsed : Visibility.Visible,
@@ -942,6 +963,13 @@ public partial class SourcesPage : Page
             CountsVisibility = countsText is null ? Visibility.Collapsed : Visibility.Visible,
             HintText = hint ?? "",
             HintVisibility = hint is null ? Visibility.Collapsed : Visibility.Visible,
+            ScrapeStatusText = scrape.Busy ? scrapeText : ShortScrapeMessage(scrapeText, scrape.Error),
+            ScrapeStatusTip = scrapeText,
+            ScrapeStatusVisibility = string.IsNullOrEmpty(scrapeText)
+                ? Visibility.Collapsed : Visibility.Visible,
+            ScrapeStatusBrush = (Brush)Application.Current.Resources[
+                scrape.Error ? "DangerBrush" : "FaintBrush"]!,
+            ScrapeEnabled = !scrape.Busy,
             DotBrush = (Brush)Application.Current.Resources[connected ? "SuccessBrush" : "FaintBrush"]!,
             DotTip = connected ? "在线" : "未连接",
         };
@@ -1089,7 +1117,7 @@ public partial class SourcesPage : Page
         _editingId = null;
         ResetAddPanel();
         SelectKind(kind);
-        if (SelectedKind() == "local" && string.IsNullOrWhiteSpace(NameBox.Text))
+        if (SelectedKind() is "local" or "strm" && string.IsNullOrWhiteSpace(NameBox.Text))
         {
             NameBox.Text = "本地文件夹";
         }
@@ -1436,6 +1464,103 @@ public partial class SourcesPage : Page
         }
     }
 
+    private async void OnScrapeClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string id) return;
+        var settings = AppServices.Instance.Settings;
+        var config = settings.Sources.FirstOrDefault(source => source.Id == id);
+        if (config is null) return;
+        var card = SourceGrid.Items.OfType<SourceCard>().FirstOrDefault(item => item.Id == id);
+        SetScrapeState(card, "刮削中…", error: false, busy: true);
+        var message = "刮削失败：未知错误";
+        var failed = true;
+        try
+        {
+            var offset = 0;
+            var total = 0;
+            var scraped = 0;
+            var skipped = 0;
+            while (true)
+            {
+                var payload = JsonSerializer.Serialize(new
+                {
+                    config,
+                    online = config.OnlineScrape,
+                    tmdbApiKey = settings.TmdbApiKey ?? "",
+                    language = "zh-CN",
+                    proxy = settings.TmdbProxy ?? "",
+                    offset,
+                    limit = 200,
+                }, CoreJson);
+                var raw = await Task.Run(() => MediaCore.ScrapeSource(payload));
+                JsonNode? root;
+                try
+                {
+                    root = JsonNode.Parse(raw);
+                }
+                catch (Exception)
+                {
+                    message = "刮削失败：核心返回不是 JSON";
+                    failed = true;
+                    break;
+                }
+                if (root?["ok"]?.GetValue<bool>() != true)
+                {
+                    message = "刮削失败：" + (root?["error"]?.GetValue<string>() ?? "未知错误");
+                    failed = true;
+                    break;
+                }
+                var data = root["data"];
+                total = data?["total"]?.GetValue<int>() ?? total;
+                scraped += data?["scraped"]?.GetValue<int>() ?? 0;
+                skipped += data?["skipped"]?.GetValue<int>() ?? 0;
+                var next = data?["nextOffset"]?.GetValue<int>() ?? total;
+                var done = data?["done"]?.GetValue<bool>() ?? true;
+                if (done)
+                {
+                    message = "已刮削 " + scraped + " 条" +
+                              (skipped > 0 ? "，跳过 " + skipped + " 条" : "");
+                    failed = false;
+                    break;
+                }
+                if (next <= offset)
+                {
+                    message = "刮削失败：批次进度没有前进";
+                    failed = true;
+                    break;
+                }
+                offset = next;
+                SetScrapeState(card, $"刮削中 {offset}/{total}…", error: false, busy: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            message = "刮削失败：" + ex.Message;
+            failed = true;
+        }
+        finally
+        {
+            SetScrapeState(card, message, failed, busy: false);
+        }
+    }
+
+    /// <summary>失败原因可能带长路径：卡片只显示「原因」，完整文本进 ToolTip。</summary>
+    private static string ShortScrapeMessage(string text, bool error)
+    {
+        if (!error) return text;
+        var index = text.LastIndexOf('：');
+        return index > 6 ? text[..index].TrimEnd('：') : text;
+    }
+
+    /// <summary>更新卡片就地反馈，并记住状态供卡片重建后恢复。</summary>
+    private void SetScrapeState(SourceCard? card, string text, bool error, bool busy)
+    {
+        if (card is null) return;
+        _scrapeStates[card.Id] = (text, error, busy);
+        card.SetScrapeState(
+            busy ? text : ShortScrapeMessage(text, error), text, error, busy);
+    }
+
     private void OnEditClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
@@ -1466,10 +1591,14 @@ public partial class SourcesPage : Page
 
         SelectKind(source.Kind);
         UpdateKindUi();
+        if (OnlineScrapeCheck is not null)
+        {
+            OnlineScrapeCheck.IsChecked = source.OnlineScrape;
+        }
 
         NameBox.Text = source.Name;
         BaseBox.Text = source.Base;
-        if (source.Kind == "local")
+        if (source.Kind is "local" or "strm")
         {
             // UpdateKindUi 刚补的空行不要，下面按保存的路径重建。
             LocalPathList.Children.Clear();
@@ -1620,7 +1749,7 @@ public partial class SourcesPage : Page
                 };
             var kindBrush = line.Kind switch
             {
-                "local" => LineGreen,
+                "local" or "strm" => LineGreen,
                 "relay" => LineAccent,
                 _ => LineRemote(light),
             };
@@ -1635,7 +1764,7 @@ public partial class SourcesPage : Page
                     : $"{line.Address} · {line.Scheme}",
                 GlyphGeometry = line.Kind switch
                 {
-                    "local" => HomeGlyph,
+                    "local" or "strm" => HomeGlyph,
                     "relay" => RelayGlyph,
                     _ => GlobeGlyph,
                 },
@@ -1979,6 +2108,9 @@ public partial class SourcesPage : Page
 
         // 本地文件夹：校验路径，不要账号密码，进度文件放本机配置目录。
         if (kind == "local")
+
+        // 本地文件夹 / STRM 库：校验路径，不要账号密码，进度文件放本机配置目录。
+        if (kind is "local" or "strm")
         {
             var paths = CollectLocalPaths();
             if (paths.Count == 0)
@@ -1999,13 +2131,16 @@ public partial class SourcesPage : Page
             var localSettings = AppServices.Instance.Settings;
             var localConfig = new SourceConfig(
                 _editingId ?? "src-" + Guid.NewGuid().ToString("N")[..8],
-                string.IsNullOrWhiteSpace(NameBox.Text) ? "本地文件夹" : NameBox.Text.Trim(),
-                "local",
+                string.IsNullOrWhiteSpace(NameBox.Text)
+                    ? (kind == "strm" ? "STRM 文件夹" : "本地文件夹")
+                    : NameBox.Text.Trim(),
+                kind,
                 paths[0],
                 string.Empty,
                 string.Empty,
                 Path.GetDirectoryName(AppSettings.FilePath) ?? string.Empty,
-                Paths: paths.Count > 1 ? paths : null);
+                Paths: paths.Count > 1 ? paths : null,
+                OnlineScrape: kind == "strm" && OnlineScrapeCheck.IsChecked == true);
 
             localSettings.Sources.RemoveAll(s => s.Id == localConfig.Id);
             localSettings.HomeLibraries.Remove(localConfig.Id);
@@ -2088,13 +2223,13 @@ public partial class SourcesPage : Page
             ? Path.GetDirectoryName(AppSettings.FilePath) ?? string.Empty
             : string.Empty;
         // 备用线路只对 HTTP 服务器源有意义；本地 / 挂载源把地址当路径用。
-        var lines = mount || kind == "local" ? new List<string>() : CollectLines();
+        var lines = mount || kind is "local" or "strm" ? new List<string>() : CollectLines();
         // 别名以 URL 为键：切线路 / 自动换线不会让名字错位。#26 也改这一带时
         // 从这里往后 rebase，别改动上一行。
         // Plex 的线路由登录带出、表单里没有别名输入：保留已有别名，别在编辑时丢掉。
         var lineNames = kind == "plex"
             ? editing?.LineNames ?? new Dictionary<string, string>()
-            : mount || kind == "local"
+            : mount || kind is "local" or "strm"
                 ? new Dictionary<string, string>()
                 : CollectLineNames(lines);
         var config = new SourceConfig(
@@ -2107,7 +2242,8 @@ public partial class SourcesPage : Page
             dataDir,
             proxy,
             Lines: lines.Count > 0 ? lines : null,
-            LineNames: lineNames.Count > 0 ? lineNames : null);
+            LineNames: lineNames.Count > 0 ? lineNames : null,
+            OnlineScrape: kind == "strm" && OnlineScrapeCheck.IsChecked == true);
 
         // 地址可能变了，先卸掉旧的挂载（重连时会按新地址重挂）。
         if (editing is not null)
@@ -2181,11 +2317,66 @@ public partial class SourcesPage : Page
         public Brush LatencyBrush { get; init; } = Brushes.Transparent;
     }
 
-    private sealed class SourceCard
+    private sealed class SourceCard : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void Raise(string name) =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+        private string _scrapeStatusText = "";
+        private string _scrapeStatusTip = "";
+        private Visibility _scrapeStatusVisibility = Visibility.Collapsed;
+        private Brush _scrapeStatusBrush = Brushes.Transparent;
+        private bool _scrapeEnabled = true;
+
+        /// <summary>刮削就地状态；卡片重建前后都能显示。</summary>
+        public string ScrapeStatusText
+        {
+            get => _scrapeStatusText;
+            internal set { _scrapeStatusText = value; Raise(nameof(ScrapeStatusText)); }
+        }
+
+        public string ScrapeStatusTip
+        {
+            get => _scrapeStatusTip;
+            internal set { _scrapeStatusTip = value; Raise(nameof(ScrapeStatusTip)); }
+        }
+
+        public Visibility ScrapeStatusVisibility
+        {
+            get => _scrapeStatusVisibility;
+            internal set { _scrapeStatusVisibility = value; Raise(nameof(ScrapeStatusVisibility)); }
+        }
+
+        public Brush ScrapeStatusBrush
+        {
+            get => _scrapeStatusBrush;
+            internal set { _scrapeStatusBrush = value; Raise(nameof(ScrapeStatusBrush)); }
+        }
+
+        public bool ScrapeEnabled
+        {
+            get => _scrapeEnabled;
+            internal set { _scrapeEnabled = value; Raise(nameof(ScrapeEnabled)); }
+        }
+
+        public void SetScrapeState(string text, string tip, bool error, bool busy)
+        {
+            ScrapeStatusText = text;
+            ScrapeStatusTip = tip;
+            ScrapeStatusVisibility = string.IsNullOrEmpty(text)
+                ? Visibility.Collapsed : Visibility.Visible;
+            ScrapeStatusBrush = (Brush)Application.Current.Resources[
+                error ? "DangerBrush" : "FaintBrush"]!;
+            ScrapeEnabled = !busy;
+        }
+
         public string Id { get; init; } = "";
         public string Name { get; init; } = "";
         public string IconPath { get; init; } = "";
+        /// <summary>STRM 库才显示「刮削并缓存」。</summary>
+        public Visibility ScrapeVisibility { get; init; } = Visibility.Collapsed;
         /// <summary>单线路 / 本地源的副标题。</summary>
         public string Base { get; init; } = "";
         public string BaseTip { get; init; } = "";

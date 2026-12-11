@@ -850,9 +850,10 @@ final class AppState: ObservableObject {
     @discardableResult
     func saveSource(_ incoming: SourceConfig, collage: LibraryCollageOptions? = nil) async -> Bool {
         var config = incoming
-        // 本地 / 文件协议 / 网盘源一定要有 data_dir，否则进度只活在内存里。
+        // 本地 / 文件协议 / STRM / 网盘源一定要有 data_dir，否则进度只活在内存里。
         let cloud = ["p115", "quark"].contains(config.kind)
-        if (config.kind == "local" || MountSources.isMount(config.kind) || cloud),
+        if (config.kind == "local" || config.kind == "strm" ||
+            MountSources.isMount(config.kind) || cloud),
            (config.dataDir ?? "").isEmpty {
             config.dataDir = AppSettings.directory.path
         }

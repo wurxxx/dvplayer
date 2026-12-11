@@ -1545,3 +1545,54 @@ pub extern "C" fn dv_progress_sync(payload: *const c_char) -> *mut c_char {
         }
     })
 }
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ScrapeSourcePayload {
+    config: Option<SourceConfig>,
+    online: bool,
+    tmdb_api_key: String,
+    language: String,
+    proxy: String,
+    /// 分批刮削：本批起点；缺省 0。
+    offset: Option<usize>,
+    /// 本批上限（核心再夹到 MAX_ITEMS）；缺省一次跑完。
+    limit: Option<usize>,
+}
+
+/// 直接刮一个本地 / STRM 源（登录扫描后读同目录 NFO/海报）。
+#[no_mangle]
+pub extern "C" fn dv_scrape_source(payload: *const c_char) -> *mut c_char {
+    guard("dv_scrape_source", || {
+        let Some(text) = read_cstr(payload) else {
+            return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                "缺少参数".into(),
+            )));
+        };
+        let parsed: ScrapeSourcePayload = match serde_json::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                    "参数不是合法 JSON".into(),
+                )))
+            }
+        };
+        let Some(config) = parsed.config else {
+            return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                "缺少 config".into(),
+            )));
+        };
+        match crate::scrape::run_source(
+            &config,
+            parsed.online,
+            &parsed.tmdb_api_key,
+            &parsed.language,
+            &parsed.proxy,
+            parsed.offset,
+            parsed.limit,
+        ) {
+            Ok(report) => reply(Ok(report)),
+            Err(error) => reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(error))),
+        }
+    })
+}

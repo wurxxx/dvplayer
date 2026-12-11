@@ -30,6 +30,10 @@ class LibraryCollagePrefs(context: Context) {
     operator fun get(sourceId: String): LibraryCollageOptions =
         values[sourceId] ?: LibraryCollageOptions()
 
+    /** 所有存过的源 id，含本机已经没有的远端源（同步导出用）。 */
+    val ids: Set<String>
+        get() = values.keys.toSet()
+
     fun save(sourceId: String, options: LibraryCollageOptions) {
         require(sourceId.isNotBlank())
         prefs.edit()

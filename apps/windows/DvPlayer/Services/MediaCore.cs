@@ -882,6 +882,48 @@ public sealed class MediaCore : IDisposable
         HubHandle handle,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string posterPath,
         int width);
+
+    // —— 手动刮削 / WebDAV 同步 ——
+
+    [DllImport(Lib, EntryPoint = "dv_sync_call", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_sync_call(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string op,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payload);
+
+    [DllImport(Lib, EntryPoint = "dv_scrape_run", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_scrape_run(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payload);
+
+    [DllImport(Lib, EntryPoint = "dv_scrape_source", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_scrape_source(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payload);
+
+    [DllImport(Lib, EntryPoint = "dv_scrape_sync", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_scrape_sync(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payload);
+
+    [DllImport(Lib, EntryPoint = "dv_progress_sync", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_progress_sync(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string payload);
+
+    /// <summary>同步核心调用；返回 `{ok,data|error}` 原文。</summary>
+    public static string SyncCall(string op, string payload) =>
+        TakeString(dv_sync_call(op, payload));
+
+    public static string ScrapeRun(string payload) => TakeString(dv_scrape_run(payload));
+
+    public static string ScrapeSource(string payload) => TakeString(dv_scrape_source(payload));
+
+    public static string ScrapeSync(string payload) => TakeString(dv_scrape_sync(payload));
+
+    public static string ProgressSync(string payload) => TakeString(dv_progress_sync(payload));
+
+    private static string TakeString(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return "{\"ok\":false,\"error\":\"null pointer from core\"}";
+        try { return Marshal.PtrToStringUTF8(ptr) ?? "{\"ok\":false,\"error\":\"no text\"}"; }
+        finally { dv_string_free(ptr); }
+    }
 }
 
 public sealed record SourceConfig(
@@ -909,7 +951,9 @@ public sealed record SourceConfig(
     /// <summary>登录后拿到的账号显示名；非机密。</summary>
     string? Account = null,
     /// <summary>网盘根目录 id，默认 0。界面暂不暴露。</summary>
-    string? RootId = null)
+    string? RootId = null,
+    /// <summary>STRM 库是否允许联网刮削（TMDB）。默认关。</summary>
+    bool OnlineScrape = false)
 {
     /// <summary>所有线路：当前地址在前，其余按保存顺序，去空去重。</summary>
     [JsonIgnore]

@@ -1,0 +1,60 @@
+<UserControl x:Class="DvPlayer.Views.Sync.SyncSettingsCard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Border Style="{StaticResource PanelCard}" Margin="0,14,0,0">
+    <StackPanel>
+      <TextBlock Text="WebDAV 同步" Style="{StaticResource SectionTitle}" FontSize="16" />
+      <TextBlock Text="把本机配置加密后同步到 WebDAV。口令只在本机使用；清单和状态不同步。"
+                 FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
+                 Margin="0,6,0,0" TextWrapping="Wrap" />
+
+      <Grid Margin="0,14,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="120" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="地址" FontSize="13" VerticalAlignment="Center"
+                   Foreground="{DynamicResource MutedBrush}" />
+        <TextBox x:Name="RemoteUrlBox" Grid.Column="1" Style="{StaticResource Input}" />
+        <TextBlock Text="用户名" Grid.Row="1" FontSize="13" VerticalAlignment="Center"
+                   Margin="0,8,0,0" Foreground="{DynamicResource MutedBrush}" />
+        <TextBox x:Name="UserBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource Input}"
+                 Margin="0,8,0,0" />
+        <TextBlock Text="密码" Grid.Row="2" FontSize="13" VerticalAlignment="Center"
+                   Margin="0,8,0,0" Foreground="{DynamicResource MutedBrush}" />
+        <PasswordBox x:Name="PasswordBox" Grid.Row="2" Grid.Column="1"
+                     Style="{StaticResource InputPassword}" Margin="0,8,0,0" />
+        <TextBlock Text="同步口令" Grid.Row="3" FontSize="13" VerticalAlignment="Center"
+                   Margin="0,8,0,0" Foreground="{DynamicResource MutedBrush}" />
+        <PasswordBox x:Name="PassphraseBox" Grid.Row="3" Grid.Column="1"
+                     Style="{StaticResource InputPassword}" Margin="0,8,0,0" />
+      </Grid>
+
+      <TextBlock Text="同步哪些数据" FontSize="14" Margin="0,16,0,0"
+                 Foreground="{DynamicResource TextBrush}" />
+      <StackPanel x:Name="CategoryPanel" Margin="0,6,0,0" />
+
+      <CheckBox x:Name="CredentialsCheck" Content="包含服务器登录凭据（加密上传）"
+                Margin="20,6,0,0" FontSize="12.5" />
+      <TextBlock x:Name="ScrapeSizeText" FontSize="11.5" Margin="20,4,0,0"
+                 Foreground="{DynamicResource FaintBrush}" />
+
+      <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+        <Button x:Name="SyncButton" Content="立即同步" Style="{StaticResource AccentButton}"
+                Padding="16,8" Click="OnSyncClick" />
+        <Button Content="测试连接" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                Padding="14,7" Click="OnTestClick" />
+        <TextBlock x:Name="StatusText" Style="{StaticResource Caption}"
+                   VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
+                   MaxWidth="520" />
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</UserControl>

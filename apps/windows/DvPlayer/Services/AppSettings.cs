@@ -227,6 +227,14 @@ public sealed class AppSettings
     /// <summary>每日推荐：TMDB v3 API Key。留空 = 只显示豆瓣热门。</summary>
     public string? TmdbApiKey { get; set; }
 
+    // —— WebDAV 选择性同步（字段与 macOS / Android 同名同语义） ——
+    public string? SyncRemoteUrl { get; set; }
+    public string? SyncUsername { get; set; }
+    public string? SyncPassword { get; set; }
+    public string? SyncPassphrase { get; set; }
+    public List<string>? SyncCategories { get; set; }
+    public bool? SyncIncludeCredentials { get; set; }
+
     /// <summary>TMDB 专用代理（如 http://127.0.0.1:7897）。留空跟随系统代理；
     /// 只影响 TMDB 的 API 与海报，豆瓣 / MoviePilot 不走它。</summary>
     public string? TmdbProxy { get; set; }
@@ -277,14 +285,14 @@ public sealed class AppSettings
                 settings.SubtitleStyle = settings.SubtitleStyle?.Normalized();
                 settings.Danmaku = settings.Danmaku?.Normalized();
                 settings.LibraryCollages ??= new();
-                var sourceIds = settings.Sources.Select(source => source.Id).ToHashSet(StringComparer.Ordinal);
+                // 不要按本机源过滤：同步包里对方源的首页/封面配置要原样保留，
+                // 再次导出时带回去，否则会被核心当成「已删除」并报冲突。
                 settings.LibraryCollages = settings.LibraryCollages
-                    .Where(entry => sourceIds.Contains(entry.Key) && entry.Value is not null)
+                    .Where(entry => entry.Value is not null)
                     .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
-                // 首页库配置同样兜底：旧版本写进来的 null / 已删除源的残留都清掉。
                 settings.HomeLibraries ??= new();
                 settings.HomeLibraries = settings.HomeLibraries
-                    .Where(entry => sourceIds.Contains(entry.Key) && entry.Value is not null)
+                    .Where(entry => entry.Value is not null)
                     .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
                 return settings;
             }
@@ -365,6 +373,8 @@ public sealed class AppSettings
         copy.TraktAccessToken = Seal(TraktAccessToken);
         copy.TraktRefreshToken = Seal(TraktRefreshToken);
         copy.TmdbApiKey = Seal(TmdbApiKey);
+        copy.SyncPassword = Seal(SyncPassword);
+        copy.SyncPassphrase = Seal(SyncPassphrase);
         copy.MoviePilotToken = Seal(MoviePilotToken);
         return copy;
     }
@@ -386,6 +396,10 @@ public sealed class AppSettings
         TraktRefreshToken = Unseal(TraktRefreshToken);
         TmdbApiKey = Unseal(TmdbApiKey);
         MoviePilotToken = Unseal(MoviePilotToken);
+        // 同步口令与 WebDAV 密码在保存时被 Seal；读取时必须解开，
+        // 否则第二次启动会把密文当口令发给核心（INVALID_PASSPHRASE）。
+        SyncPassword = Unseal(SyncPassword);
+        SyncPassphrase = Unseal(SyncPassphrase);
         // 弹幕自定义源地址同口径：带密封前缀的解开，老配置明文原样保留。
         Danmaku = Danmaku?.UnsealedUrls(Unseal);
     }
