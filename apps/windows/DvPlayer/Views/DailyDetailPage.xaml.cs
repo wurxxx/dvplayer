@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using DvPlayer.Controls;
 using DvPlayer.Services;
 
 namespace DvPlayer.Views;
@@ -16,17 +17,39 @@ namespace DvPlayer.Views;
 /// 结构和媒体详情页（SeriesPage）一致：大图 + 信息叠加，下面是简介、
 /// 演职人员、链接。区别只在数据来源和动作：这里没有播放，只有「添加订阅」。
 /// </summary>
-public partial class DailyDetailPage : Page
+public partial class DailyDetailPage : Page, ITopBarScrollAware
 {
     private readonly DailyItem _item;
     private string? _doubanUrl;
     private string? _tmdbUrl;
     private string? _imdbUrl;
 
+    /// <summary>
+    /// 顶栏底色滚动感知（item 222）：和媒体详情页同一套——hero（HeroRoot，
+    /// 最小 470）滚过一大半才让外壳显顶栏半透明底色，滚回顶部再淡出。
+    /// </summary>
+    private readonly TopBarScrollBand _topBarBand;
+
+    /// <inheritdoc />
+    public event Action<bool>? TopBarBackgroundVisibilityChanged
+    {
+        add { _topBarBand.VisibilityChanged += value; }
+        remove { _topBarBand.VisibilityChanged -= value; }
+    }
+
+    /// <inheritdoc />
+    public bool SyncTopBarBackgroundState() => _topBarBand.Sync();
+
     public DailyDetailPage(DailyItem item)
     {
         InitializeComponent();
         _item = item;
+        // 顶栏底色滚动感知（item 222）：hero 滚过一大半（阈值见
+        // TopBarScrollBand.ThresholdRatio）就让外壳淡入顶栏半透明底色。
+        _topBarBand = new TopBarScrollBand(PageScroll, () => HeroRoot.ActualHeight);
+        _topBarBand.Attach();
+        // 窗口改尺寸 hero 高度可能跟着变：阈值重判（item 222）。
+        PageScroll.SizeChanged += (_, _) => _topBarBand.Reevaluate();
         Loaded += OnLoaded;
         KeyDown += OnKeyDown;
     }

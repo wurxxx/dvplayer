@@ -283,7 +283,13 @@ Android 手机端是同一套语义（存的值、派生规则都一样），实
   渐变 2026-12-11 移除后，详情页改沉浸式、顶栏浮在图上没底色不好看
   （Owner 2026-12-11），这条底色是替代而非回到旧 scrim（更浅、只垫顶栏带）；
   初版 76 = 52 + 24 的渐变尾（拖到内容上像一层投影）按 Owner 复看截图后
-  去掉，底边硬边；macOS 不垫（两端此处不同，mac 维持「Hero 顶部清晰」）。其余页正文照旧让出顶栏带 52；
+  去掉，底边硬边；macOS 不垫（两端此处不同，mac 维持「Hero 顶部清晰」）。
+  **滚动感知显隐**（item 222，Owner 2026-12-12）：沉浸页上这条底色不再常显——
+  hero 滚过一大半（滚动偏移 > hero 高度 × 0.55）才淡入（180ms），滚回顶部
+  淡出、顶栏融进大图；hero 高度首页取 `HeroShell`、详情取 `HeroRoot`
+  （追踪器 `Controls/TopBarScrollBand.cs`，页面经 `ITopBarScrollAware` 报给
+  外壳）。首页的库内网格 / 我的媒体模式没有 hero，底色照旧常显。
+  其余页正文照旧让出顶栏带 52；
 - **控件颜色统一走色板（防漏网）**：Windows 外壳的颜色只来自两处——
   `Themes/Palette.Dark|Light.xaml` 两套同 key 色板（ThemeService 整本替换）
   与它派生的强调色档位（`ThemeService.ApplyAccentOverrides`）；控件样式一律
@@ -923,13 +929,19 @@ v2 的 56px 常驻图标栏撤了，内容区拿到整宽。v3.1 把开合改成
   Owner 三次复看逐步调透 30%/55% → 20%/40% → 10%/20%）的
   均匀实底、只垫顶栏自身高度 52——初版 76 = 52 + 24 的渐变尾（拖到内容上
   像一层投影）按 Owner 复看截图后去掉，底边硬边；比旧 scrim 浅、mac 不垫。
+  沉浸页上这条底色不再常显——滚动感知（item 222，Owner 2026-12-12）：hero
+  滚过一大半（滚动偏移 > hero 高度 × 0.55）才淡入（180ms），滚回顶部淡出
+  融进大图；hero 高度首页取 `HeroShell`、详情取 `HeroRoot`（追踪器
+  `Controls/TopBarScrollBand.cs`，页面经 `ITopBarScrollAware` 报给外壳）。
+  首页的库内网格 / 我的媒体模式没有 hero，底色照旧常显。
   PersonPage 与其余页照旧让出顶栏带 52
   （mac 非首页同样垫一条 Spacer）。
   首页页内叠层保留顶栏，照「叠层自垫顶栏带」契约自己让位：库网格
   BrowseRoot 垫 64（52 + 行距 12，同 mac BrowsePage）、我的媒体墙
   MyMediaRoot 垫 52（同 mac myMediaWall）。原先滚动后淡入的页内第二层渐变
   （LibrariesPage 的 TopBarScrim / TopBarScrimStrong）已随外壳渐变同批移除，
-  新契约下滚动不淡入任何压暗层。
+  新契约下滚动不淡入任何压暗层（外壳 `TopBarBackground` 的滚动感知是底色
+  显隐，见上条，不是压暗层）。
   顶栏带同时是窗口拖动区（`CaptionDragHeight` 52）：沉浸式页（首页 /
   媒体详情）上这条带压在大图顶部，带内非按钮区域拖动移窗；带内的 Hero
   点击不打开详情（`OnHeroClick` 按窗口 Y < 52 让位给拖动），带以下的

@@ -46,8 +46,12 @@
          没底色、不好看）：整窗宽、只垫顶栏自身高度 52，均匀半透明实底
          （色取 TopBarBackgroundBrush，深浅两本）。Owner 复看截图后定：
          不要顶栏下方那截渐变尾（拖到内容上像一层投影），底边即硬边。
-         层级在正文之上、顶栏（Z20）之下；命中透传，窗口拖动区仍是
-         CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，行为不变）。 -->
+         item 222（Owner）：沉浸页（首页 / 媒体详情）上不再常显——hero
+         滚过一大半（高度 × 0.55）才淡入、滚回顶部淡出融进大图，由代码
+         按页面滚动感知摆 Opacity（见 MainWindow.SetTopBarBackgroundVisible）；
+         非沉浸页照旧常显。层级在正文之上、顶栏（Z20）之下；命中透传，
+         窗口拖动区仍是 CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，
+         行为不变）。 -->
     <Border x:Name="TopBarBackground" Height="52" VerticalAlignment="Top"
             IsHitTestVisible="False" Panel.ZIndex="19"
             Background="{DynamicResource TopBarBackgroundBrush}" />

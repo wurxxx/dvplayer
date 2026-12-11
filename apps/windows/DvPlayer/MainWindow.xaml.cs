@@ -3946,6 +3946,13 @@ public partial class MainWindow : FluentWindow
     /// <summary>镜像跟片的首页：Hero 换帧时把新图映到 rail 玻璃底。</summary>
     private LibrariesPage? _mirrorSource;
 
+    /// <summary>
+    /// 当前挂接的沉浸式大图页（顶栏底色滚动感知，item 222）：首页 /
+    /// 媒体详情实现 ITopBarScrollAware，hero 滚过一大半才显示顶栏
+    /// 半透明底色；其它页不挂接，底色照旧常显。
+    /// </summary>
+    private ITopBarScrollAware? _topBarAware;
+
     /// <summary>导航栏展开态是否持久化（Settings.RailPinned，字段名沿用：v3.1 起
     /// 语义 = 上次开合结果，不再是「钉住 vs 悬停预览」的钉住）。快捷键 Ctrl+B。</summary>
     private static bool RailPinned
@@ -3982,10 +3989,11 @@ public partial class MainWindow : FluentWindow
         ReleaseInsetAnimations();
         // 上边距按页走（沉浸式顶栏，对齐 macOS ShellView）：首页正文从窗口顶
         // 开始，Hero 一直铺到顶栏底下；媒体详情同契约（Owner 2026-12-11：
-        // 详情页改成首页那样沉浸式）。顶栏浮层压在图上，底下垫
-        // TopBarBackground 半透明底色（76 = 52 + 24 收尾）。PersonPage 是
-        // 列表页没有大图，照旧让出顶栏带；其余页也照旧——macOS 非首页
-        // 同样垫一条。
+        // 详情页改成首页那样沉浸式）。顶栏浮层压在图上；TopBarBackground
+        // 半透明底色在沉浸页改由 hero 滚动感知显隐（item 222：滚过一大半
+        // 才显，见 OnContentNavigated / SetTopBarBackgroundVisible），
+        // 非沉浸页常显。PersonPage 是列表页没有大图，照旧让出顶栏带；
+        // 其余页也照旧——macOS 非首页同样垫一条。
         var immersiveTop = ContentFrame.Content
             is LibrariesPage or SeriesPage or DailyDetailPage;
         ContentFrame.Margin = new Thickness(_railExpanded ? 224 : 0, immersiveTop ? 0 : 52, 0, 0);
@@ -4021,6 +4029,40 @@ public partial class MainWindow : FluentWindow
         ContentFrame.BeginAnimation(FrameworkElement.MarginProperty, null);
         TopBar.BeginAnimation(FrameworkElement.MarginProperty, null);
     }
+
+    /// <summary>
+    /// 顶栏半透明底色的显隐（item 222）：沉浸式大图页由 hero 滚动感知驱动
+    /// （滚过一大半才显），180ms 透明度淡入淡出；非沉浸页常显，直接摆值。
+    /// 底色本身 IsHitTestVisible=False，透明度不影响窗口拖动区。
+    /// </summary>
+    private void SetTopBarBackgroundVisible(bool visible, bool animate)
+    {
+        if (TopBarBackground is null)
+        {
+            return;
+        }
+
+        // 先取当前视觉值（可能停在淡入淡出中途）再释放动画：HoldEnd 的动画
+        // 一撤，透明度会snap回旧本地值，拿它当新动画起点才不会跳变。
+        var current = TopBarBackground.Opacity;
+        TopBarBackground.BeginAnimation(UIElement.OpacityProperty, null);
+        var target = visible ? 1.0 : 0.0;
+        if (!animate || Math.Abs(current - target) < 0.01)
+        {
+            TopBarBackground.Opacity = target;
+            return;
+        }
+
+        TopBarBackground.BeginAnimation(UIElement.OpacityProperty,
+            new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(180))
+            {
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            });
+    }
+
+    /// <summary>hero 滚动越过阈值（页面事件）：淡入 / 淡出顶栏底色。</summary>
+    private void OnTopBarAwareVisibilityChanged(bool visible) =>
+        SetTopBarBackgroundVisible(visible, animate: true);
 
     private bool _railExpanded;
 
@@ -4140,6 +4182,27 @@ public partial class MainWindow : FluentWindow
         {
             SetGlobalSearchText(AppServices.Instance.Settings.SearchKeyword ?? "");
         }
+
+        // 顶栏底色滚动感知（item 222）：沉浸式大图页（首页 / 媒体详情）的
+        // hero 滚动驱动 TopBarBackground 显隐；其它页不挂接、底色常显。
+        // 切页先摘旧页再挂新页，并拉一次当前状态直接摆值（不播动画）——
+        // 首页 KeepAlive 复用实例，GoBack 回来时滚动偏移可能还在。
+        var aware = e.Content as ITopBarScrollAware;
+        if (!ReferenceEquals(_topBarAware, aware))
+        {
+            if (_topBarAware is not null)
+            {
+                _topBarAware.TopBarBackgroundVisibilityChanged -= OnTopBarAwareVisibilityChanged;
+            }
+
+            _topBarAware = aware;
+            if (aware is not null)
+            {
+                aware.TopBarBackgroundVisibilityChanged += OnTopBarAwareVisibilityChanged;
+            }
+        }
+
+        SetTopBarBackgroundVisible(aware?.SyncTopBarBackgroundState() ?? true, animate: false);
 
         // rail 镜像只跟当前首页实例要帧；离开首页保留最后一帧。
         var page = e.Content as LibrariesPage;

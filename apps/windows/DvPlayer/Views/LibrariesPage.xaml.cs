@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using DvPlayer.Controls;
 using DvPlayer.Dialogs;
 using DvPlayer.Services;
 
@@ -19,7 +20,7 @@ namespace DvPlayer.Views;
 /// 下面是 Hero 横幅、「我的媒体」库卡片、继续观看，以及每个库一行横向海报。
 /// 点库卡片或某行的箭头进入原来的网格视图（可下钻目录、加载更多）。
 /// </summary>
-public partial class LibrariesPage : Page
+public partial class LibrariesPage : Page, ITopBarScrollAware
 {
     /// <summary>Hero 轮播池上限：8 个圆点是 mac 的规格，别改。</summary>
     private const int HeroPoolSize = 8;
@@ -109,6 +110,22 @@ public partial class LibrariesPage : Page
     /// <summary>当前落在背景上的那一帧（新打开页面时补发给 rail 镜像）。</summary>
     public System.Windows.Media.Imaging.BitmapSource? CurrentHeroBackdrop { get; private set; }
 
+    /// <summary>
+    /// 顶栏底色滚动感知（item 222）：hero 滚过一大半才让外壳显顶栏半透明底色。
+    /// hero 高度以 HeroShell 为准（UpdateHeroSize 按视口算好的那个）。
+    /// </summary>
+    private readonly TopBarScrollBand _topBarBand;
+
+    /// <inheritdoc />
+    public event Action<bool>? TopBarBackgroundVisibilityChanged
+    {
+        add { _topBarBand.VisibilityChanged += value; }
+        remove { _topBarBand.VisibilityChanged -= value; }
+    }
+
+    /// <inheritdoc />
+    public bool SyncTopBarBackgroundState() => _topBarBand.Sync();
+
     // —— 启动计时（--timing 时写日志，定位首页为什么慢）——
     private static readonly System.Diagnostics.Stopwatch StartupClock =
         System.Diagnostics.Stopwatch.StartNew();
@@ -187,6 +204,11 @@ public partial class LibrariesPage : Page
         // 库网格的分类 / 排序 / 风格 / 分页和滚动位置都还在，不用重新选一遍。
         KeepAlive = true;
         InitializeComponent();
+        // 顶栏底色滚动感知（item 222）：hero 滚过一大半（阈值见
+        // TopBarScrollBand.ThresholdRatio）就让外壳淡入顶栏半透明底色，
+        // 滚回顶部再淡出融进大图。
+        _topBarBand = new TopBarScrollBand(OverviewRoot, () => HeroShell.Height);
+        _topBarBand.Attach();
         // OverviewRoot 叠在 Hero 上（滚动时内容往上盖 Hero），而 ScrollViewer 按设计
         // 边界内永远自命中，Hero 露出区域的悬停/点击会被它截走（2026-12-11 实测：
         // Hero 中心最上层命中就是 OverviewRoot）。这个区域让命中透给下层 Hero。
@@ -1888,6 +1910,9 @@ public partial class LibrariesPage : Page
         HeroPlaceholder.Height = height;
         UpdateHeroTypography(height);
         UpdateHeroParallax();
+        // hero 高度变了，顶栏底色的滚动阈值跟着变（item 222）：
+        // 停在原处没滚动也要重判，翻转了就报给外壳。
+        _topBarBand.Reevaluate();
     }
 
     /// <summary>标题字号只跟 hero 高度走：clamp(40, heroH * 0.125, 64)；英文名 = 中文 * 0.34。</summary>
@@ -2262,11 +2287,16 @@ public partial class LibrariesPage : Page
             MyMediaRoot.Visibility == Visibility.Visible)
         {
             TopBar.Visibility = Visibility.Collapsed;
+            // 库内网格 / 我的媒体清单模式没有 hero（item 222 只管 hero 概览）：
+            // 顶栏底色维持原样常显，不参与滚动感知。
+            _topBarBand.SetForced(true);
             return;
         }
 
         TopBar.Visibility = Visibility.Visible;
         TopBar.Background = Brushes.Transparent;
+        // 回到 hero 概览：底色交还给滚动驱动（按当前偏移重判）。
+        _topBarBand.SetForced(null);
     }
 
     private void OnOverviewScroll(object sender, ScrollChangedEventArgs e)

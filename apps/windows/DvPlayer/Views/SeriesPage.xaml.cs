@@ -9,6 +9,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using DvPlayer.Controls;
 using DvPlayer.Player;
 using DvPlayer.Services;
 
@@ -21,7 +22,7 @@ namespace DvPlayer.Views;
 /// - 刮削好的剧集：TV → Season → Episode，每集自带集号和时长；
 /// - 没刮削的目录（Directory → Video）：从文件名里解析 SxxExx。
 /// </summary>
-public partial class SeriesPage : Page
+public partial class SeriesPage : Page, ITopBarScrollAware
 {
     private const double TileWidth = 296;
 
@@ -101,6 +102,22 @@ public partial class SeriesPage : Page
     /// <summary>续播点（秒），按条目缓存。详情页的播放按钮上要显示它。</summary>
     private readonly Dictionary<string, long> _resumeCache = new();
 
+    /// <summary>
+    /// 顶栏底色滚动感知（item 222）：hero（HeroRoot，最小 470 的大图 + 标题区）
+    /// 滚过一大半才让外壳显顶栏半透明底色，滚回顶部再淡出融进大图。
+    /// </summary>
+    private readonly TopBarScrollBand _topBarBand;
+
+    /// <inheritdoc />
+    public event Action<bool>? TopBarBackgroundVisibilityChanged
+    {
+        add { _topBarBand.VisibilityChanged += value; }
+        remove { _topBarBand.VisibilityChanged -= value; }
+    }
+
+    /// <inheritdoc />
+    public bool SyncTopBarBackgroundState() => _topBarBand.Sync();
+
     /// <summary>片长（秒），按条目缓存；跨源合并进度时换算位置用。</summary>
     private readonly Dictionary<string, long> _durationCache = new();
 
@@ -143,10 +160,21 @@ public partial class SeriesPage : Page
         _initialSeason = Math.Max(0, initialSeason);
         _resumeItemId = resumeItemId;
         InitializeComponent();
+        // 顶栏底色滚动感知（item 222）：hero 滚过一大半（阈值见
+        // TopBarScrollBand.ThresholdRatio）就让外壳淡入顶栏半透明底色。
+        // hero 高度取 HeroRoot 实际高度（MinHeight 470，随内容可能更高）；
+        // 没布局出来时算 0，视为停在顶部、不显底色。
+        _topBarBand = new TopBarScrollBand(PageScroll, () => HeroRoot.ActualHeight);
+        _topBarBand.Attach();
         EpisodeScroller.ScrollChanged += OnEpisodeScroll;
         Loaded += OnLoaded;
         ThemeService.Changed += OnThemeChanged;
-        PageScroll.SizeChanged += (_, _) => UpdateBackdropHeight();
+        PageScroll.SizeChanged += (_, _) =>
+        {
+            UpdateBackdropHeight();
+            // 窗口改尺寸 hero 高度也会变：阈值跟着重判（item 222）。
+            _topBarBand.Reevaluate();
+        };
         Unloaded += (_, _) => ThemeService.Changed -= OnThemeChanged;
         KeyDown += OnKeyDown;
     }
