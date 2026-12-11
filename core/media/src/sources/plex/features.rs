@@ -700,12 +700,13 @@ fn page_rows(response: &Value, offset: i64, size: i32) -> Result<(&[Value], Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use crate::sources::plex::discovery;
 
@@ -724,6 +725,7 @@ mod tests {
     struct Fixture {
         addr: String,
         log: Arc<Mutex<Vec<Recorded>>>,
+        delays: Arc<Mutex<HashMap<String, Duration>>>,
         stop: Arc<AtomicBool>,
         join: Option<thread::JoinHandle<()>>,
     }
@@ -734,8 +736,10 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let addr = format!("http://{}", listener.local_addr().unwrap());
             let log = Arc::new(Mutex::new(Vec::new()));
+            let delays: Arc<Mutex<HashMap<String, Duration>>> = Arc::new(Mutex::new(HashMap::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let server_log = Arc::clone(&log);
+            let server_delays = Arc::clone(&delays);
             let server_stop = Arc::clone(&stop);
             let join = thread::spawn(move || {
                 while !server_stop.load(Ordering::Relaxed) {
@@ -777,6 +781,11 @@ mod tests {
                         .find(|(route, _, _)| *route == path)
                         .map(|(_, status, body)| (*status, body.clone()))
                         .unwrap_or((404, json!({"error": "unexpected fixture route"})));
+                    // 延迟注入：请求已记录在案，按路径挂起一段时间再回包。
+                    // 单线程循环意味着延迟期间不接新连接——测试里请保持短延迟。
+                    if let Some(delay) = server_delays.lock().unwrap().get(path).copied() {
+                        thread::sleep(delay);
+                    }
                     let body = body.to_string();
                     let status = match status {
                         200 => "200 OK",
@@ -791,7 +800,14 @@ mod tests {
                     );
                 }
             });
-            Self { addr, log, stop, join: Some(join) }
+            Self { addr, log, delays, stop, join: Some(join) }
+        }
+
+        /// 让 path 的响应挂起 duration 再回（毫秒级延迟注入），用来验证客户端
+        /// 的超时 / 慢响应处理。同一 path 再次调用会覆盖；传 `Duration::ZERO`
+        /// 等于取消延迟。延迟在请求记录之后生效，`recorded()` 仍看得到慢请求。
+        fn delay(&self, path: &str, duration: Duration) {
+            self.delays.lock().unwrap().insert(path.to_owned(), duration);
         }
 
         fn recorded(&self) -> Vec<Recorded> {
@@ -1209,6 +1225,21 @@ mod tests {
         let empty = extras(&routes, &media_ref("102"), 5).ok().unwrap();
         assert_eq!(empty["state"], "empty");
         assert!(empty["extras"].as_array().unwrap().is_empty());
+        assert_contract(&fixture);
+    }
+
+    #[test]
+    fn delay_holds_a_response_and_stays_within_the_read_only_contract() {
+        let mut entries = identity();
+        entries.push(("/hubs", 200, json!({"MediaContainer": {"Hub": []}})));
+        let fixture = Fixture::start(entries);
+        fixture.delay("/hubs", Duration::from_millis(300));
+        let routes = routes_for(&fixture);
+        let started = Instant::now();
+        hubs(&routes, "source-a", "principal-a", 1, None).ok().unwrap();
+        // 延迟注入确实挂起了响应：探测路径（/identity、/）不带延迟，
+        // 所以总耗时至少是注入的挂起时长（留一点调度余量）。
+        assert!(started.elapsed() >= Duration::from_millis(250), "delay was not applied");
         assert_contract(&fixture);
     }
 }

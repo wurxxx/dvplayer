@@ -31,11 +31,13 @@ impl Request {
 }
 
 type Replies = Arc<Mutex<HashMap<String, (u16, Value)>>>;
+type Delays = Arc<Mutex<HashMap<String, Duration>>>;
 
 struct Pms {
     base: String,
     requests: Arc<Mutex<Vec<Request>>>,
     replies: Replies,
+    delays: Delays,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -46,9 +48,11 @@ impl Pms {
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let replies: Replies = Arc::new(Mutex::new(HashMap::new()));
+        let delays: Delays = Arc::new(Mutex::new(HashMap::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (server_replies, server_requests, server_stop) = (replies.clone(), requests.clone(), stop.clone());
+        let (server_replies, server_delays, server_requests, server_stop) =
+            (replies.clone(), delays.clone(), requests.clone(), stop.clone());
         let worker = thread::spawn(move || {
             while !server_stop.load(Ordering::Relaxed) {
                 let (mut stream, _) = match listener.accept() {
@@ -81,11 +85,17 @@ impl Pms {
                 let path = target.split('?').next().unwrap_or("/");
                 let (status, body) = server_replies.lock().unwrap().get(path).cloned()
                     .unwrap_or((404, json!({})));
+                // 延迟注入：请求已记录在案，按路径挂起一段时间再回包，
+                // 模拟慢服务器。单线程循环意味着延迟期间不接新连接——
+                // 测试里请保持短延迟。
+                if let Some(delay) = server_delays.lock().unwrap().get(path).copied() {
+                    thread::sleep(delay);
+                }
                 let body = body.to_string();
                 let _ = write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        let server = Self { base, requests, replies, stop, worker: Some(worker) };
+        let server = Self { base, requests, replies, delays, stop, worker: Some(worker) };
         server.set("/identity", 200, json!({"MediaContainer":{"machineIdentifier":MACHINE}}));
         server.set("/", 200, json!({"MediaContainer":{"machineIdentifier":MACHINE,"friendlyName":"Family Plex"}}));
         server.set("/library/sections", 200, json!({"MediaContainer":{"Directory":[]}}));
@@ -94,6 +104,13 @@ impl Pms {
 
     fn set(&self, path: &str, status: u16, body: Value) {
         self.replies.lock().unwrap().insert(path.to_owned(), (status, body));
+    }
+
+    /// 让 path 的响应挂起 duration 再回（毫秒级延迟注入），用来验证客户端的
+    /// 超时回退。同一 path 再次调用会覆盖；传 `Duration::ZERO` 等于取消延迟。
+    /// 延迟在请求记录之后生效，所以 `recorded()` 仍能看到慢请求确实到过。
+    fn delay(&self, path: &str, duration: Duration) {
+        self.delays.lock().unwrap().insert(path.to_owned(), duration);
     }
 
     fn config(&self) -> SourceConfig {
@@ -320,4 +337,76 @@ fn counts_fail_when_no_section_reports_a_total() {
     // /library/sections/1/all 未设回复 → 404，没有任何库能给出数字。
     let error = mapping::create(&pms.config()).counts().unwrap_err();
     assert!(matches!(error, crate::MediaError::Other(_)), "unexpected error: {error:?}");
+}
+
+// 下面三个用例钉住 counts 的超时回退链路：每个请求真的带着
+// `stats_timeout` 预算过网（不是客户端默认的 15s），超时的库被跳过、
+// 其余库的数字照常返回。预算从 8s 调小到 300ms 让回归秒级跑完；
+// 假服务器对应路径延迟 1s 回包，超时必然发生在客户端侧。
+const COUNTS_TEST_BUDGET: Duration = Duration::from_millis(300);
+const COUNTS_TEST_DELAY: Duration = Duration::from_secs(1);
+
+#[test]
+fn counts_timeout_skips_a_slow_section_and_keeps_the_fast_totals() {
+    let pms = Pms::start();
+    pms.set("/library/sections", 200, json!({"MediaContainer":{"Directory":[
+        {"type":"movie","key":"1","title":"Fast"},
+        {"type":"movie","key":"2","title":"Slow"},
+    ]}}));
+    pms.set("/library/sections/1/all", 200, json!({"MediaContainer":{"totalSize":5}}));
+    // 慢库特意配上响应：预算若回归（没传到请求上），1s 的延迟响应会正常
+    // 回来并被计入，「超时跳过」与「慢但回了的库被计入」才可区分。
+    pms.set("/library/sections/2/all", 200, json!({"MediaContainer":{"totalSize":77}}));
+    pms.delay("/library/sections/2/all", COUNTS_TEST_DELAY);
+    let mut source = mapping::create(&pms.config());
+    source.stats_timeout = COUNTS_TEST_BUDGET;
+    let counts = source.counts().unwrap();
+    // 慢库超时后被跳过，快库的 5 照常计入；series 没有可用值保持 None。
+    // 预算回归时慢库的 77 会被计入，movies 变成 82，这里就会红。
+    assert_eq!(counts.movies, Some(5));
+    assert_eq!(counts.series, None);
+    // 慢请求确实到过服务器（延迟注入生效、且只发了一次，没有服务端重试）。
+    let slow_requests: Vec<_> = pms.recorded().into_iter()
+        .filter(|request| request.target.starts_with("/library/sections/2/all?"))
+        .collect();
+    assert_eq!(slow_requests.len(), 1);
+}
+
+#[test]
+fn counts_timeout_on_every_section_reports_no_stats() {
+    let pms = Pms::start();
+    pms.set("/library/sections", 200, json!({"MediaContainer":{"Directory":[
+        {"type":"show","key":"9","title":"Slow"},
+    ]}}));
+    // 唯一库也配上响应：预算回归时它会正常回数字，counts 变 Ok，
+    // 下面的 unwrap_err 就 panic——「超时跳过」与「慢但回了」可区分。
+    pms.set("/library/sections/9/all", 200, json!({"MediaContainer":{"totalSize":9}}));
+    pms.delay("/library/sections/9/all", COUNTS_TEST_DELAY);
+    let mut source = mapping::create(&pms.config());
+    source.stats_timeout = COUNTS_TEST_BUDGET;
+    let error = source.counts().unwrap_err();
+    // 唯一的库超时 → 没有任何数字：按「没有统计」报错，不挂起、不拿 0 占位。
+    assert!(matches!(error, crate::MediaError::Other(_)), "unexpected error: {error:?}");
+    let slow_requests: Vec<_> = pms.recorded().into_iter()
+        .filter(|request| request.target.starts_with("/library/sections/9/all?"))
+        .collect();
+    assert_eq!(slow_requests.len(), 1);
+}
+
+#[test]
+fn counts_timeout_on_the_sections_request_propagates() {
+    let pms = Pms::start();
+    pms.delay("/library/sections", COUNTS_TEST_DELAY);
+    let mut source = mapping::create(&pms.config());
+    source.stats_timeout = COUNTS_TEST_BUDGET;
+    let error = source.counts().unwrap_err();
+    // sections 请求本身也带预算：超时后线路判不可达，错误经 `?` 直接上抛
+    // （可重试），而不是等客户端默认的 15s。
+    match error {
+        crate::MediaError::Provider { code, retryable, .. } => {
+            assert_eq!(code, "ROUTE_UNREACHABLE");
+            assert!(retryable);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

@@ -19,6 +19,9 @@ pub(crate) struct PlexSource {
     search_cache: Mutex<Option<SearchCache>>,
     init_error: Option<ApiError>,
     proxy: String,
+    /// 库统计每个请求的超时预算：生产恒为 `stats::FETCH_TIMEOUT`（8s）。
+    /// 只有回归测试会调小它，用秒级预算验证超时回退（见 adapter_tests）。
+    pub(crate) stats_timeout: Duration,
 }
 
 struct SearchCache {
@@ -39,12 +42,14 @@ impl PlexSource {
     /// 只读 `totalSize`，不解析条目）。拿不到 `totalSize` 的库直接跳过，
     /// 两个数都没有时按「没有统计」处理。
     ///
-    /// 1+N 个顺序请求各自带 8s `stats::FETCH_TIMEOUT` 预算（与 Emby/
-    /// Jellyfin/飞牛统计请求的每请求超时口径一致）：多库 + 慢服务器时后台
+    /// 1+N 个顺序请求各自带 `stats_timeout` 预算（默认 8s
+    /// `stats::FETCH_TIMEOUT`，与 Emby/Jellyfin/飞牛统计请求的每请求超时口径一致）：多库 + 慢服务器时后台
     /// 刷新不该拖到客户端默认的 15s，长期占着 IO 线程。预算是每请求的，
-    /// 不是整次 counts() 的总预算。
+    /// 不是整次 counts() 的总预算。超时/失败的库被跳过，其余库的数字照常
+    /// 返回；回归测试调小 `stats_timeout` 配合假服务器的延迟注入来快速
+    /// 验证这条链路（见 adapter_tests）。
     fn counts(&self) -> Result<crate::stats::SourceCounts> {
-        let response = self.get_with_timeout("/library/sections", &[], Some(crate::stats::FETCH_TIMEOUT))?;
+        let response = self.get_with_timeout("/library/sections", &[], Some(self.stats_timeout))?;
         let mut movies: Option<u64> = None;
         let mut series: Option<u64> = None;
 
@@ -62,7 +67,7 @@ impl PlexSource {
                         ("X-Plex-Container-Start", "0".into()),
                         ("X-Plex-Container-Size", "1".into()),
                     ],
-                    Some(crate::stats::FETCH_TIMEOUT),
+                    Some(self.stats_timeout),
                 )
                 .ok()
                 .and_then(|value| {
@@ -268,7 +273,8 @@ pub(crate) fn create(config: &crate::sources::SourceConfig) -> PlexSource {
 
 impl PlexSource {
     pub(crate) fn new(id: String, name: String, principal: String, routes: Arc<Routes>) -> Self {
-        Self { id, name, principal, routes, search_cache: Mutex::new(None), init_error: None, proxy: String::new() }
+        Self { id, name, principal, routes, search_cache: Mutex::new(None), init_error: None, proxy: String::new(),
+            stats_timeout: crate::stats::FETCH_TIMEOUT }
     }
 
     fn report_timeline(&self, item_id: &str, position: i64, duration: i64, state: &'static str) -> Result<()> {
