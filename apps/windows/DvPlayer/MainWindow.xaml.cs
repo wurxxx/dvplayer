@@ -3679,17 +3679,21 @@ public partial class MainWindow : FluentWindow
             : Visibility.Collapsed;
         // 顶栏 68 = 躲左上 ☰（12+32+余量），与正文左缘不再对齐（正文 0+页面 padding 28）。
         TopBar.Margin = new Thickness(_railExpanded ? 240 : 68, 0, 150, 0);
-        // 刷新 = 换一批推荐，mac 规则是「底层页是首页才出现」——详情从首页
-        // 进来时显示，从搜索 / 记录页进来的详情不显示。
+        // 刷新钮只在媒体库首页出现（Owner 2026-12-11 e1811 定稿：详情页不再
+        // 显示，含从首页进来的——此前跟着下面 onHome 的规则在首页进来的详情
+        // 上也显示，OnTopRefreshClick 的回退栈首页实例同批删掉）。
+        RefreshTopButton.Visibility = ContentFrame.Content is LibrariesPage
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        // 底层页是不是首页（从首页进来的详情也算）：只剩源胶囊一个消费方——
+        // 刷新钮已改严格首页不再走这里。源胶囊只在首页出现：每日推荐 / 记录 /
+        // 搜索 / 服务器 / 设置都不读当前源（它们是跨源全量），胶囊留在那里显示
+        // 的「当前范围」并不生效，用户会以为这些页面也跟着源过滤（2026-12-01
+        // 用户报「左栏和顶栏逻辑冲突」）。范围只在它真起作用的地方显示。
         var onHome = detail
             ? _lastNonDetailContent is LibrariesPage
             : ContentFrame.Content is LibrariesPage;
-        RefreshTopButton.Visibility = onHome ? Visibility.Visible : Visibility.Collapsed;
-
-        // 源胶囊只在首页出现：每日推荐 / 记录 / 搜索 / 服务器 / 设置都不读
-        // 当前源（它们是跨源全量），胶囊留在那里显示的「当前范围」并不生效，
-        // 用户会以为这些页面也跟着源过滤（2026-12-01 用户报「左栏和顶栏逻辑冲突」）。
-        // 范围只在它真起作用的地方显示。
         SourcePillButton.Visibility = onHome ? Visibility.Visible : Visibility.Collapsed;
         UpdateSourcePill();
     }
@@ -3702,7 +3706,8 @@ public partial class MainWindow : FluentWindow
 
     private bool _railExpanded;
 
-    /// <summary>最近一次非详情页的实例（详情页顶栏刷新钮判断底层页用）。</summary>
+    /// <summary>最近一次非详情页的实例（源胶囊在详情页判断底层页是不是首页用；
+    /// 刷新钮已改严格首页、不再消费它，见 ApplyShellLayout）。</summary>
     private object? _lastNonDetailContent;
 
     /// <summary>展开 / 收起动画：面板滑入 + 正文推挤走同一条三点曲线
@@ -3791,8 +3796,8 @@ public partial class MainWindow : FluentWindow
 
     private void OnContentNavigated(object sender, NavigationEventArgs e)
     {
-        // 记下最近一次非详情页：详情页顶栏刷新钮按 mac 规则「底层页是首页
-        // 才出现」（详情盖在搜索 / 记录页上时不显示）。
+        // 记下最近一次非详情页：源胶囊靠它在详情页判断底层页是不是首页
+        // （详情盖在搜索 / 记录页上时胶囊不显示）。
         if (ContentFrame.Content is not (SeriesPage or PersonPage or DailyDetailPage))
         {
             _lastNonDetailContent = ContentFrame.Content;
@@ -3920,10 +3925,10 @@ public partial class MainWindow : FluentWindow
 
     private void OnTopRefreshClick(object sender, RoutedEventArgs e)
     {
-        // 详情页保留顶栏后刷新钮也在（mac 详情盖在首页上时同样可点）：
-        // 用导航时记下的首页实例换一批推荐。
-        var home = ContentFrame.Content as LibrariesPage
-            ?? _lastNonDetailContent as LibrariesPage;
+        // 刷新钮只在底层页是首页时显示（ApplyShellLayout 严格判 LibrariesPage），
+        // 折叠的按钮命中不了，这里直接取当前首页实例换一批推荐；null 条件只是
+        // 防御（导航提交与可见性更新之间的瞬间点进来也不动作）。
+        var home = ContentFrame.Content as LibrariesPage;
         home?.RefreshHome();
     }
 
