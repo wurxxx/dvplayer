@@ -69,6 +69,8 @@ pub fn run(data_dir: &Path, inputs: &[ScrapeInput], options: &ScrapeOptions) -> 
 }
 
 /// 处理 `[offset, offset+limit)` 这一批。`total` 是整源条目数，供界面显示进度。
+/// `limit` 至少按 1 算（防御钳制）：只要没跑完，批次就必须前进，
+/// 避免调用方拿着 nextOffset 原地空转。
 pub fn run_batch(
     data_dir: &Path,
     inputs: &[ScrapeInput],
@@ -78,7 +80,7 @@ pub fn run_batch(
 ) -> ScrapeReport {
     let total = inputs.len();
     let start = offset.min(total);
-    let end = start.saturating_add(limit).min(total);
+    let end = start.saturating_add(limit.max(1)).min(total);
     let mut report = ScrapeReport {
         total,
         offset: start,
@@ -509,6 +511,16 @@ mod tests {
         }
         assert_eq!(progress, vec![MAX_ITEMS, MAX_ITEMS + 50]);
         assert_eq!(scraped, MAX_ITEMS + 50, "分批不能静默丢条目");
+    }
+
+    #[test]
+    fn zero_limit_clamps_to_one_and_still_advances() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = many_inputs(3);
+        let report = run_batch(dir.path(), &inputs, &ScrapeOptions::default(), 0, 0);
+        assert_eq!(report.offset, 0);
+        assert_eq!(report.next_offset, 1, "limit=0 钳到 1，批次必须前进");
+        assert!(!report.done);
     }
 
     #[test]

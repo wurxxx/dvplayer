@@ -1035,7 +1035,9 @@ struct SourcesPage: View {
                     await MainActor.run { state.showToast(text) }
                     return
                 }
-                await MainActor.run { state.showToast("刮削中 \(next)/\(total)…") }
+                // 文案先在闭包外拼好：@Sendable 闭包不能捕获可变的局部变量。
+                let progress = "刮削中 \(next)/\(total)…"
+                await MainActor.run { state.showToast(progress) }
                 if next <= offset {
                     await MainActor.run { state.showToast("刮削失败：批次进度没有前进") }
                     return

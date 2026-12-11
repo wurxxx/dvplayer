@@ -209,10 +209,9 @@ where
     slots.into_iter().flatten().collect()
 }
 
-/// 合并前先记下是哪个源给的库，重名时要用源名区分。
+/// 合并前先记下是哪个入口给的库，用来给库 id 和海报路径加入口前缀。
 struct QualifiedLibrary {
     entry_id: String,
-    source_name: String,
     library: MediaLibrary,
 }
 
@@ -462,14 +461,13 @@ impl MediaHub {
             |entry| entry.source.libraries(),
             |entry, library| QualifiedLibrary {
                 entry_id: entry.id.clone(),
-                source_name: entry.source.name().to_string(),
                 library,
             },
         )?;
 
         Ok(list
             .drain(..)
-            .map(|QualifiedLibrary { entry_id, mut library, .. }| {
+            .map(|QualifiedLibrary { entry_id, mut library }| {
                 library.id = qualify(&entry_id, &library.id);
                 // 聚合层的「源」是入口 id，与设置页的 Connections 对齐。
                 library.source_id = entry_id;
