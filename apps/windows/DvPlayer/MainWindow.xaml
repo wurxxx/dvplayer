@@ -134,16 +134,31 @@
                          Foreground="{DynamicResource MutedBrush}" />
             </Border>
             <ControlTemplate.Triggers>
+              <!-- 悬停反馈 2026-12-12（item 207 后续第三轮，Owner 拍板 e1922
+                   「加一点悬停反馈」）：原来悬停把底色换 NavHoverBrush（5.5%
+                   半透明黑），浅色下等于把白玻璃底换成灰调、白底丢了还几乎
+                   看不见——Owner 明确要白底保持，故去掉换底老行为，悬停不改
+                   底色（浅玻璃白 / 深玻璃暗照旧）。反馈只走描边：1px 边框
+                   HairlineBrush→HairlineStrongBrush（浅 8%→15% 黑 / 深 6%→20%
+                   白，现成两本色板键、不硬编码），和源胶囊 / 圆钮的 hover
+                   高亮环同档；中性描边不沾焦点色。focus 触发器声明在后面，
+                   叠加态 2px 琥珀焦点描边仍优先。正常态零改动。 -->
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="Background"
-                        Value="{DynamicResource NavHoverBrush}" />
+                <Setter TargetName="Bd" Property="BorderBrush"
+                        Value="{DynamicResource HairlineStrongBrush}" />
               </Trigger>
               <!-- 焦点态（item 207）：原来只有全局 FocusRing 一圈 1.5px 细线，
                    浅色玻璃胶囊上看不清；聚焦时外框描边换 AccentInkBrush
-                   （主题色派生、两主题对比都够），与环叠加双重提示。 -->
+                   （主题色派生、两主题对比都够），与环叠加双重提示。
+                   2026-12-12（item 207 后续第二轮）：描边 1px→2px——真机穷举
+                   ☰ 焦点路径后，焦点真落上的路径（Tab / 焦点返回）测试机描边
+                   都可见，但 Owner 仍报看不清、e1848 截图无描边（与「悬停无焦
+                   点」态吻合，也不排除其显示器上 1px 过细）；按决策树把焦点态
+                   加强到 2px。只动焦点态：正常态仍是 1px 发丝边，不变。 -->
               <Trigger Property="IsFocused" Value="True">
                 <Setter TargetName="Bd" Property="BorderBrush"
                         Value="{DynamicResource AccentInkBrush}" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>

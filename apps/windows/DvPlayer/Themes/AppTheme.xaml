@@ -739,11 +739,17 @@
        焦点态 2026-12-11（item 207）：原来 Focusable=False，键盘焦点根本
        落不上来（FocusRing 是死配置），Owner 也就无从看清焦点在哪；按 §3
        焦点框契约去掉 Focusable=False，聚焦时垫 FocusFillBrush 反衬底
-       （浅色 15% 黑压暗、深色 15% 白提亮，都不会溶进顶栏带）+ FocusRing
-       主题色环。自检截图（RenderTargetBitmap）拍不到焦点环那层 adorner，
-       焦点的可读性靠这层底色兜底，所以浓度要给够。
-       触发顺序 focus < hover < press：鼠标在时 hover 压过 focus 底色，
-       按下时两者都被 press 压过。 -->
+       （浅色 15% 黑压暗、深色 15% 白提亮，都不会溶进顶栏带）。
+       触发顺序 2026-12-12 调整（item 207 后续复验）：原来是 focus < hover <
+       press，Owner 真实操作时鼠标就在按钮上，hover 底色把 focus 底色整个
+       盖掉（同是 Background），浅色下焦点块就剩 hover 的浅灰白——Owner 报
+       「最小化 / 最大化焦点仍白」；且 2026-12-12 真机复验：FocusRing 那圈环
+       只在焦点经 Tab 落上来时画（§3「只在 Tab 到达时出现」），鼠标点击焦点
+       与程序化 Focus() 都不画（focus-path 钩子的 a-click / b-tab /
+       d-return 三路径复核），兜不了鼠标操作流的底，兜底只剩这一层底色，更不能让
+       hover 压掉。改成 hover < focus < press：
+       聚焦时焦点底色优先于 hover（悬停提亮让位），按下仍压过两者。
+       正常态（透明 / 纯 hover / 按下）观感不变。 -->
   <Style x:Key="CaptionButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Background" Value="Transparent" />
@@ -758,12 +764,12 @@
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsFocused" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
-            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
               <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            </Trigger>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource LineBrush}" />
@@ -774,8 +780,11 @@
     </Setter>
   </Style>
 
-  <!-- 关闭钮：悬停 / 按下是固定红（既有固定色族，见 §3），焦点态同
-       CaptionButton——FocusFillBrush 反衬底 + FocusRing。 -->
+  <!-- 关闭钮：悬停 / 按下是固定红（既有固定色族，见 §3）；未聚焦的悬停红
+       保持系统语义不变。焦点态同 CaptionButton——FocusFillBrush 反衬底，
+       且 2026-12-12 起 focus 压过 hover（同 item 207 后续：鼠标在按钮上时
+       焦点视觉不能被 hover 盖掉）：聚焦时前景收回主题文字色，浅色焦点底是
+       压暗灰、白叉会读不清，深色焦点底提亮白叉本来就读得清。 -->
   <Style x:Key="CloseCaptionButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Background" Value="Transparent" />
@@ -790,12 +799,13 @@
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsFocused" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
-            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="#C42B1C" />
               <Setter Property="Foreground" Value="#FFFFFF" />
+            </Trigger>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
+              <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="#B02316" />
@@ -1466,7 +1476,15 @@
   <!-- 面板头部 ☰ 折叠钮（v3.1 纯点击开合）：展开态点它收回导航栏。
        焦点态 2026-12-11（item 207）：原来 FocusVisualStyle={x:Null}，
        Tab 落上来完全没提示（Owner「根本看不清」）；补 FocusRing，聚焦时
-       再给 1px AccentInkBrush 描边（平时无边框，正常态观感不变）。 -->
+       再给 AccentInkBrush 描边（平时无边框，正常态观感不变）。
+       2026-12-12（item 207 后续第二轮）：焦点描边 1px→2px，和 ☰ 胶囊同批
+       加强（真机复验 1px 在 Owner 环境不够醒目）；正常态仍无边框，不变。
+       悬停反馈 2026-12-12（后续第三轮，Owner 拍板 e1922）：和 ☰ 胶囊同语义
+       ——去掉悬停换底（老 NavHoverBrush 底色），反馈只走环：悬停补 1px
+       HairlineStrongBrush 描边（正常态无边框，零改动）。取舍：丢了原来光标
+       下的 5.5% 底色，但面板底是均匀玻璃、环比底色读得清，且和胶囊 / 源胶囊
+       的 hover 环语言统一；如需保底色一行回退。focus 触发器声明在最后，
+       叠加态 2px 焦点描边仍优先。 -->
   <Style x:Key="RailCollapseButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Cursor" Value="Hand" />
@@ -1484,14 +1502,15 @@
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavHoverBrush}" />
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
+              <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource LineBrush}" />
             </Trigger>
             <Trigger Property="IsFocused" Value="True">
               <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentInkBrush}" />
-              <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
+              <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

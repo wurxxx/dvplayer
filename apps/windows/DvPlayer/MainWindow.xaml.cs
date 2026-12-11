@@ -858,6 +858,26 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // --focus-hover <focus>:<hover>：焦点 + 真实悬停叠加态自检（item 207
+        // 后续），抓真实桌面（含 adorner 焦点环）后退出，不跑页面巡检。
+        if (ArgumentAfter("--focus-hover") is { Length: > 0 } focusHoverSpec)
+        {
+            await FocusHoverForShotAsync(
+                focusHoverSpec, ScreenshotDir() ?? @"D:\dvshots-focushover\app");
+            Application.Current.Shutdown();
+            return;
+        }
+
+        // --focus-path <path>：☰ 焦点获取路径穷举自检（item 207 后续第二轮），
+        // 真实鼠标 / 键盘输入走系统输入队列，抓真实桌面后退出，不跑页面巡检。
+        if (ArgumentAfter("--focus-path") is { Length: > 0 } focusPathSpec)
+        {
+            await FocusPathForShotAsync(
+                focusPathSpec, ScreenshotDir() ?? @"D:\dvshots-focushover\app");
+            Application.Current.Shutdown();
+            return;
+        }
+
         if (shotDir is not null)
         {
             await CaptureTourAsync(shotDir);
@@ -2041,6 +2061,34 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private async Task FocusTopBarForShotAsync(string target, string dir)
     {
+        var control = await ResolveTopBarForShotAsync(target);
+        if (control is null)
+        {
+            return;
+        }
+
+        Activate();
+        var requested = control.Focus();
+        Trace.Write($"focus {target} requested={requested} " +
+                    $"actual={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        await Task.Delay(600); // 等焦点环与 IsFocused 触发器画稳
+        Trace.Write($"focus {target} at-shot isFocused={control.IsFocused} " +
+                    $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        UiCapture.Save(this, Path.Combine(dir, $"focus-{target}.png"));
+
+        // 不清焦点：Session 0 自检里 Keyboard.ClearFocus 不生效（焦点拿不走），
+        // 清了也白清；本次运行后面的常规页面截图因此也带焦点态，属预期——
+        // 要干净常规态就单跑一次不带 --focus 的截图。
+    }
+
+    /// <summary>
+    /// 按 target 名取顶栏控件，并做截图前置：rail 要先展开导航面板才有这颗钮；
+    /// navpill 反过来——面板展开态会把 NavPillHost 整块 opacity=0 藏起来
+    /// （面板头部自带品牌区），展开态是跨进程持久化的，先收起再拍，
+    /// 保证 navpill 截图永远是收起态的顶栏。取不到 / 名字不认识返回 null。
+    /// </summary>
+    private async Task<UIElement?> ResolveTopBarForShotAsync(string target)
+    {
         UIElement? control = target switch
         {
             "navpill" => NavPillButton,
@@ -2057,7 +2105,7 @@ public partial class MainWindow : FluentWindow
         if (control is null)
         {
             Trace.Write($"focus target unknown: {target}");
-            return;
+            return null;
         }
 
         if (target == "rail" && !_railExpanded)
@@ -2066,28 +2114,232 @@ public partial class MainWindow : FluentWindow
             await Task.Delay(1200); // 等面板滑入动画停稳
         }
 
-        // navpill 反过来：面板展开态会把 NavPillHost 整块 opacity=0 藏起来
-        // （面板头部自带品牌区），焦点落上去也拍不到。展开态是跨进程持久化的，
-        // 先收起再聚焦，保证 navpill 截图永远是收起态的顶栏。
         if (target == "navpill" && _railExpanded)
         {
             SetRailExpanded(false);
             await Task.Delay(1200); // 等面板滑出动画停稳
         }
 
-        Activate();
-        var requested = control.Focus();
-        Trace.Write($"focus {target} requested={requested} " +
-                    $"actual={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
-        await Task.Delay(600); // 等焦点环与 IsFocused 触发器画稳
-        Trace.Write($"focus {target} at-shot isFocused={control.IsFocused} " +
-                    $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
-        UiCapture.Save(this, Path.Combine(dir, $"focus-{target}.png"));
-
-        // 不清焦点：Session 0 自检里 Keyboard.ClearFocus 不生效（焦点拿不走），
-        // 清了也白清；本次运行后面的常规页面截图因此也带焦点态，属预期——
-        // 要干净常规态就单跑一次不带 --focus 的截图。
+        return control;
     }
+
+    /// <summary>
+    /// --focus-hover &lt;focusTarget&gt;:&lt;hoverTarget&gt; 自检（item 207 后续）：
+    /// Owner 复验报「鼠标在按钮上时焦点视觉看不清」，而 --focus 钩子只上键盘
+    /// 焦点、没有鼠标悬停，恰好避开真实操作的叠加态。这个钩子给键盘焦点和/或
+    /// 真实鼠标悬停（SetCursorPos 到控件中心，WPF 的 IsMouseOver 自己跟上），
+    /// 然后 SaveScreen 抓真实桌面整窗（含 FocusRing 那层 adorner——RenderTargetBitmap
+    /// 拍不到），落 fh-&lt;focus&gt;-&lt;hover&gt;.png 后退出。target 同 --focus，
+    /// 另认 none（不上焦点 / 不悬停；hover 为 none 时鼠标挪到屏幕右下角，
+    /// 避免残留悬停污染常规态对照）。仅测试路径。
+    /// </summary>
+    private async Task FocusHoverForShotAsync(string spec, string dir)
+    {
+        var parts = spec.Split(':', 2);
+        var focusTarget = parts[0];
+        var hoverTarget = parts.Length > 1 ? parts[1] : "none";
+        static bool Known(string t) =>
+            t is "none" or "navpill" or "rail" or "pill" or "search" or
+                "min" or "max" or "close" or "refresh";
+
+        if (!Known(focusTarget) || !Known(hoverTarget))
+        {
+            Trace.Write($"focus-hover bad spec: {spec}");
+            return;
+        }
+
+        Directory.CreateDirectory(dir);
+        var focusCtrl = focusTarget == "none" ? null : await ResolveTopBarForShotAsync(focusTarget);
+        var hoverCtrl = hoverTarget == "none" ? null : await ResolveTopBarForShotAsync(hoverTarget);
+        if ((focusTarget != "none" && focusCtrl is null) ||
+            (hoverTarget != "none" && hoverCtrl is null))
+        {
+            return;
+        }
+
+        Activate();
+        if (focusCtrl is not null)
+        {
+            focusCtrl.Focus();
+        }
+
+        await Task.Delay(600); // 等焦点触发器画稳
+
+        if (hoverCtrl is FrameworkElement hoverFe)
+        {
+            var center = hoverFe.PointToScreen(
+                new Point(hoverFe.ActualWidth / 2, hoverFe.ActualHeight / 2));
+            SetCursorPos((int)center.X, (int)center.Y);
+        }
+        else
+        {
+            SetCursorPos(GetSystemMetrics(0) - 10, GetSystemMetrics(1) - 10);
+        }
+
+        await Task.Delay(900); // 等 IsMouseOver 触发器画稳
+        Trace.Write($"focus-hover {spec} isFocused={focusCtrl?.IsFocused} " +
+                    $"isMouseOver={hoverCtrl?.IsMouseOver} " +
+                    $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        UiCapture.SaveScreen(this, Path.Combine(dir, $"fh-{focusTarget}-{hoverTarget}.png"));
+    }
+
+    /// <summary>
+    /// --focus-path &lt;path&gt; 自检（item 207 后续第二轮，☰ 焦点路径穷举）：
+    /// Owner 报「☰ 焦点看不清」，e1848 截图里 ☰ 没有琥珀描边；隐藏焦点假设
+    /// （点 ☰ 展开后焦点留在 opacity=0 胶囊上）已被 Owner 证伪（没点过展开）。
+    /// 这个钩子用真实输入穷举 ☰（NavPillButton）的焦点获取路径，各路径抓一张
+    /// 真实桌面（SaveScreen，含 adorner 层）：
+    ///   a-click  真实鼠标点击 ☰。副作用：导航展开、胶囊淡出到 opacity=0，
+    ///            焦点留在被隐藏的胶囊上（隐藏焦点态本身也留档取证）；
+    ///   b-tab    真实 Tab 键直到焦点落到 ☰，记录完整 Tab 序列（核键盘可达性
+    ///            与到达成本）；
+    ///   c-hover  仅鼠标悬停 ☰、不点击也不上键盘焦点（核 Owner 是否把悬停
+    ///            当焦点——悬停只换 NavHoverBrush 底色，本来就没有描边）；
+    ///   d-return 先真实点击搜索框把焦点挪走，再 Tab 回 ☰（焦点返回路径）。
+    /// 输入走系统输入队列（mouse_event / keybd_event），应用进程 DPI-aware，
+    /// PointToScreen 与 SaveScreen 同物理像素。仅测试路径。
+    /// </summary>
+    private async Task FocusPathForShotAsync(string spec, string dir)
+    {
+        if (spec is not ("a-click" or "b-tab" or "c-hover" or "d-return"))
+        {
+            Trace.Write($"focus-path bad spec: {spec}");
+            return;
+        }
+
+        Directory.CreateDirectory(dir);
+        // navpill 前置：导航面板展开态会把 NavPillHost 整块淡成 opacity=0
+        // （跨进程持久化），先收起，保证每次跑的都是收起态顶栏。
+        var pill = await ResolveTopBarForShotAsync("navpill") as FrameworkElement;
+        if (pill is null)
+        {
+            return;
+        }
+
+        Activate();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var foreground = SetForegroundWindow(hwnd);
+        // 刚启动的进程可能被前台锁挡住（首轮实测 SetForegroundWindow 返回
+        // False，鼠标点不到自己），重试几次拿到前台再继续。
+        for (var retry = 0; !foreground && retry < 5; retry++)
+        {
+            await Task.Delay(200);
+            foreground = SetForegroundWindow(hwnd);
+        }
+        Trace.Write($"focus-path {spec} start foreground={foreground} " +
+                    $"kbd0={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        await Task.Delay(400);
+
+        var center = pill.PointToScreen(
+            new Point(pill.ActualWidth / 2, pill.ActualHeight / 2));
+
+        switch (spec)
+        {
+            case "a-click":
+                SetCursorPos((int)center.X, (int)center.Y);
+                await Task.Delay(500); // 等 IsMouseOver 画稳再点
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(60);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(80); // 胶囊淡出 180ms，抓还看得见的一瞬
+                Trace.Write($"focus-path a-click mid isFocused={pill.IsFocused} " +
+                            $"isMouseOver={pill.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"} " +
+                            $"expanded={_railExpanded} hostOpacity={NavPillHost.Opacity:0.00}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-a-click-mid.png"));
+                await Task.Delay(1800); // 等展开动画与淡出完全停稳
+                Trace.Write($"focus-path a-click after isFocused={pill.IsFocused} " +
+                            $"isMouseOver={pill.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"} " +
+                            $"expanded={_railExpanded} hostOpacity={NavPillHost.Opacity:0.00}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-a-click-after.png"));
+                break;
+
+            case "b-tab":
+                // 鼠标挪到屏幕右下角，避免残留悬停污染纯键盘焦点对照。
+                SetCursorPos(GetSystemMetrics(0) - 10, GetSystemMetrics(1) - 10);
+                await Task.Delay(300);
+                var tabbed = await TabUntilAsync("NavPillButton", maxSteps: 80);
+                await Task.Delay(600); // 等焦点触发器画稳
+                Trace.Write($"focus-path b-tab reached={tabbed} isFocused={pill.IsFocused} " +
+                            $"isMouseOver={pill.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-b-tab.png"));
+                break;
+
+            case "c-hover":
+                SetCursorPos((int)center.X, (int)center.Y);
+                await Task.Delay(900);
+                Trace.Write($"focus-path c-hover isFocused={pill.IsFocused} " +
+                            $"isMouseOver={pill.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-c-hover.png"));
+                break;
+
+            case "d-return":
+                // 先真实点击搜索框把焦点挪走（TextBox，点击不触发任何开合行为）。
+                var searchCenter = GlobalSearchBox.PointToScreen(
+                    new Point(GlobalSearchBox.ActualWidth / 2, GlobalSearchBox.ActualHeight / 2));
+                SetCursorPos((int)searchCenter.X, (int)searchCenter.Y);
+                await Task.Delay(400);
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(60);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(500);
+                Trace.Write($"focus-path d-return after-search kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"} " +
+                            $"pillIsFocused={pill.IsFocused}");
+                var returned = await TabUntilAsync("NavPillButton", maxSteps: 40);
+                await Task.Delay(600);
+                Trace.Write($"focus-path d-return returned={returned} isFocused={pill.IsFocused} " +
+                            $"isMouseOver={pill.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-d-return.png"));
+                break;
+        }
+    }
+
+    /// <summary>按 Tab 直到 Keyboard.FocusedElement 的 Name 等于目标，逐次记录
+    /// 焦点落点（诊断 Tab 可达性与到达成本）；到顶没落上返回 false。</summary>
+    private static async Task<bool> TabUntilAsync(string targetName, int maxSteps)
+    {
+        var seq = new List<string>();
+        for (var i = 1; i <= maxSteps; i++)
+        {
+            keybd_event(VK_TAB, 0, 0, 0);
+            keybd_event(VK_TAB, 0, KEYEVENTF_KEYUP, 0);
+            await Task.Delay(160);
+            var name = (Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null";
+            seq.Add(name);
+            if (name == targetName)
+            {
+                Trace.Write($"focus-path tab-seq reached in {i}: {string.Join(" -> ", seq)}");
+                return true;
+            }
+        }
+
+        Trace.Write($"focus-path tab-seq NOT-REACHED in {maxSteps}: {string.Join(" -> ", seq)}");
+        return false;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const byte VK_TAB = 0x09;
 
     /// <summary>依次打开每个页面并保存一张 PNG，然后退出。用于无桌面环境的回归。</summary>
     private async Task CaptureTourAsync(string dir)
