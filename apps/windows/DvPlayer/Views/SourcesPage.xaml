@@ -340,9 +340,11 @@
       </Border>
     </Popup>
 
-    <!-- 添加 / 编辑表单：弹层覆盖整页，选中类型后从弹框翻转进来 -->
+    <!-- 添加 / 编辑表单：弹层覆盖整页，选中类型后从弹框翻转进来。
+         不垫压暗层（Owner item 189：和选类型弹框一样，表单后面不要遮罩）；
+         透明背景仍可命中，点卡片外收起的行为不变。 -->
     <Grid x:Name="FormOverlay" Grid.RowSpan="2" Visibility="{Binding ElementName=AddPanel, Path=Visibility}">
-      <Border Background="#73000000" MouseLeftButtonDown="OnFormScrimClick" />
+      <Border Background="Transparent" MouseLeftButtonDown="OnFormScrimClick" />
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     MaxHeight="{Binding ActualHeight, RelativeSource={RelativeSource AncestorType=Grid}}">
         <Grid Margin="0,32">

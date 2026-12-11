@@ -932,14 +932,27 @@ struct SourcesPage: View {
         }
         .padding(18)
         .frame(maxWidth: 480, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusCard))
+        // 卡片呈现对齐选类型弹框的描边语言（发丝描边把表单立成浮在页面上
+        // 的弹框）。不挂投影：投影在 ScrollView 里会把子元素的影子合成到
+        // 卡片内容上（灰斑），Windows 侧 PanelCard 也是同样理由不挂投影。
+        // 翻转旋转挂在这条链上，和 AddSourcePicker 同构。
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16).stroke(Theme.line, lineWidth: 1)
+        )
+        .rotation3DEffect(.degrees(formFlip), axis: (x: 0, y: 1, z: 0),
+                          perspective: 0.35)
+        .opacity(formFlip > 80 ? 0 : 1)
     }
 
     /// 表单弹层：新增时从类型弹框翻转进来，编辑直接出现。
+    /// 不垫压暗层（Owner item 189：和选类型弹框一样，表单后面不要遮罩）；
+    /// 透明层只负责接住卡片外的点击收起表单，行为不变。
     private var formOverlay: some View {
         ZStack {
-            Color.black.opacity(0.42)
+            Color.black.opacity(0.001)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
                 .onTapGesture { closeForm() }
 
             ScrollView {
@@ -948,9 +961,6 @@ struct SourcesPage: View {
             }
             .scrollIndicators(.hidden)
             .frame(maxWidth: 540, maxHeight: 820)
-            .rotation3DEffect(.degrees(formFlip), axis: (x: 0, y: 1, z: 0),
-                              perspective: 0.35)
-            .opacity(formFlip > 80 ? 0 : 1)
         }
     }
 

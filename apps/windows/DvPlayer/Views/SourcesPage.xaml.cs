@@ -1100,7 +1100,7 @@ public partial class SourcesPage : Page
 
     private void OnCancelAddClick(object sender, RoutedEventArgs e) => CloseAddPanel();
 
-    /// <summary>点表单外的遮罩收起；和「取消」同一条路径。</summary>
+    /// <summary>点表单外收起（卡片下的透明命中层，不再垫遮罩）；和「取消」同一条路径。</summary>
     private void OnFormScrimClick(object sender, MouseButtonEventArgs e) => CloseAddPanel();
 
     /// <summary>表单从类型弹框的位置翻转进来：横向缩放到 1，读起来像翻到背面。</summary>
