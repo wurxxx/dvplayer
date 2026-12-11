@@ -58,9 +58,10 @@ class PlaybackSession(
     dvProfile: Int?,
     /** 续播位置（0 表示从头）。 */
     startPositionMs: Long,
-    /** 详情页选过的音轨 / 字幕序号；-1 = 不指定。 */
-    private val preferredAudioIndex: Int = -1,
-    private val preferredSubtitleIndex: Int = -1,
+    /** 详情页选过的音轨身份（下标 + 语言 / 标题）；null = 不指定。 */
+    private val preferredAudioIdentity: TrackPrefs.Identity? = null,
+    /** 详情页选过的字幕身份（index 可能是 SUBTITLE_OFF）；null = 不指定。 */
+    private val preferredSubtitleIdentity: TrackPrefs.Identity? = null,
     /** 这个源的 HTTP 代理；空表示直连。网络源只有 mpv 一条路，所以只设给 mpv。 */
     private val proxy: String = "",
     /** 播放缓冲上限（MB），跟设置里的「播放缓冲」一个值；现在是硬上限。 */
@@ -288,9 +289,26 @@ class PlaybackSession(
         TrackLabels.isSimplified(track.language, track.title)
 
     /** 按详情页存的序号取轨道；音轨越界时退回第一条（保证有声音），字幕越界就不选。 */
-    private fun pickPreferred(tracks: List<TrackInfo>, index: Int, fallbackFirst: Boolean): TrackInfo? {
-        if (index < 0 || tracks.isEmpty()) return null
-        return tracks.getOrNull(index) ?: if (fallbackFirst) tracks.first() else null
+    /**
+     * 按存的身份找轨（桌面版 matchedAudioTrack / matchedSubtitleTrack 同口径）：
+     * 下标还有效且语言 / 标题对得上就直接用下标；语言 / 标题对不上（各集轨道
+     * 布局不同）就按语言 + 标题找、退而按语言找；下标越界时只按语言找。
+     */
+    private fun matchedTrack(tracks: List<TrackInfo>, identity: TrackPrefs.Identity?): TrackInfo? {
+        identity ?: return null
+        val language = identity.language?.takeIf { it.isNotEmpty() }
+        val title = identity.title ?: ""
+        val byIndex = tracks.getOrNull(identity.index)
+        fun byLanguage(): TrackInfo? =
+            tracks.firstOrNull { it.language == language && it.title == title }
+                ?: tracks.firstOrNull { it.language == language }
+        if (byIndex == null) {
+            return if (language == null) null else byLanguage()
+        }
+        if (language == null) return byIndex
+        return tracks.firstOrNull { it.language == language && it.title == title }
+            ?: tracks.firstOrNull { it.language == language }
+            ?: byIndex
     }
 
     init {
@@ -856,10 +874,13 @@ class PlaybackSession(
                     }
 
                 // 详情页里选的音轨 / 字幕：拿到轨道后自动套上，只做一次。
-                // 先按序号取；序号对不上（外挂轨看得到但播放器没列）再按语言找同一条。
+                // 按存的身份找（下标有效且语言 / 标题对得上就用下标；布局变了
+                // 就按语言 / 标题重找），和桌面版 matchedAudioTrack /
+                // matchedSubtitleTrack 同口径，不再把旧下标硬套到别的轨上。
                 if (!appliedPreferredTracks && (audios.isNotEmpty() || subtitles.isNotEmpty())) {
                     appliedPreferredTracks = true
-                    val audio = pickPreferred(audios, preferredAudioIndex, fallbackFirst = true)
+                    val audio = matchedTrack(audios, preferredAudioIdentity)
+                    val preferredSubtitleIndex = preferredSubtitleIdentity?.index ?: -1
                     // -2 = 详情页里选了「关闭字幕」，起播就明确关掉（MPV 的 sid=no）。
                     val subtitlesOff = preferredSubtitleIndex == TrackPrefs.SUBTITLE_OFF
                     val autoSubtitle = if (preferredSubtitleIndex == -1) {
@@ -867,7 +888,7 @@ class PlaybackSession(
                     } else {
                         null
                     }
-                    val subtitle = pickPreferred(subtitles, preferredSubtitleIndex, fallbackFirst = false)
+                    val subtitle = matchedTrack(subtitles, preferredSubtitleIdentity)
                         ?: autoSubtitle
                     if (audio != null || subtitle != null || subtitlesOff) {
                         // 引擎的选轨要落在主线程（Media3 的 TrackSelectionOverride 就是）。
@@ -888,7 +909,11 @@ class PlaybackSession(
                             }
                         }
                     } else {
-                        Log.i(TAG, "没有可应用的轨道偏好（音轨 $preferredAudioIndex，字幕 $preferredSubtitleIndex）")
+                        Log.i(
+                            TAG,
+                            "没有可应用的轨道偏好（音轨 ${preferredAudioIdentity?.index}，" +
+                                "字幕 $preferredSubtitleIndex）",
+                        )
                     }
                 }
 
@@ -990,7 +1015,7 @@ class PlaybackSession(
         val server = serverInfo?.subtitles.orEmpty()
         if (server.isNotEmpty()) {
             val index = TrackLabels.resolveSubtitle(
-                saved = TrackPrefs.subtitleIndex(appContext),
+                saved = preferredSubtitleIdentity?.index ?: -1,
                 subtitles = server,
             )
             return subtitles.getOrNull(index)

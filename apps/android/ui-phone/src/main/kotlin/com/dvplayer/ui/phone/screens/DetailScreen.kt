@@ -27,9 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -85,6 +83,7 @@ import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TrackLabels
 import com.dvplayer.data.TrackPrefs
 import com.dvplayer.ui.phone.ui.DvPill
+import com.dvplayer.ui.phone.ui.PickerSheet
 import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
 import com.dvplayer.ui.phone.ui.HeroBackdrop
 import com.dvplayer.ui.phone.ui.runtimeLabel
@@ -142,9 +141,10 @@ private fun DetailBody(
     var seasonTick by remember { mutableIntStateOf(0) }
     var people by remember(itemId) { mutableStateOf<List<Person>>(emptyList()) }
     var mediaInfo by remember(itemId) { mutableStateOf<MediaInfo?>(null) }
-    // 详情页选的音轨 / 字幕：存进 TrackPrefs，播放页起播时自动应用。
-    var audioChoice by remember { mutableIntStateOf(TrackPrefs.audioIndex(context)) }
-    var subtitleChoice by remember { mutableIntStateOf(TrackPrefs.subtitleIndex(context)) }
+    // 详情页选的音轨 / 字幕：按条目存进 TrackPrefs（和桌面 trackKey 同口径），
+    // 播放页起播时自动应用。初值 -1 = 没选过，媒体信息到了再按存值 / 默认轨对齐。
+    var audioChoice by remember { mutableIntStateOf(-1) }
+    var subtitleChoice by remember { mutableIntStateOf(-1) }
     var pickingAudio by remember { mutableStateOf(false) }
     var pickingSubtitle by remember { mutableStateOf(false) }
     // 选集：按季动态分出的快捷段要能把这一行滚过去。
@@ -165,6 +165,9 @@ private fun DetailBody(
     // 选中集（item 177）：单击选中并高亮，媒体信息 / 播放按钮 / 轨道选择都跟着它；
     // 双击才起播。初始 = 续播集（有则）否则本季第 1 集，与原媒体信息目标同口径。
     var selectedEpisodeId by remember(itemId) { mutableStateOf<String?>(null) }
+    // 轨道偏好的键：选中集优先、电影回退到条目 id（桌面版 DetailPage.trackKey
+    // 同口径）——偏好按条目存，不能全应用共享一个下标。
+    val trackKey = selectedEpisodeId ?: itemId
     // 播放记录表：播放按钮的集号与续播位置按 selectedEpisodeId + 这张表实时
     // 派生（item 177）——单击换集后按钮文案要立刻跟，不能只在加载 effect 里
     // 算一次，否则按钮停在旧集号上。
@@ -271,7 +274,7 @@ private fun DetailBody(
             // 还要按同一规则重新挑，不能把这部片的下标粘到下一部片上。
             // 存过的下标可能越出这一集的轨道表（各集轨道布局不同）：越界就当
             // 「没选过」重新按默认规则挑，别指到别的轨上。
-            val savedSubtitle = TrackPrefs.subtitleIndex(context)
+            val savedSubtitle = TrackPrefs.subtitleIdentity(context, trackKey)?.index ?: -1
             val subtitleSaved = if (savedSubtitle != -1 &&
                 savedSubtitle != TrackPrefs.SUBTITLE_OFF &&
                 savedSubtitle >= info.subtitles.size
@@ -284,10 +287,15 @@ private fun DetailBody(
                 saved = subtitleSaved,
                 subtitles = info.subtitles,
             )
-            // 音轨选择同样跟随这一集的轨道表：越界就退回「不指定」，交给播放器
-            // 自己挑；不写回 TrackPrefs——用户不是对这一集做的选择，其它集还要生效。
-            val savedAudio = TrackPrefs.audioIndex(context)
-            audioChoice = if (savedAudio in info.audios.indices) savedAudio else -1
+            // 音轨选择：存过的下标在这一集轨道表里就直接用；没选过用服务器
+            // 默认轨、再没有就第一条（桌面版 effectiveAudioIndex 同口径）——
+            // 打开菜单永远有勾，不会显示成「没指定」。不写回 TrackPrefs。
+            val savedAudio = TrackPrefs.audioIdentity(context, trackKey)?.index
+            audioChoice = if (savedAudio != null && savedAudio in info.audios.indices) {
+                savedAudio
+            } else {
+                info.audios.indexOfFirst { it.isDefault == true }.takeIf { it >= 0 } ?: 0
+            }
         }
     }
 
@@ -850,7 +858,12 @@ private fun DetailBody(
                 selected = audioChoice,
                 onPick = {
                     audioChoice = it
-                    TrackPrefs.setAudioIndex(context, it)
+                    // 按条目存下标 + 语言 / 标题身份（桌面版 setAudio 同口径），
+                    // 播放页起播时布局变了还能按身份重找。
+                    val picked = audioOptions.getOrNull(it)
+                    TrackPrefs.setAudioIndex(
+                        context, trackKey, it, picked?.language, picked?.title,
+                    )
                     pickingAudio = false
                 },
                 onDismiss = { pickingAudio = false },
@@ -868,13 +881,19 @@ private fun DetailBody(
                 options = buildList {
                     add(TrackPrefs.SUBTITLE_OFF to "关闭字幕")
                     subtitleOptions.forEachIndexed { index, sub ->
-                        add(index to labels[index])
+                        // 外挂轨补一个「外挂」提示（桌面版字幕菜单同口径），
+                        // 免得和同语言的内嵌轨分不清。
+                        add(index to (labels[index] + if (sub.isExternal) "  外挂" else ""))
                     }
                 },
                 selected = if (subtitleChoice < 0) TrackPrefs.SUBTITLE_OFF else subtitleChoice,
                 onPick = {
                     subtitleChoice = it
-                    TrackPrefs.setSubtitleIndex(context, it)
+                    // 按条目存；「关闭」不带身份（没有对应轨）。
+                    val picked = subtitleOptions.getOrNull(it)
+                    TrackPrefs.setSubtitleIndex(
+                        context, trackKey, it, picked?.language, picked?.title,
+                    )
                     pickingSubtitle = false
                 },
                 onDismiss = { pickingSubtitle = false },
@@ -1464,7 +1483,13 @@ private fun locationText(info: MediaInfo?, kind: String?): String? {
     }
 }
 
-/** 音轨 / 字幕选择弹窗：一行一个，当前选中的打勾。 */
+/**
+ * 音轨 / 字幕选择弹窗：底部弹出（item 217），一行一个，当前选中的打勾。
+ *
+ * 原来是居中 AlertDialog，列表长了上下都不方便；改 [PickerSheet] 后下拉 /
+ * 点蒙层收起，列表区超长内部滚动。选项里的 Int 是轨道索引（字幕含
+ * [TrackPrefs.SUBTITLE_OFF]），只是 [PickerSheet] 列表里的身份，选完原样交回。
+ */
 @Composable
 private fun TrackPickerDialog(
     title: String,
@@ -1473,43 +1498,12 @@ private fun TrackPickerDialog(
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = DvTheme.palette
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.SemiBold, color = p.text) },
-        text = {
-            Column {
-                options.forEach { (index, label) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickableNoRipple { onPick(index) }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            label,
-                            fontSize = DvType.Body.fontSize,
-                            color = if (index == selected) p.accentInk else p.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (index == selected) {
-                            DvGlyph(glyph = DvGlyph.CheckCircle, tint = p.accentInk, sizeDp = 16)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = p.muted)
-            }
-        },
-        containerColor = p.surface,
+    PickerSheet(
+        title = title,
+        options = options.map { it.second },
+        selected = options.indexOfFirst { it.first == selected },
+        onPick = { onPick(options[it].first) },
+        onDismiss = onDismiss,
     )
 }
 

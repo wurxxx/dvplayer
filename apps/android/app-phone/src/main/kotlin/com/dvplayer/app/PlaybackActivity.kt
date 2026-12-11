@@ -685,6 +685,9 @@ class PlaybackActivity : ComponentActivity() {
                 danmakuEpisode = danmakuEpisode,
                 danmakuYear = danmakuYear,
                 mediaDurationMs = model.durationMs,
+                // 轨道偏好按播放的条目存（桌面版同口径）：详情页选的音轨 /
+                // 字幕起播时套到这一条上，不串到别的片。
+                trackItemId = play.itemId,
                 // 通知栏标题与顶栏同源（规整后的），不再是可能为空的裸 source.title。
                 notificationTitle = model.title,
             )

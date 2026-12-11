@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,6 +67,7 @@ import com.dvplayer.design.SourceIcon
 import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.danmaku.DanmakuPrefs
 import com.dvplayer.ui.phone.player.SubtitleStyleEditor
+import com.dvplayer.ui.phone.ui.PickerSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -359,65 +358,58 @@ fun SettingsScreen(
  * 预读按「分钟数」约束：预算 = min(「播放缓冲」MB 硬上限, 估算码率 × 分钟数)，
  * 几百兆的小片不再被一次性整文件拉满。默认 10 分钟；「无限制」= 旧行为
  * （只受 MB 上限）。改完下一次播放生效。
+ *
+ * item 217：选择弹层从锚定的 DropdownMenu 改成底部弹出（[PickerSheet]），
+ * 手机上更好点，档位说明也放进了弹层标题下。
  */
 @Composable
 private fun CacheDurationRow(prefs: PlaybackPrefs, showDivider: Boolean) {
     val p = DvTheme.palette
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickableNoRipple { menu = true }
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconBox(DvGlyph.Clock)
-            Spacer(Modifier.width(9.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "缓存时长",
-                    style = DvType.Caption,
-                    fontSize = DvType.CardTitle.fontSize,
-                    color = p.text,
-                )
-                Text(
-                    "只预读这些分钟，小片不拉满",
-                    style = DvType.Micro,
-                    color = p.faint,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
+    var sheet by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickableNoRipple { sheet = true }
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBox(DvGlyph.Clock)
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
             Text(
-                PlaybackPrefs.cacheLabel(prefs.cacheMinutes),
+                "缓存时长",
                 style = DvType.Caption,
-                color = p.accentInk,
+                fontSize = DvType.CardTitle.fontSize,
+                color = p.text,
+            )
+            Text(
+                "只预读这些分钟，小片不拉满",
+                style = DvType.Micro,
+                color = p.faint,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
-        DropdownMenu(
-            expanded = menu,
-            onDismissRequest = { menu = false },
-            containerColor = p.surface,
-        ) {
-            // 「无限制」（0）排在最后：日常用分钟档，它只是逃生门。
-            (PlaybackPrefs.CacheMinuteOptions + 0).forEach { minutes ->
-                DropdownMenuItem(
-                    text = {
-                        Text(PlaybackPrefs.cacheLabel(minutes), fontSize = 13.sp, color = p.text)
-                    },
-                    trailingIcon = if (minutes == prefs.cacheMinutes) {
-                        { DvGlyph(DvGlyph.Check, tint = p.accentInk, sizeDp = 14) }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        prefs.chooseCacheMinutes(minutes)
-                        menu = false
-                    },
-                )
-            }
-        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            PlaybackPrefs.cacheLabel(prefs.cacheMinutes),
+            style = DvType.Caption,
+            color = p.accentInk,
+        )
+    }
+    if (sheet) {
+        // 「无限制」（0）排在最后：日常用分钟档，它只是逃生门。
+        val minutes = PlaybackPrefs.CacheMinuteOptions + 0
+        PickerSheet(
+            title = "缓存时长",
+            subtitle = "只预读这些分钟，小片不拉满；改完下一次播放生效。",
+            options = minutes.map { PlaybackPrefs.cacheLabel(it) },
+            selected = minutes.indexOf(prefs.cacheMinutes),
+            onPick = {
+                prefs.chooseCacheMinutes(minutes[it])
+                sheet = false
+            },
+            onDismiss = { sheet = false },
+        )
     }
     if (showDivider) {
         Box(
@@ -436,62 +428,56 @@ private fun CacheDurationRow(prefs: PlaybackPrefs, showDivider: Boolean) {
  * 预读预算 = min(本上限, 估算码率 × 「缓存时长」)，见 [CacheDurationRow]。
  * 高档码率片仍被这里兜住（原盘调大）；小体积片由分钟档约束，不再整文件拉满。
  * 改完下一次播放生效。
+ *
+ * item 217：和 [CacheDurationRow] 一起，选择弹层改成底部弹出（[PickerSheet]）。
  */
 @Composable
 private fun BufferSizeRow(prefs: PlaybackPrefs, showDivider: Boolean) {
     val p = DvTheme.palette
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickableNoRipple { menu = true }
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconBox(DvGlyph.Refresh)
-            Spacer(Modifier.width(9.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "播放缓冲",
-                    style = DvType.Caption,
-                    fontSize = DvType.CardTitle.fontSize,
-                    color = p.text,
-                )
-                Text(
-                    "单文件缓存上限，原盘调大",
-                    style = DvType.Micro,
-                    color = p.faint,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
+    var sheet by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickableNoRipple { sheet = true }
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBox(DvGlyph.Refresh)
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
             Text(
-                PlaybackPrefs.label(prefs.bufferSizeMb),
+                "播放缓冲",
                 style = DvType.Caption,
-                color = p.accentInk,
+                fontSize = DvType.CardTitle.fontSize,
+                color = p.text,
+            )
+            Text(
+                "单文件缓存上限，原盘调大",
+                style = DvType.Micro,
+                color = p.faint,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
-        DropdownMenu(
-            expanded = menu,
-            onDismissRequest = { menu = false },
-            containerColor = p.surface,
-        ) {
-            PlaybackPrefs.BufferOptions.forEach { mb ->
-                DropdownMenuItem(
-                    text = { Text(PlaybackPrefs.label(mb), fontSize = 13.sp, color = p.text) },
-                    trailingIcon = if (mb == prefs.bufferSizeMb) {
-                        { DvGlyph(DvGlyph.Check, tint = p.accentInk, sizeDp = 14) }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        prefs.chooseBuffer(mb)
-                        menu = false
-                    },
-                )
-            }
-        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            PlaybackPrefs.label(prefs.bufferSizeMb),
+            style = DvType.Caption,
+            color = p.accentInk,
+        )
+    }
+    if (sheet) {
+        val options = PlaybackPrefs.BufferOptions
+        PickerSheet(
+            title = "播放缓冲",
+            subtitle = "单文件缓存上限，原盘调大；改完下一次播放生效。",
+            options = options.map { PlaybackPrefs.label(it) },
+            selected = options.indexOf(prefs.bufferSizeMb),
+            onPick = {
+                prefs.chooseBuffer(options[it])
+                sheet = false
+            },
+            onDismiss = { sheet = false },
+        )
     }
     if (showDivider) {
         Box(

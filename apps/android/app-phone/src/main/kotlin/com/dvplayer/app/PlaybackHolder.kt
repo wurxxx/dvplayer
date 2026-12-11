@@ -118,6 +118,11 @@ object PlaybackHolder {
         /** 播放地址里已知的时长（毫秒）：短视频不自动加载弹幕。 */
         mediaDurationMs: Long = 0,
         /**
+         * 轨道偏好的键（媒体条目 id）：音轨 / 字幕偏好按条目存（桌面版同口径），
+         * 起播时按这一条存的身份套。null = 不按偏好套（测试入口等）。
+         */
+        trackItemId: String? = null,
+        /**
          * 通知栏 / 锁屏标题：调用方传播放页顶栏的规整结果（同源），缺省用源标题。
          */
         notificationTitle: String = source.title,
@@ -152,8 +157,12 @@ object PlaybackHolder {
             engineId,
             dvProfile,
             startPositionMs,
-            preferredAudioIndex = com.dvplayer.data.TrackPrefs.audioIndex(appContext),
-            preferredSubtitleIndex = com.dvplayer.data.TrackPrefs.subtitleIndex(appContext),
+            preferredAudioIdentity = trackItemId?.let {
+                com.dvplayer.data.TrackPrefs.audioIdentity(appContext, it)
+            },
+            preferredSubtitleIdentity = trackItemId?.let {
+                com.dvplayer.data.TrackPrefs.subtitleIdentity(appContext, it)
+            },
             proxy = proxyValue,
             bufferSizeMb = playbackPrefs.bufferSizeMb,
             cacheMinutes = playbackPrefs.cacheMinutes,
