@@ -20,6 +20,7 @@ namespace DvPlayer.Views;
 /// <param name="Season">季号；弹幕按季匹配用。</param>
 /// <param name="Number">季内集号。</param>
 /// <param name="Absolute">整部剧里的第几集（连续编号的作品用；不知道就是 null）。</param>
+/// <param name="Watched">服务器标记已看（Emby / 飞牛 watched 透传）；选集列表画「已看」角标，和详情页同一条口径。</param>
 public sealed record PlayEpisode(
     string Id,
     string Badge,
@@ -28,7 +29,8 @@ public sealed record PlayEpisode(
     string? Title = null,
     int? Season = null,
     int? Number = null,
-    int? Absolute = null);
+    int? Absolute = null,
+    bool Watched = false);
 
 /// <summary>弹幕匹配要的「剧名 + 季 + 集」：选集里没有时从媒体库补出来。</summary>
 public sealed record DanmakuTarget(
@@ -6943,6 +6945,7 @@ public partial class PlayWindow : Window
                 Meta = episode.Meta,
                 PosterPath = episode.PosterPath,
                 Initial = Palette.InitialOf(episode.Badge),
+                IsWatched = episode.Watched,
                 IsSelected = episode.Id == _itemId,
             };
             row.UseGradient(episode.Id + episode.Badge);
@@ -7019,6 +7022,21 @@ public partial class PlayWindow : Window
         }
 
         await SwitchToAsync(id).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 自检用：等价于点选集面板里第 index 行（换集 + 起播）。
+    /// `--play-episode N` 走这条，验证续播带进来的选集真的能换集。
+    /// </summary>
+    public async Task<bool> PickEpisodeForSelfTest(int index)
+    {
+        if (index < 0 || index >= _playlist.Count)
+        {
+            return false;
+        }
+
+        await SwitchToAsync(_playlist[index].Id).ConfigureAwait(true);
+        return true;
     }
 
     /// <summary>切集：重新取播放源，在同一个窗口里重启 mpv，UI 状态跟着重置。</summary>
@@ -9363,6 +9381,13 @@ public partial class PlayWindow : Window
         public string Meta { get; init; } = "";
         public string Initial { get; init; } = "";
         public string? PosterPath { get; init; }
+
+        /// <summary>服务器标记已看（和详情页选集卡同一条口径）。</summary>
+        public bool IsWatched { get; init; }
+
+        /// <summary>「已看」角标可见性：随 IsWatched 联动。</summary>
+        public Visibility WatchedVisibility =>
+            IsWatched ? Visibility.Visible : Visibility.Collapsed;
 
         /// <summary>缩略图尺寸：窄面板时由播放窗调小。</summary>
         public double ThumbWidth => _thumbWidth;

@@ -1378,9 +1378,27 @@ struct PlayerView: View {
             session.playEpisode(episode)
         } label: {
             HStack(spacing: 12) {
-                PosterImage(path: episode.posterPath, title: episode.title)
-                    .frame(width: thumbWidth, height: thumbHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                ZStack(alignment: .topTrailing) {
+                    PosterImage(path: episode.posterPath, title: episode.title)
+                        .frame(width: thumbWidth, height: thumbHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                    // 已看角标：和详情页选集卡同一条口径（Emby / 飞牛 watched 透传）。
+                    if episode.watched {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("已看")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Theme.successOnImage)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Theme.onImageBadgeBg,
+                                    in: RoundedRectangle(cornerRadius: Theme.radiusBadge))
+                        .padding(4)
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(episode.badge)

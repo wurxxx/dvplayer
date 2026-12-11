@@ -415,6 +415,7 @@ core.playSource() ──► PlaySource(url, headers, position, duration, 轨道)
 | `DVPLAYER_PREFETCH_TEST=1` | 把「预加载下一集」的阈值放大到起播就触发，验证 `[Prefetch]` 日志与切集命中缓存 |
 | `DVPLAYER_PLAY_SEEK=<秒>` | 起播 2.5 秒后跳转 |
 | `DVPLAYER_PLAY_UI=episodes\|info\|audio:N\|subtitle:N\|pause\|fullscreen\|close` | 拨浮层 / 切轨（N 是轨序号，字幕 -1 为关闭） |
+| `DVPLAYER_PLAY_UI=episode:<N>` | 等价于点选集面板第 N 行（0 起，换集 + 起播）：验证续播带进来的选集真的能换集；日志 `[PlayTest] episode pick index=N id=…` + 其后 `[Play] open / load …`。可逗号拼接；续播流程会 await 全部动作落地再截图：`episodes,episode:5,wait:8` |
 | `DVPLAYER_PLAY_UI=aspect:fit\|fill\|stretch\|ratio16x9\|ratio4x3` | 切画面比例 |
 | `DVPLAYER_PLAY_UI=sleep:15` / `sleepepisode` / `nosleep` | 设定时关闭（分钟，可带小数） |
 | `DVPLAYER_PLAY_UI=mark:intro\|outro\|clear` | 按当前位置标记片头结束 / 片尾开始 / 清除 |
@@ -638,6 +639,16 @@ mpv 自己的日志**总是**写在 `NSTemporaryDirectory()/dvplayer-mpv-<时间
 - **选集面板要落到当前集**：`ScrollViewReader` + `onAppear` / `onChange(of: itemId)`
   滚到正在播的那一集；列表用 `PlayerEpisode.list(from:season:)` 排号（和详情页
   `makeRows` 同一套「漏号用最小未占用号补」规则），否则飞牛的倒序会让 E70 排在最前。
+- **「已看」口径（详情页角标 + 播放窗选集，两端同一条）**：`isWatched == true`
+  （Emby / 飞牛 `watched` 透传）**或** 播放记录进度 `progress >= 0.995`——和历史
+  「看完不画进度条 / 不续播」同一阈值；duration 缺失时核心给 `progress = 0`，
+  不算已看。详情页集卡角标（`DetailPage`）和播放窗选集
+  （`PlayerEpisode.watched`，`init(item:)` 算好）用同一条；原盘标题没有这个
+  概念，不画。Android 详情页本轮不动（Owner 接受不一致）。回归：
+  `DVPLAYER_PLAY_RECORD=1 DVPLAYER_PLAY_UI=episodes,episode:5,wait:8
+  DVPLAYER_PLAY_SHOT=…`（`runPlayerUI` 会 await 动作落地再截图），截图里已看的
+  行带角标，日志有 `[PlayTest] episode pick` 和其后 `[Play] open / load …`
+  （换集起播）。
 - **`sub-add` 在 JSON IPC 里不返回轨道 id**：命令回复是 `null`，只能加完再查
   `track-list`，按 `external-filename` 找到刚加的那条，再设 `secondary-sid`。
 - **没有主字幕时 `sub-add auto` 会抢主字幕**：弹幕加进去后要把 `sid` 设回 `no`，

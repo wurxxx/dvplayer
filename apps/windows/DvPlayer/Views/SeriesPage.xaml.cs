@@ -1045,6 +1045,10 @@ public partial class SeriesPage : Page
             }
 
             var localEpisode = episode.Value;
+            // 「已看」口径（两端同一条）：服务器标记（Emby / 飞牛 watched），
+            // 或播放记录进度 ≥ 99.5%（和「看完不画进度条 / 不续播」同一阈值；
+            // duration 缺失时核心给 progress=0，不算已看）。
+            var watched = item.IsWatched == true || item.Progress >= 0.995;
             var tile = new EpisodeTile
             {
                 SeasonNumber = season,
@@ -1064,9 +1068,10 @@ public partial class SeriesPage : Page
                 ProgressVisibility = item.Progress is > 0.01 and < 0.995
                     ? Visibility.Visible
                     : Visibility.Collapsed,
-                WatchedVisibility = item.IsWatched == true
+                WatchedVisibility = watched
                     ? Visibility.Visible
                     : Visibility.Collapsed,
+                IsWatched = watched,
             };
             tile.UseGradient(tile.Id + tile.Title);
 
@@ -1707,7 +1712,8 @@ public partial class SeriesPage : Page
                 MediaText.Clean(t.Title),
                 t.SeasonNumber,
                 t.EpisodeNumber,
-                AbsoluteEpisode(t)))
+                AbsoluteEpisode(t),
+                t.IsWatched))
             .ToList();
     }
 
@@ -3496,5 +3502,7 @@ public partial class SeriesPage : Page
         public Visibility ProgressVisibility { get; init; } = Visibility.Collapsed;
         /// <summary>已看完的集显示「已看」角标（Emby / 飞牛 透传）。</summary>
         public Visibility WatchedVisibility { get; init; } = Visibility.Collapsed;
+        /// <summary>服务器标记已看；起播时跟着选集带进播放窗，播放窗画同一个角标。</summary>
+        public bool IsWatched { get; init; }
     }
 }

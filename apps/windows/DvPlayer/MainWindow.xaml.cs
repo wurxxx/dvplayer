@@ -1934,6 +1934,26 @@ public partial class MainWindow : FluentWindow
         player.SetShotBackground(true);
         await Task.Delay(300);
         UiCapture.Save(player, Path.Combine(dir, "play-record-episodes.png"));
+
+        // --play-episode N：换集自检——等价于点选集面板第 N 行，再截一张，
+        // 验证「继续观看」带进来的选集真的能换集起播。
+        if (ArgumentAfter("--play-episode") is { Length: > 0 } episodeArg &&
+            int.TryParse(episodeArg, out var episodeIndex))
+        {
+            // 不叫 picked：外层 :1875 的 TryParse 已经占了这个名（CS0136）。
+            var pickedEpisode = await player.PickEpisodeForSelfTest(episodeIndex);
+            Trace.Write($"--play-episode index={episodeIndex} picked={pickedEpisode}");
+            await Task.Delay(9000);
+            Trace.Write("episode switch state " + player.DescribePlaybackState());
+            player.ShowEpisodesForShot();
+            await Task.Delay(800);
+            Trace.Write($"record episodes panel after switch " +
+                        $"{player.DescribeEpisodesPanel()}");
+            player.SetShotBackground(true);
+            await Task.Delay(300);
+            UiCapture.Save(player, Path.Combine(dir, "play-record-episode-switch.png"));
+        }
+
         player.Close();
     }
 

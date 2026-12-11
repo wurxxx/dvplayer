@@ -317,7 +317,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let wait = Double(env["DVPLAYER_PLAY_RECORD_WAIT"] ?? "") ?? 3
                     try? await Task.sleep(nanoseconds: UInt64(max(0.5, wait) * 1_000_000_000))
                     if let spec = env["DVPLAYER_PLAY_UI"] {
-                        Self.runPlayerUI(spec)
+                        // 等动作（含 wait）真落地再截图 / 取状态：换集起播要几秒，
+                        // 不 await 的话截图会抢在换集前面。
+                        await Self.runPlayerUI(spec).value
                     }
                     if let path = env["DVPLAYER_PLAY_FRAME"] {
                         PlayerLauncher.shared.current?.mpv.screenshotWindow(to: path)
@@ -633,17 +635,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 支持 `wait:N`（秒，可带小数）在两条动作之间停顿。以前没实现 `wait`，
     /// 它被 switch 的 default 静默吞掉，导致 `pause,wait:3,pause` 会在同一毫秒
     /// 连按两次、等于没暂停——验证播放状态时踩过这个坑。
+    /// 返回串行跑完所有动作的 Task：调用方要「动作落地后再截图 / 取状态」时
+    /// `await` 它（续播换集自检就靠这个等换集起播）；不关心的调用方忽略返回值。
+    @discardableResult
     @MainActor
-    static func runPlayerUI(_ spec: String) {
+    static func runPlayerUI(_ spec: String) -> Task<Void, Never> {
         guard let session = PlayerLauncher.shared.current else {
             NSLog("[PlayTest] 没有播放窗")
-            return
+            return Task {}
         }
 
         // 和 Windows 的 `--play-features` 一样，支持逗号分隔的多条。
         // 有 wait 时整体放后台串行跑，不阻塞调用方（截图 / 退出那些后续步骤）。
         let items = spec.split(separator: ",").map(String.init)
-        Task { @MainActor in
+        return Task { @MainActor in
             for item in items {
                 let parts = item.split(separator: ":", maxSplits: 1).map(String.init)
                 if parts[0] == "wait" {
@@ -831,6 +836,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let path = parts.count > 1 ? parts[1] : ""
                 session.mpv.addPrimarySubtitle(path)
                 NSLog("[PlayTest] subfile=\(path)")
+            case "episode":
+                // 自检：等价于点选集面板第 N 行（换集 + 起播），验证
+                // 「继续观看」带进来的选集真的能换集。`episode:2` 从 0 数。
+                if parts.count > 1, let index = Int(parts[1]),
+                   session.playlist.indices.contains(index) {
+                    session.playEpisode(session.playlist[index])
+                    NSLog("[PlayTest] episode pick index=\(index) " +
+                          "id=\(session.playlist[index].id)")
+                } else {
+                    NSLog("[PlayTest] episode 下标越界：\(spec)")
+                }
             default:
                 // 以前这里是静默 break：写错的动作名（比如没实现的 wait）
                 // 会被当成执行成功，排查时白费时间。现在明确报出来。

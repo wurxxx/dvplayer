@@ -2087,8 +2087,10 @@ private struct EpisodeCard: View {
                 }
 
                 .overlay(alignment: .topTrailing) {
-                    // 已看完的集打「已看」角标（Emby / 飞牛 的 watched 透传过来）。
-                    if episode.item.isWatched == true {
+                    // 「已看」角标口径（两端同一条）：服务器标记（Emby / 飞牛
+                    // watched 透传），或播放记录进度 ≥ 99.5%（和「看完不画进度条」
+                    // 同一阈值；duration 缺失时核心给 progress=0，不算已看）。
+                    if episode.item.isWatched == true || episode.item.progress >= 0.995 {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 9, weight: .bold))

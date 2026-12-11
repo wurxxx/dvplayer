@@ -11,13 +11,18 @@ struct PlayerEpisode: Identifiable, Hashable {
     let meta: String
     let posterPath: String?
     let title: String
+    /// 服务器标记已看（Emby / 飞牛 watched 透传）；选集列表画「已看」角标，
+    /// 和详情页同一条口径。
+    let watched: Bool
 
-    init(id: String, badge: String, meta: String, posterPath: String?, title: String) {
+    init(id: String, badge: String, meta: String, posterPath: String?, title: String,
+         watched: Bool = false) {
         self.id = id
         self.badge = badge
         self.meta = meta
         self.posterPath = posterPath
         self.title = title
+        self.watched = watched
     }
 
     init(item: MediaItem, number: Int, season: Int?) {
@@ -33,7 +38,9 @@ struct PlayerEpisode: Identifiable, Hashable {
                   badge: badge,
                   meta: meta,
                   posterPath: item.posterPath,
-                  title: MediaText.clean(item.title))
+                  title: MediaText.clean(item.title),
+                  // 和详情页角标同一条已看口径：服务器标记或进度 ≥ 99.5%。
+                  watched: item.isWatched == true || item.progress >= 0.995)
     }
 
     /// 把一个容器的子项排成播放列表：集号升序，服务器漏号时用未被占用的最小号补。

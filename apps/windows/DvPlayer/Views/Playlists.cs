@@ -470,7 +470,9 @@ internal static class Playlists
                     MediaText.Clean(item.Title),
                     season is > 0 ? season : null,
                     number,
-                    absolute);
+                    absolute,
+                    // 和详情页选集卡同一条已看口径：服务器标记或进度 ≥ 99.5%。
+                    item.IsWatched == true || item.Progress >= 0.995);
             })
             .ToList();
     }

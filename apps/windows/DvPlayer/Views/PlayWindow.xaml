@@ -209,6 +209,17 @@
                                      Foreground="#2AFFFFFF" HorizontalAlignment="Center"
                                      VerticalAlignment="Center"
                                      Visibility="{Binding PlaceholderVisibility}" />
+                          <!-- 已看角标：和详情页选集卡同一条口径（Emby / 飞牛 watched 透传） -->
+                          <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4"
+                                  Padding="5,2" CornerRadius="5" Background="#A8000000"
+                                  Visibility="{Binding WatchedVisibility}">
+                            <StackPanel Orientation="Horizontal">
+                              <TextBlock Text="&#xE73E;" FontFamily="{StaticResource IconFont}"
+                                         FontSize="10" Foreground="#4ADE80" VerticalAlignment="Center" />
+                              <TextBlock Text="已看" FontSize="10" FontWeight="SemiBold"
+                                         Foreground="#4ADE80" Margin="3,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </Border>
                         </Grid>
                       </Border>
 

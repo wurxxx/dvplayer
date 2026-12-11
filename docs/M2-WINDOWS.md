@@ -189,6 +189,14 @@ HTTP 状态码；登录请求被反代重定向（http → https）时还会追�
   `PreviewKeyDown` 挂在窗口上——以前用 `KeyDown`，点过进度条后焦点在 Slider 上，
   左右键会被滑块自己吃掉。回归：`--play <id> --play-keys --play-shot <目录>`，
   日志应有 `key test right … delta=10.x` / `key test shift-right … delta=30.x`。
+- **选集面板「已看」角标**：`EpisodePanel` 每行缩略图右上角画「已看」角标，口径
+  和详情页选集卡同一条——`isWatched == true`（Emby / 飞牛 `watched` 透传）**或**
+  播放记录进度 `progress >= 0.995`（和历史「看完不画进度条 / 不续播」同一阈值；
+  duration 缺失时核心给 `progress = 0`，不算已看）。`PlayEpisode.Watched` 由
+  `Playlists`（续播）和详情页 `BuildPlaylist`（EpisodeTile.IsWatched）带进播放窗；
+  原盘标题没有这个概念，不画。Android 详情页本轮不动（Owner 接受不一致）。
+  回归：`--play-record <序号> --play-wait 12`，看 `play-record-episodes.png`
+  里对应行的绿色「已看」角标。
 - **打开 / 切集遮罩**：`PlayWindow` 的 `OpeningCover` 一直是不透明黑，首帧判定看
   「播放位置真的推进」（`time-pos > 起播点 + 0.5`，片头跳过后从跳到的位置算），
   慢网络下 `time-pos` 停在续播点不会误收黑底；期间文案一直是「正在打开…」+ 转圈。
@@ -452,6 +460,14 @@ DvPlayer.exe --play <itemId> --play-series <剧容器 id> \
 ```
 
 - `--play-start 0`：强制从头放，不接续播记录（`--play-shot` 也认这个参数）。
+- `--play-record [序号]`：续播自检——拿观看记录第 N 条（默认第一条），走和
+  「继续观看」同一条 `Playlists.PlayRecordAsync`，等 `--play-wait` 秒后截
+  `play-record-episodes.png`，日志 `record episodes panel … rows=N` 核对选集
+  真的拼进来了。
+- `--play-record <序号> --play-episode <N>`：续播自检后再等价于点选集面板第 N 行
+  （0 起）：换集 + 起播，等 9 秒再截 `play-record-episode-switch.png`；日志应有
+  `--play-episode index=N picked=True` 和 `episode switch state …`，用来验证
+  「继续观看」带进来的选集真的能换集。
 - `--play <id> --play-series <容器 id>`：普通播放路径也会先拼选集再开窗（预加载下一集
   只在这种形态下生效）；配 `--play-start <秒>` 把起播点挪到片尾，可验「播完自动接下一集」。
 - 带画面的验证要用 `scripts\windows\run-session2.ps1` 在交互会话里起：SSH 会话在
