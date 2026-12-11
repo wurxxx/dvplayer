@@ -281,6 +281,14 @@ fun SourceListScreen(
         )
     }
 
+    // 删源后旧卡不再组合、矩形没人覆写；残留矩形被拖动指针压住时会调
+    // move(id, 已删id)——moveSource 静默 no-op，形成死区。configs 一变就把
+    // 已不存在的 id 剪掉。prune 只写 bounds（组合期无人读它），不引发重组；
+    // prune 不改 configs，LaunchedEffect 也不会循环触发。
+    LaunchedEffect(repo.configs) {
+        reorder.prune(repo.configs.mapTo(mutableSetOf()) { it.id })
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         LibraryHeader(
             total = repo.configs.size,
@@ -291,7 +299,13 @@ fun SourceListScreen(
             sort = prefs.sort,
             onAdd = onAddSource,
             onRefresh = { repo.configs.forEach { onReconnect(it.id) } },
-            onToggleView = { prefs.toggleView() },
+            onToggleView = {
+                // 先清旧版式的矩形再切视图。放在点击回调里保证早于视图状态
+                // 变化、也早于新版式布局回写；若改挂声明式副作用，副作用与
+                // onGloballyPositioned 回写的先后没有保证，可能误抹新矩形。
+                reorder.reset()
+                prefs.toggleView()
+            },
             onSort = { prefs.chooseSort(it) },
         )
 
@@ -697,6 +711,30 @@ private class SourceReorderState(
     var draggingId by mutableStateOf<String?>(null)
     private var pointer = Offset.Zero
     private var lastTarget: String? = null
+
+    /**
+     * 剪掉已不存在的 id 的矩形。删源后旧卡不再组合，矩形没人覆写，残留下来
+     * 会被拖动指针压住：move(id, 已删id) 被 moveSource 静默 no-op，形成指针
+     * 移不开的死区。repo.configs 变化时调用；只写 bounds，组合期没人读它，
+     * 不会引发重组。先收集再删，避免边迭代 SnapshotStateMap 边改。
+     */
+    fun prune(live: Set<String>) {
+        val stale = bounds.keys.filterNot { it in live }
+        if (stale.isEmpty()) return
+        stale.forEach { bounds.remove(it) }
+    }
+
+    /**
+     * 切视图（网格 ↔ 列表）时全量复位：旧版式的矩形在新版式下全部失效，
+     * 新视图组合出的卡会经 onGloballyPositioned 重新写入。调用点在视图
+     * 状态变化之前，保证不会误抹新版式刚写好的矩形。
+     */
+    fun reset() {
+        bounds.clear()
+        draggingId = null
+        lastTarget = null
+        pointer = Offset.Zero
+    }
 
     fun modifier(id: String): Modifier = Modifier
         .onGloballyPositioned { bounds[id] = it.boundsInRoot() }
