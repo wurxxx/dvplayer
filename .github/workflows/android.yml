@@ -4,7 +4,7 @@ name: Android
 #
 # 三个 job：
 #   unit-test —— 纯 JVM 单测（路由顺序、帧率匹配、DV 探测、桥接 Range、Sup 切分、
-#                17 款封面风格的渲染回归）。不需要 native，也不需要模拟器：
+#                主题色对比度、17 款封面风格的渲染回归）。不需要 native，也不需要模拟器：
 #                渲染回归用 Robolectric 在 JVM 上真跑 android.graphics。
 #                几分钟出结果，每个 PR 都跑。
 #   apk       —— 装 NDK、还原 libmpv 缓存、编两个壳的 debug APK，并校验
@@ -88,6 +88,7 @@ jobs:
             :core:testDebugUnitTest \
             :player-media3:testDebugUnitTest \
             :data:testDebugUnitTest \
+            :design:testDebugUnitTest \
             :ui-phone:testDebugUnitTest \
             --console=plain
 
