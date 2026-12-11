@@ -55,6 +55,7 @@ import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
 import com.dvplayer.design.TabReserve
 import com.dvplayer.design.clickableNoRipple
+import com.dvplayer.core.DvCore
 import com.dvplayer.core.SourceConfig
 import com.dvplayer.data.ApkUpdater
 import com.dvplayer.data.AppearanceMode
@@ -94,6 +95,9 @@ fun SettingsScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "0.1.0"
     }
+    // 共享核心版本（bug 211/213 之后加）：jniLibs 里的 .so 旧没旧，
+    // 设置页一眼能看，不用解包 APK 才知道。
+    val coreVersion = remember { DvCore.version }
 
     // 更新检查：进设置页自动查一次（命中缓存就是瞬时的），点「检查更新」走 force。
     val scope = rememberCoroutineScope()
@@ -317,6 +321,7 @@ fun SettingsScreen(
         item {
             CardBox {
                 SettingRow(DvGlyph.Star, "版本", version, showDivider = true)
+                SettingRow(DvGlyph.Grid, "核心", coreVersion, showDivider = true)
                 UpdateRow(updateState) {
                     when (val state = updateState) {
                         is UpdateUiState.Available -> updateDialog = state.release
