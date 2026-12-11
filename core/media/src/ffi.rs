@@ -13,7 +13,7 @@ use std::ptr;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::error::MediaError;
+use crate::error::{sanitize_error_text, MediaError};
 use crate::hub::MediaHub;
 use crate::lines::{self, ProbeReport};
 use crate::models::{
@@ -53,8 +53,12 @@ fn write_json<T: Serialize>(value: &Envelope<T>) -> *mut c_char {
 fn reply<T: Serialize>(result: Result<T, MediaError>) -> *mut c_char {
     let envelope = match result {
         Ok(data) => Envelope::ok(data),
-        Err(MediaError::Api { code, msg }) => Envelope::err(msg, Some(code)),
-        Err(err) => Envelope::err(err.to_string(), None),
+        // 服务器文本（响应外壳 msg、解析失败的原文摘录等）与网络错误链都不受信，
+        // 在边界统一清洗（口径同三端外壳 sanitizeErrorDetail），三端一次覆盖
+        // （Android JNI 只转发）。code 原样保留：外壳的重试 / 登录失效判断靠它，
+        // 不靠文本；核心内部匹配也只看 code，清洗不影响。
+        Err(MediaError::Api { code, msg }) => Envelope::err(sanitize_error_text(&msg), Some(code)),
+        Err(err) => Envelope::err(sanitize_error_text(&err.to_string()), None),
     };
     write_json(&envelope)
 }
@@ -1369,6 +1373,51 @@ mod tests {
         }
         let value = read(dv_cloud_login_cancel(ptr::null()));
         assert_eq!(value["ok"], true);
+    }
+
+    /// reply() 出口不变量（item 243）：服务器文本在出口统一清洗、code 原样保留。
+    /// 直接构造脏错误走出口，钉住不变量——reply() 任一分支的 sanitize 接线被回退，
+    /// 本用例即红（控制字符残留 / 超长不截都会咬住）。
+    #[test]
+    fn reply_sanitizes_error_text_at_the_exit() {
+        let read = |text: *mut c_char| -> serde_json::Value {
+            assert!(!text.is_null(), "FFI 必须返回 JSON 而不是空指针");
+            let parsed = unsafe { CStr::from_ptr(text) }.to_str().expect("UTF-8").to_owned();
+            dv_string_free(text);
+            serde_json::from_str(&parsed).expect("返回值必须是合法 JSON")
+        };
+        let has_control = |s: &str| {
+            s.chars().any(|c| matches!(c, '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}'))
+        };
+
+        // Api 分支：服务器 msg 带控制字符（BEL / 换行）且超长。
+        let dirty = format!("token\u{7} expired\n{}", "字".repeat(300));
+        let value = read(reply::<serde_json::Value>(Err(MediaError::Api {
+            code: 401,
+            msg: dirty,
+        })));
+        assert_eq!(value["ok"], false);
+        let error = value["error"].as_str().expect("error 必须是字符串");
+        assert!(!has_control(error), "出口文本不得含控制字符：{error:?}");
+        assert!(
+            error.chars().count() <= 201,
+            "出口文本至多 200 字符加省略号：{}",
+            error.chars().count()
+        );
+        assert!(error.ends_with('…'), "截断必须带省略号：{error:?}");
+        assert_eq!(
+            value["code"].as_i64(),
+            Some(401),
+            "code 是外壳的判断依据，必须原样保留"
+        );
+
+        // 通用分支（非 Api）：网络错误文本同样要清洗（ANSI 转义注入）。
+        let value = read(reply::<serde_json::Value>(Err(MediaError::Other(
+            "http error\u{1B}]0;31m red\n".into(),
+        ))));
+        let error = value["error"].as_str().expect("error 必须是字符串");
+        assert!(!has_control(error), "出口文本不得含控制字符：{error:?}");
+        assert!(error.contains("http error"), "控制字符之外的文本要保留：{error:?}");
     }
 }
 
