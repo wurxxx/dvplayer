@@ -1,8 +1,8 @@
 import XCTest
 import DvCore
 
-/// 「添加」弹框的类型注册表：三端同一份 id、顺序、分组与文案；
-/// 未实现的网盘 / 文件协议不出现；未知类型兜底到飞牛影视。
+/// 「添加」弹框的类型注册表：桌面端（macOS / Windows）同一份 id、顺序、分组与
+/// 文案（本测试锁 macOS 这份）；未实现的网盘 / 文件协议不出现；未知类型兜底到飞牛影视。
 final class SourceKindCatalogTests: XCTestCase {
     func testAddableKindsKeepThreeEndOrder() {
         XCTAssertEqual(SourceKindCatalog.addable.map(\.id),

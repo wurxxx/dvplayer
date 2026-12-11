@@ -48,7 +48,8 @@ private val LiveAccent = Color(0xFFFFB020)
  * 统一「添加」底部弹层：按「网盘与 NAS / 媒体服务器 / 直播」分组的图标网格。
  *
  * 点类型即进入对应表单；这里不承载字段。注册表在
- * `data/SourceKindCatalog.kt`，三端保持同一份 id、顺序、分组与文案。
+ * `data/SourceKindCatalog.kt`，桌面端保持同一份 id、顺序、分组与文案
+ * （Android 暂缺 SMB / NFS / WebDAV）。
  *
  * item 225：原来是居中 Dialog（选中后卡片翻面再开表单）。这是选择类弹层，
  * 网格又高（三组九类，小屏上接近满屏且原来没有滚动），后续表单 [AddSourceSheet]

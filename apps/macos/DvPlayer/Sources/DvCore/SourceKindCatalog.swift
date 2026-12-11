@@ -36,9 +36,8 @@ public struct SourceKindEntry: Identifiable, Hashable, Sendable {
 /// 统一「添加」弹框的类型注册表。
 ///
 /// 只放**已实现**的类型。SMB / NFS / WebDAV 走系统挂载（见 `MountSources`），
-/// 选完类型直接进挂载表单；Android 还没有这条流程，缺省这三种。
-/// 三端（macOS / Android / Windows）保持同一份 id、文案、顺序与分组，
-/// 测试会锁住这张表。
+/// 选完类型直接进挂载表单。桌面端（macOS / Windows）保持同一份 id、文案、
+/// 顺序与分组，测试会锁住这张表；Android 还没有挂载流程，暂缺这三种。
 public enum SourceKindCatalog {
     public static let addable: [SourceKindEntry] = [
         SourceKindEntry(id: "local", label: "本地文件夹", group: .storage),

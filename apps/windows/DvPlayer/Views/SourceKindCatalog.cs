@@ -12,10 +12,11 @@ public enum SourceKindGroup
 public sealed record SourceKindEntry(string Id, string Label, SourceKindGroup Group);
 
 /// <summary>
-/// 统一「添加」弹框的类型注册表（和 macOS / Android 同一份 id、顺序、分组与文案）。
+/// 统一「添加」弹框的类型注册表（桌面端 macOS / Windows 保持同一份 id、顺序、
+/// 分组与文案）。
 ///
 /// SMB / NFS / WebDAV 走系统挂载（见 <see cref="Services.NetMount"/>），选完类型
-/// 直接进挂载表单；Android 还没有这条流程，缺省这三种。
+/// 直接进挂载表单。Android 还没有挂载流程，暂缺这三种。
 /// 115 / 夸克网盘三端都走扫码或 Cookie 登录。
 /// </summary>
 public static class SourceKindCatalog

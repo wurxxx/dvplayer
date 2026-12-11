@@ -15,10 +15,9 @@ data class SourceKindEntry(
 )
 
 /**
- * 统一「添加」弹框的类型注册表（和 macOS `SourceKindCatalog`、Windows
- * `SourceKindCatalog` 同一份 id、顺序、分组与文案）。
+ * 统一「添加」弹框的类型注册表。桌面端（macOS / Windows）保持同一份 id、
+ * 顺序、分组与文案；Android 还没有系统挂载流程，暂缺 SMB / NFS / WebDAV。
  *
- * SMB / NFS / WebDAV 在桌面走系统挂载，Android 还没有这条流程，所以缺省这三种。
  * 115 / 夸克网盘三端都走扫码或 Cookie 登录。
  */
 object SourceKindCatalog {

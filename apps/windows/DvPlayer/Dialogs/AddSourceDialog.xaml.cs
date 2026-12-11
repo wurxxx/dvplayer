@@ -12,7 +12,8 @@ namespace DvPlayer.Dialogs;
 /// 统一「添加」弹框：按「网盘与 NAS / 媒体服务器 / 直播」分组的图标网格。
 ///
 /// 点一个类型就返回它的 id，由调用页进入自己的表单；这里不承载字段。
-/// 注册表在 <see cref="SourceKindCatalog"/>，三端保持同一份 id、顺序和文案。
+/// 注册表在 <see cref="SourceKindCatalog"/>，桌面端保持同一份 id、顺序和文案
+/// （Android 暂缺 SMB / NFS / WebDAV）。
 /// </summary>
 public partial class AddSourceDialog : Window
 {

@@ -4,7 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 「添加」弹框类型注册表：三端同一份 id、顺序、分组与文案。 */
+/** 「添加」弹框类型注册表：桌面端（macOS / Windows）同一份 id、顺序、分组与文案；
+ *  Android 暂缺 SMB / NFS / WebDAV（本测试锁 Android 这份）。 */
 class SourceKindCatalogTest {
     @Test
     fun addableKindsKeepThreeEndOrder() {
