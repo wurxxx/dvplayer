@@ -65,6 +65,7 @@ import com.dvplayer.ui.tv.TvSpec
 import com.dvplayer.ui.tv.TvTrackPanelKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * TV 播放页：整屏 SurfaceView + [TvPlaybackScreen] 的层。
@@ -386,7 +387,7 @@ private fun ReadyPlayback(
     LaunchedEffect(activeSeason, load) {
         val season = load.seasons.getOrNull(activeSeason) ?: return@LaunchedEffect
         if (season.id == loadedSeasonId) return@LaunchedEffect
-        val eps = runCatching { repo.children(season.id, pageSize = 500).items }
+        val eps = runCatchingNoCancellation { repo.children(season.id, pageSize = 500).items }
             .getOrDefault(emptyList())
         loadedSeasonId = season.id
         seasonEpisodes = eps
@@ -494,7 +495,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
 
         val sourceId = itemId.substringBefore(':', "")
         val play = repo.playSource(itemId)
-        val detail = runCatching { repo.detail(itemId) }.getOrNull()
+        val detail = runCatchingNoCancellation { repo.detail(itemId) }.getOrNull()
         val info = repo.mediaInfo(itemId)
         val cfg = repo.configs.firstOrNull { it.id == sourceId }
 
@@ -564,7 +565,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
 
         // 选集（B2-b）：和起播同一次 load 里拿，失败不挡播放（抽屉只是没得选）。
         // 门控日志：抽屉开不开全看这两个 size，静默吞失败会查无对证。
-        val episodeBox = runCatching { loadEpisodes(repo, detail) }
+        val episodeBox = runCatchingNoCancellation { loadEpisodes(repo, detail) }
             .onFailure { Log.w(TAG, "loadEpisodes 异常：${it.message}") }
             .getOrDefault(EpisodeBox())
         Log.i(
@@ -576,7 +577,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
         // records()）。TV 侧沿用「和起播同一次 load 里拿」的约定；有集才拉，
         // 失败当没有记录（抽屉只是不显示进度，不挡播放）。
         val records = if (episodeBox.episodes.isNotEmpty()) {
-            runCatching { repo.records() }.getOrDefault(emptyList())
+            runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
@@ -631,23 +632,23 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
         "series" -> detail?.id
         "season", "episode" -> {
             val container = seasonId ?: return EpisodeBox()
-            runCatching { repo.detail(container).parentId }.getOrNull()
+            runCatchingNoCancellation { repo.detail(container).parentId }.getOrNull()
         }
         else -> null
     }
     if (seriesId != null) {
-        val seasons = runCatching { repo.children(seriesId, pageSize = 200).items }
+        val seasons = runCatchingNoCancellation { repo.children(seriesId, pageSize = 200).items }
             .getOrDefault(emptyList())
             .filter { it.kind == "season" }
         if (seasons.isNotEmpty()) {
             val idx = seasons.indexOfFirst { it.id == seasonId }.takeIf { it >= 0 } ?: 0
-            val eps = runCatching { repo.children(seasons[idx].id, pageSize = 500).items }
+            val eps = runCatchingNoCancellation { repo.children(seasons[idx].id, pageSize = 500).items }
                 .getOrDefault(emptyList())
             return EpisodeBox(seasons, eps, idx)
         }
     }
     val containerId = seasonId ?: detail?.singleChildId ?: detail?.id ?: return EpisodeBox()
-    val eps = runCatching { repo.children(containerId, pageSize = 500).items }
+    val eps = runCatchingNoCancellation { repo.children(containerId, pageSize = 500).items }
         .getOrDefault(emptyList())
     return EpisodeBox(episodes = eps)
 }

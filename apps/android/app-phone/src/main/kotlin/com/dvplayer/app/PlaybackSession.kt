@@ -43,6 +43,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 播放页和内核之间的一层薄壳。
@@ -778,7 +779,7 @@ class PlaybackSession(
         val duration = durationMs / 1000
         Log.i(TAG, "上报进度 $itemId pos=$position dur=$duration")
         reportScope.launch {
-            runCatching { DvRepoHolder.repo?.reportProgress(itemId, position, duration) }
+            runCatchingNoCancellation { DvRepoHolder.repo?.reportProgress(itemId, position, duration) }
         }
     }
 
@@ -795,7 +796,7 @@ class PlaybackSession(
         val duration = durationMs / 1000
         Log.i(TAG, "上报停止 $itemId pos=$position dur=$duration")
         stopReportJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching { DvRepoHolder.repo?.reportStopped(itemId, position, duration) }
+            runCatchingNoCancellation { DvRepoHolder.repo?.reportStopped(itemId, position, duration) }
         }
     }
 

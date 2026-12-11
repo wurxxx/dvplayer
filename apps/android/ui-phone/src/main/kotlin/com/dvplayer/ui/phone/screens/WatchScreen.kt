@@ -47,6 +47,7 @@ import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.EmptyHint
 import com.dvplayer.ui.phone.ui.PosterCard
 import com.dvplayer.ui.phone.ui.WideCard
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 观看 tab：继续观看 / 收藏两个子页签。
@@ -91,8 +92,8 @@ fun WatchScreen(
     }
 
     LaunchedEffect(revision, resumeTick) {
-        records = runCatching { repo.records() }.getOrDefault(emptyList())
-        favorites = runCatching { repo.favorites() }.getOrNull()?.items.orEmpty()
+        records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+        favorites = runCatchingNoCancellation { repo.favorites() }.getOrNull()?.items.orEmpty()
         loaded = true
     }
 

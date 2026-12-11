@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import com.dvplayer.data.runCatchingNoCancellation
 
 private data class FolderLevel(val id: String, val title: String)
 
@@ -77,7 +78,7 @@ fun CloudFolderScreen(
         loading = true
         error = null
         items = emptyList()
-        runCatching { repo.children(current.id, pageSize = 500).items }
+        runCatchingNoCancellation { repo.children(current.id, pageSize = 500).items }
             .onSuccess { items = it }
             .onFailure { error = it.message }
         loading = false
@@ -147,7 +148,7 @@ fun CloudFolderScreen(
                                     }
                                     scraping = false
                                     error = if (result.contains("\"ok\":false")) "刮削失败" else null
-                                    items = runCatching {
+                                    items = runCatchingNoCancellation {
                                         repo.children(current.id, pageSize = 500).items
                                     }.getOrDefault(items)
                                 }

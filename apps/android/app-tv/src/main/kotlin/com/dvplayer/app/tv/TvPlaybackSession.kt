@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * TV 播放页和内核之间的薄壳（手机侧 [com.dvplayer.app.PlaybackSession] 的 TV 精简版）。
@@ -175,8 +176,14 @@ class TvPlaybackSession(
         engine.play()
     }
 
+    // attach 与 detach 同走命令队列：mpv 的 attach 是攥核心锁的同步 native 调用，
+    // 而 surfaceCreated / surfaceChanged 都在主线程回调，直调等于把 UI 押在内核锁上
+    // （内核冻住时主线程跟着死，正是命令队列要防的 ANR）。时序上调用方不等待 attach
+    // 返回、也不依赖它同步生效——它只是把输出 surface 交给引擎，排队后命令线程空闲时
+    // 立即执行，首帧至多晚几毫秒。Media3 的 engine.attach 是 no-op（画面走 attachView，
+    // ExoPlayer 自管线程、轻量），保持直调即可。
     fun attach(surface: android.view.Surface, width: Int, height: Int) =
-        engine.attach(surface, width, height)
+        postCommand { engine.attach(surface, width, height) }
 
     fun attachView(view: android.view.SurfaceView) {
         (engine as? Media3Player)?.attachView(view)
@@ -263,7 +270,7 @@ class TvPlaybackSession(
                     memory.save(source.url, position, duration)
                     // 退出时的最后一次上报用独立 scope：reportStopped 是 suspend。
                     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                        runCatching { repo.reportStopped(source.itemId, position / 1000, duration / 1000) }
+                        runCatchingNoCancellation { repo.reportStopped(source.itemId, position / 1000, duration / 1000) }
                     }
                 }
             }
@@ -281,7 +288,7 @@ class TvPlaybackSession(
         lastReportAtMs = now
         lastReportedMs = positionMs
         reportScope.launch {
-            runCatching { repo.reportProgress(source.itemId, positionMs / 1000, durationMs / 1000) }
+            runCatchingNoCancellation { repo.reportProgress(source.itemId, positionMs / 1000, durationMs / 1000) }
         }
     }
 

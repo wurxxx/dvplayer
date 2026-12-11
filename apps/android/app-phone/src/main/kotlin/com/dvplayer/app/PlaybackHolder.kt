@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 进程级的播放持有者：让播放不跟着 Activity 走。
@@ -354,7 +355,7 @@ object PlaybackHolder {
             return
         }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching { stopReport.join() }
+            runCatchingNoCancellation { stopReport.join() }
             PlaybackEvents.notifyPlaybackClosed(itemId)
         }
     }

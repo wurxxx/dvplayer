@@ -86,6 +86,7 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 手机播放页。
@@ -531,7 +532,7 @@ class PlaybackActivity : ComponentActivity() {
         val refreshEpisodeRecords: () -> Unit = {
             recordScope.launch {
                 val fresh = withContext(Dispatchers.IO) {
-                    runCatching { DvRepoHolder.repo?.records() }.getOrNull()
+                    runCatchingNoCancellation { DvRepoHolder.repo?.records() }.getOrNull()
                 }
                 // 拿到才覆盖：核心没就绪 / 请求失败时保留上一份快照。
                 if (fresh != null) episodeRecords = fresh

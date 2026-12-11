@@ -16,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
+import com.dvplayer.data.runCatchingNoCancellation
 
 /** 投屏页面的状态。 */
 sealed interface CastUiState {
@@ -67,7 +68,7 @@ class CastController(context: Context) {
         _state.value = CastUiState.Scanning(busy = true)
         scanJob = scope.launch {
             val devices = withContext(Dispatchers.IO) {
-                runCatching { DlnaDiscovery(appContext).discover() }.getOrDefault(emptyList())
+                runCatchingNoCancellation { DlnaDiscovery(appContext).discover() }.getOrDefault(emptyList())
             }
             _state.value = CastUiState.Scanning(devices = devices, busy = false)
         }

@@ -48,6 +48,7 @@ import com.dvplayer.data.SearchPrefs
 import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.PosterCard
 import kotlinx.coroutines.delay
+import com.dvplayer.data.runCatchingNoCancellation
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,7 +77,7 @@ fun SearchScreen(
         // 防抖结束才算一次真正的搜索：只记最终词，不记每个中间输入。
         search.remember(q)
         searching = true
-        runCatching { repo.search(q) }
+        runCatchingNoCancellation { repo.search(q) }
             .onSuccess {
                 results = it.items
                 error = if (it.failed.isNotEmpty()) {

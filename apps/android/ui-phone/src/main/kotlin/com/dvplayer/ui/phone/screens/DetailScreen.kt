@@ -89,6 +89,7 @@ import com.dvplayer.ui.phone.ui.HeroBackdrop
 import com.dvplayer.ui.phone.ui.runtimeLabel
 import com.dvplayer.ui.phone.ui.cleanTitle
 import kotlinx.coroutines.launch
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 详情页，照 macOS 的 `DetailPage` 移植：
@@ -179,7 +180,7 @@ private fun DetailBody(
     val effectiveId = resolvedId ?: itemId
 
     LaunchedEffect(itemId, playbackRevision, seasonTick) {
-        runCatching {
+        runCatchingNoCancellation {
             // 要按上溯后的剧 id 重取：换季时不能退回入口那一季的单季详情。
             var d = repo.detail(effectiveId)
             // 季 / 单集上溯到整部剧：继续观看的记录只带季 id，不上溯就只有一季，
@@ -200,7 +201,7 @@ private fun DetailBody(
 
             // 选集：先列季，再拿选中那一季的集；单季（singleChildId）少走一步。
             // 每次都重取：播放结束后集的 progress 变了，续播集要跟着换。
-            val kids = runCatching {
+            val kids = runCatchingNoCancellation {
                 repo.children(d.singleChildId ?: d.id, pageSize = 200).items
             }.getOrDefault(emptyList())
             if (kids.any { it.kind == "season" }) {
@@ -214,7 +215,7 @@ private fun DetailBody(
                 pendingSeasonId = null
                 didAutoJumpEpisode = false
                 episodes = chosen?.let { id ->
-                    runCatching { repo.children(id, pageSize = 500) }.getOrNull()?.items.orEmpty()
+                    runCatchingNoCancellation { repo.children(id, pageSize = 500) }.getOrNull()?.items.orEmpty()
                 } ?: emptyList()
             } else {
                 seasons = emptyList()
@@ -229,7 +230,7 @@ private fun DetailBody(
 
             // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
             // 选哪一集的顺序见 [pickResumeEpisode]（和桌面端一致）。
-            val records = runCatching { repo.records() }.getOrDefault(emptyList())
+            val records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
             playRecords = records
             val resumeEp = pickResumeEpisode(episodes, records, itemId)
             resumeEpisode = resumeEp?.episodeNumber
@@ -586,7 +587,7 @@ private fun DetailBody(
                                                 val next = !favorite
                                                 favorite = next
                                                 scope.launch {
-                                                    runCatching { repo.setFavorite(effectiveId, next) }.onFailure { err ->
+                                                    runCatchingNoCancellation { repo.setFavorite(effectiveId, next) }.onFailure { err ->
                                                         favorite = !next
                                                         Toast.makeText(context, err.message ?: "收藏失败", Toast.LENGTH_SHORT).show()
                                                     }
@@ -602,7 +603,7 @@ private fun DetailBody(
                                                 val next = !watched
                                                 watched = next
                                                 scope.launch {
-                                                    runCatching { repo.setWatched(effectiveId, next) }.onFailure { err ->
+                                                    runCatchingNoCancellation { repo.setWatched(effectiveId, next) }.onFailure { err ->
                                                         watched = !next
                                                         Toast.makeText(context, err.message ?: "操作失败", Toast.LENGTH_SHORT).show()
                                                     }
@@ -1645,7 +1646,7 @@ private suspend fun resolveSeries(
     val kind = d.kind.lowercase()
     if (kind != "season" && kind != "episode") return null
     val parent = d.parentId?.takeIf { it.isNotBlank() && it != requestedId } ?: return null
-    val parentDetail = runCatching { repo.detail(parent) }.getOrNull() ?: return null
+    val parentDetail = runCatchingNoCancellation { repo.detail(parent) }.getOrNull() ?: return null
     return seriesTarget(d, parentDetail, requestedId)
 }
 

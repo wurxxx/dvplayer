@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.dvplayer.core.SearchResult
 import com.dvplayer.data.DiscoverPrefs
 import com.dvplayer.data.DvRepository
+import com.dvplayer.data.runCatchingNoCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -112,7 +113,7 @@ class DiscoverStore(
     }
 
     private suspend fun matchOne(item: DiscoverItem): Pair<String, String>? {
-        val result: SearchResult = runCatching { repo.search(item.title) }.getOrNull() ?: return null
+        val result: SearchResult = runCatchingNoCancellation { repo.search(item.title) }.getOrNull() ?: return null
         val wantedKind = if (item.kind == DiscoverKind.Tv) {
             setOf("series", "tv", "folder")
         } else {

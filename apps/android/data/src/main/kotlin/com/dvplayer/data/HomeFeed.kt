@@ -76,14 +76,18 @@ class HomeFeed(private val repo: DvRepository) {
             val resume = loadResume()
             // 源顺序跟着 connections 的顺序，交错合并也按这个顺序。
             val sources = repo.connections.filterValues { it.ok }.keys.toList()
+            // bySource 被并发 launch 写、又被 publish 读：linkedMapOf 非线程安全，
+            // 但交错合并依赖插入顺序，不能换 ConcurrentHashMap（会丢顺序）。当前调用方
+            // 都在主线程（单线程调度器）下跑、没有真并发，这里用 synchronized 兜底，
+            // 防将来换调度器引入竞争。pages 同理。
             val bySource = linkedMapOf<String, List<HomeCard>>()
             coroutineScope {
                 sources.forEach { sid ->
                     launch {
                         val lib = repo.libraryOf(sid).firstOrNull() ?: return@launch
-                        val page = runCatching { repo.items(lib.id, 1, 12) }.getOrNull()
+                        val page = runCatchingNoCancellation { repo.items(lib.id, 1, 12) }.getOrNull()
                             ?: return@launch
-                        bySource[sid] = page.items.map(::recentCard)
+                        synchronized(bySource) { bySource[sid] = page.items.map(::recentCard) }
                         publish(resume, bySource)
                     }
                 }
@@ -98,7 +102,7 @@ class HomeFeed(private val repo: DvRepository) {
 
     /** 没看过、或已经看到尾的不进续播行。 */
     private suspend fun loadResume(): List<HomeCard> =
-        runCatching { repo.records() }.getOrDefault(emptyList())
+        runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
             .filter {
                 it.positionSeconds > 0 &&
                     (it.durationSeconds == 0L || it.positionSeconds < it.durationSeconds * 0.97)
@@ -131,7 +135,8 @@ class HomeFeed(private val repo: DvRepository) {
     )
 
     private fun publish(resume: List<HomeCard>, bySource: Map<String, List<HomeCard>>) {
-        val recent = interleave(bySource.values.filter { it.isNotEmpty() })
+        // 读 bySource 与并发写互斥（见 load() 里的说明）。
+        val recent = synchronized(bySource) { interleave(bySource.values.filter { it.isNotEmpty() }) }
         rows = listOf(
             HomeRow("resume", "继续观看", resume),
             HomeRow("recent", "最近添加", recent),
@@ -167,7 +172,7 @@ class HomeFeed(private val repo: DvRepository) {
             sources.forEach { sid ->
                 launch {
                     val lib = repo.libraryOf(sid).firstOrNull() ?: return@launch
-                    val page = runCatching {
+                    val page = runCatchingNoCancellation {
                         repo.items(
                             lib.id,
                             page = 1,
@@ -175,7 +180,9 @@ class HomeFeed(private val repo: DvRepository) {
                             query = ListQuery(sort = "added", descending = true),
                         )
                     }.getOrNull() ?: return@launch
-                    pages[sid] = page.items
+                    // 并发 launch 写 pages，与 bySource 同理兜底；读取在 coroutineScope
+                    // 收拢之后（已 happens-before），无需再加锁。
+                    synchronized(pages) { pages[sid] = page.items }
                 }
             }
         }
@@ -218,7 +225,7 @@ class HomeFeed(private val repo: DvRepository) {
         suspend fun enrich(items: List<MediaItem>) {
             for (item in items) {
                 if (generation != heroGeneration) return
-                val d = runCatching { repo.detail(item.id) }.getOrNull() ?: continue
+                val d = runCatchingNoCancellation { repo.detail(item.id) }.getOrNull() ?: continue
                 enrichedAny = true
                 val entry = heroOf(item, d)
                 if (!entry.backdrop.isNullOrBlank() || !entry.hero.image.isNullOrBlank()) {
@@ -247,7 +254,7 @@ class HomeFeed(private val repo: DvRepository) {
                 if (generation != heroGeneration) return
                 val lib = repo.libraryOf(sid).firstOrNull() ?: continue
                 for (kind in listOf("movie", "tv")) {
-                    val page = runCatching {
+                    val page = runCatchingNoCancellation {
                         repo.items(
                             lib.id,
                             page = 1,

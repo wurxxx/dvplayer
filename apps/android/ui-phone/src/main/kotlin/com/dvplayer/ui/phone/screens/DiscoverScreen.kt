@@ -71,6 +71,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.dvplayer.data.runCatchingNoCancellation
 
 /** 发现：豆瓣 / TMDB 热门，按栏目分栏；命中媒体源进资源详情，没命中进外部资料页。 */
 @Composable
@@ -109,7 +110,7 @@ fun DiscoverScreen(
         if (searchingId != null) return
         searchingId = item.id
         scope.launch {
-            val resolved = runCatching { store.matchNow(item) }.getOrNull() ?: item
+            val resolved = runCatchingNoCancellation { store.matchNow(item) }.getOrNull() ?: item
             searchingId = null
             val hit = resolved.matchedItemId
             if (hit != null) {

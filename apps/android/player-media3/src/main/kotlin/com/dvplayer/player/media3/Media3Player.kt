@@ -248,6 +248,12 @@ class Media3Player(
      * 源鉴权头（和播放链路同一套，必须在 [load] 之前调用）：
      * [DefaultHttpDataSource] 每次请求统一带上。缺了头源站会回一页 JSON 错误，
      * ExoPlayer 会报 PARSING_CONTAINER_UNSUPPORTED。
+     *
+     * 注意：[DefaultHttpDataSource.setDefaultRequestProperties] 是**整体替换**、不是合并
+     * ——调用后默认请求头就等于 `headers`。因此它与 [setHttpCredentials] **互斥**：先后
+     * 调用时后一次会把前一次整体盖掉（setHttpCredentials 只留一条 Authorization）。某源
+     * 既要 Basic 认证、又要其它自定义头时，得拼成一次 [setHttpHeaders] 传入，别拆成两次。
+     * 将来若再加单独的 setAuthToken 之类接口，也受同一约束（同样走整体替换）。
      */
     fun setHttpHeaders(headers: List<Pair<String, String>>) {
         if (headers.isEmpty()) return

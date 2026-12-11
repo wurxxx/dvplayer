@@ -50,6 +50,7 @@ import com.dvplayer.ui.phone.ui.PosterCard
 import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.dvplayer.data.runCatchingNoCancellation
 
 private val CategoryOptions = listOf("全部", "剧集", "电影", "风格", "文件夹")
 
@@ -154,7 +155,7 @@ fun CategoryScreen(
     // 风格列表按需取：桌面端也是切到「风格」才拉 genres。
     LaunchedEffect(libraryId, category) {
         if (category == "风格" && genres.isEmpty()) {
-            genres = runCatching { repo.genres(libraryId) }.getOrDefault(emptyList())
+            genres = runCatchingNoCancellation { repo.genres(libraryId) }.getOrDefault(emptyList())
         }
     }
 
@@ -167,7 +168,7 @@ fun CategoryScreen(
         hasMore = false
         loading = true
         error = null
-        val res = runCatching {
+        val res = runCatchingNoCancellation {
             repo.items(libraryId, page = 1, pageSize = 60, query = query)
         }
         // repo.items 是阻塞 JNI，旧协程取消后仍可能晚到；别让它写回错误 / loading。
@@ -186,7 +187,7 @@ fun CategoryScreen(
         if (loading || !hasMore) return
         scope.launch {
             loading = true
-            runCatching {
+            runCatchingNoCancellation {
                 repo.items(libraryId, page = page + 1, pageSize = 60, query = query)
             }.onSuccess {
                 items = items + it.items

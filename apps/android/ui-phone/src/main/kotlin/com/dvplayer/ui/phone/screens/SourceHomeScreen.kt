@@ -106,6 +106,7 @@ import com.dvplayer.ui.phone.ui.ScreenHeader
 import com.dvplayer.ui.phone.ui.SectionHeader
 import com.dvplayer.design.SourceIcon
 import com.dvplayer.ui.phone.ui.WideCard
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * 单个源的首页。
@@ -249,7 +250,7 @@ fun SourceHomeScreen(
                 // 刚刷新的 hero 覆盖回旧数据。放在确认有数据之后，失败时就不
                 // 会白白作废还没跑完的首屏补全（那一轮还能把 hero 补完）。
                 val generation = ++state.heroGeneration
-                runCatching { repo.refreshCounts(sourceId) }
+                runCatchingNoCancellation { repo.refreshCounts(sourceId) }
                 state.heroUpgraded = false
                 upgradeHeroes(repo, state, libs, generation)
             }
@@ -1397,7 +1398,7 @@ private suspend fun loadSourceHome(
     if (libs.isNotEmpty()) {
         val rows = mutableMapOf<String, List<MediaItem>>()
         for (lib in libs.take(8)) {
-            val page = runCatching {
+            val page = runCatchingNoCancellation {
                 // 多取一页：hero 的候选从这里来，取太少圆点只有几个。
                 repo.items(lib.id, page = 1, pageSize = 24, query = ListQuery(sort = "added", descending = true))
             }.getOrNull()
@@ -1467,7 +1468,7 @@ private suspend fun loadSourceHome(
 private suspend fun refreshWatches(repo: DvRepository, state: SourceHomeState, sourceId: String) {
     // 读失败（核心正忙 / 刚断网）就保留上一次的列表：下拉刷新失败时
     // 「继续观看」不该整段消失。
-    val records = runCatching { repo.records() }.getOrNull() ?: return
+    val records = runCatchingNoCancellation { repo.records() }.getOrNull() ?: return
     state.watches = records.filter { it.sourceId == sourceId }.take(8)
 }
 
@@ -1541,7 +1542,7 @@ private suspend fun upgradeHeroes(
     suspend fun enrich(items: List<MediaItem>) {
         for (item in items) {
             if (state.heroGeneration != generation) return
-            val d = runCatching { repo.detail(item.id) }.getOrNull() ?: continue
+            val d = runCatchingNoCancellation { repo.detail(item.id) }.getOrNull() ?: continue
             enrichedAny = true
             val card = heroOf(item, d)
             if (!card.backdrop.isNullOrBlank() || !card.poster.isNullOrBlank()) {
@@ -1569,7 +1570,7 @@ private suspend fun upgradeHeroes(
         outer@ for (lib in libs.take(8)) {
             if (state.heroGeneration != generation) return
             for (kind in listOf("movie", "tv")) {
-                val page = runCatching {
+                val page = runCatchingNoCancellation {
                     repo.items(
                         lib.id,
                         page = 1,

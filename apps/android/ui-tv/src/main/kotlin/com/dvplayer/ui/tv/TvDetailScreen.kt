@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import com.dvplayer.core.MediaDetail
 import com.dvplayer.design.DvTheme
+import com.dvplayer.data.runCatchingNoCancellation
 
 /**
  * TV 详情页：整屏剧照铺底 + 左海报右文字 + 播放按钮。
@@ -53,7 +54,7 @@ fun TvDetailScreen(itemId: String, onPlay: (String) -> Unit) {
     LaunchedEffect(itemId) {
         loading = true
         failed = false
-        runCatching { repo.detail(itemId) }
+        runCatchingNoCancellation { repo.detail(itemId) }
             .onSuccess {
                 detail = it
                 loading = false
