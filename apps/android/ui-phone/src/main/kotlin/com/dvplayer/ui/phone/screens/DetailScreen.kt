@@ -555,6 +555,24 @@ private fun DetailBody(
                                     val audioActive = audioChoice in audios.indices
                                     val subtitleActive = subtitleChoice in subtitles.indices
 
+                                    // 入口按钮带当前轨名（item 223）：格式对齐桌面详情页
+                                    // （macOS DetailPage.audioLabel / Windows SeriesPage
+                                    // .UpdateTrackButtons）：「音轨：粤语」「字幕：中文」
+                                    // 「字幕：关」。名字用本端 TrackLabels 同一套规则
+                                    // （音轨 audioName、字幕 subtitleLabel，和弹层列表
+                                    // 里的名字同源）。媒体信息没回来 / 没有对应轨时退化
+                                    // 回固定文案，不露空。选完弹层 audioChoice /
+                                    // subtitleChoice 立即更新，这里跟着重组即时刷新。
+                                    val audioLabel = mediaInfo?.audios?.getOrNull(audioChoice)?.let {
+                                        "音轨：" + TrackLabels.audioName(it.language, it.title, it.codec)
+                                    } ?: "音轨"
+                                    val subtitleLabel = when {
+                                        subtitleChoice == TrackPrefs.SUBTITLE_OFF -> "字幕：关"
+                                        else -> mediaInfo?.subtitles?.getOrNull(subtitleChoice)?.let {
+                                            "字幕：" + TrackLabels.subtitleLabel(it.language, it.title)
+                                        }
+                                    } ?: "字幕"
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
@@ -595,19 +613,21 @@ private fun DetailBody(
                                         if (showAudio) {
                                             RoundAction(
                                                 glyph = DvGlyph.Audio,
-                                                label = "音轨",
+                                                label = audioLabel,
                                                 active = audioActive,
                                                 onClick = { pickingAudio = true },
                                                 modifier = Modifier,
+                                                width = TrackActionWidth,
                                             )
                                         }
                                         if (showSubtitle) {
                                             RoundAction(
                                                 glyph = DvGlyph.Subtitle,
-                                                label = if (subtitleChoice == TrackPrefs.SUBTITLE_OFF) "字幕关" else "字幕",
+                                                label = subtitleLabel,
                                                 active = subtitleActive,
                                                 onClick = { pickingSubtitle = true },
                                                 modifier = Modifier,
+                                                width = TrackActionWidth,
                                             )
                                         }
                                     }
@@ -959,7 +979,20 @@ private fun PlayPill(
     }
 }
 
-/** 圆形底 + 图标 + 小字：操作行里每个按钮各自带一个圆，不共用一条底色。 */
+/**
+ * 音轨 / 字幕按钮（带轨名，item 223）的列宽。
+ *
+ * 「音轨：国语音轨」这类 7 字名在 Micro（11.5sp）下约 82dp；操作行最坏
+ * 情况四个按钮同排：62+62+82+82+10×3 = 318dp，360dp 屏扣掉左右 20dp
+ * 边距（320dp）还放得下。再宽就得挤掉收藏 / 已看了。
+ */
+private val TrackActionWidth = 82.dp
+
+/** 圆形底 + 图标 + 小字：操作行里每个按钮各自带一个圆，不共用一条底色。
+ *
+ *  [width] 默认 62dp；音轨 / 字幕要带当前轨名（item 223），用更宽的
+ *  [TrackActionWidth]。
+ */
 @Composable
 private fun RoundAction(
     glyph: DvGlyph,
@@ -967,10 +1000,11 @@ private fun RoundAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    width: Dp = 62.dp,
 ) {
     val p = DvTheme.palette
     Column(
-        modifier = modifier.width(62.dp).clickableNoRipple(onClick),
+        modifier = modifier.width(width).clickableNoRipple(onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -1006,6 +1040,8 @@ private fun RoundAction(
             color = if (active) p.accent else photoSubText(),
             fontSize = DvType.Micro.fontSize,
             maxLines = 1,
+            // 带轨名的按钮（item 223）名字可能超宽：省略号收尾，别硬切。
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp),
         )
     }
