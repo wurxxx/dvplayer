@@ -104,7 +104,9 @@
   <SolidColorBrush x:Key="HeroChipBrush" Color="#D9FFFFFF" />
   <SolidColorBrush x:Key="HeroChipHoverBrush" Color="#F2FFFFFF" />
 
-  <SolidColorBrush x:Key="GlassPanelBrush" Color="#CCFFFFFF" />
+  <!-- 顶栏玻璃控件底，与深色同 key（说明见 Palette.Dark 同位置）。
+       浅色 80% 白 → 70% 白（Owner 2026-12-11「按钮都加一点透明度」）。 -->
+  <SolidColorBrush x:Key="GlassPanelBrush" Color="#B3FFFFFF" />
 
   <SolidColorBrush x:Key="DotActiveBrush" Color="#E6171A20" />
   <SolidColorBrush x:Key="DotIdleBrush" Color="#59171A20" />
@@ -142,7 +144,12 @@
   </LinearGradientBrush>
 
   <!-- v3：OverviewFadeBrush 已删（见 Palette.Dark 同位置说明）。
-       顶栏压暗渐变也一并移除（2026-12-11，§3 顶栏契约：不做实底也不垫渐变）。 -->
+       顶栏半透明底色 TopBarBackgroundBrush 与深色同 key：浅色用页面底色
+       F2F1EC 提半透明（普通页上同色不可见，沉浸式大图上是一层浅 veil）。
+       初版的渐变尾已按 Owner 意见去掉：只垫顶栏自身高度 52 的均匀实底
+       （20% 页面底色，Owner 三次复看逐步调透 55% → 40% → 20%，
+       要看出沉浸式 feeling），底边硬边。 -->
+  <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#33F2F1EC" />
 
   <!--
     ===== v2：OnImage 一族（key 与深色一致，整本替换） =====

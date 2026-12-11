@@ -3655,18 +3655,28 @@ public partial class MainWindow : FluentWindow
         }
 
         // 详情页保留全局顶栏（用户以 mac 截图为准：详情页上源胶囊 / 刷新 /
-        // 搜索都在，返回钮落在顶栏下方的正文左上）。正文从顶栏下方开始，
-        // 页内返回钮 (40,16) 不会再和左上 ☰ 浮层叠住。
+        // 搜索都在）。媒体详情（SeriesPage / DailyDetailPage）2026-12-11 起
+        // 改沉浸式：正文铺到顶栏底下，返回按钮上移进顶栏（TopBackButton）。
         var detail = ContentFrame.Content is SeriesPage or PersonPage or DailyDetailPage;
         TopBar.Visibility = Visibility.Visible;
         // 切页直接摆值（可能正停在开合动画中途，按当前态对齐）；
         // 先把推挤动画的 hold 释放掉，不然 SetValue 会被动画值盖住。
         ReleaseInsetAnimations();
         // 上边距按页走（沉浸式顶栏，对齐 macOS ShellView）：首页正文从窗口顶
-        // 开始，Hero 一直铺到顶栏底下，顶栏浮层压在图上（底下不垫任何压暗层，
-        // §3 顶栏契约）；其余页照旧让出顶栏带 52——macOS 非首页同样垫一条。
-        var immersiveTop = ContentFrame.Content is LibrariesPage;
+        // 开始，Hero 一直铺到顶栏底下；媒体详情同契约（Owner 2026-12-11：
+        // 详情页改成首页那样沉浸式）。顶栏浮层压在图上，底下垫
+        // TopBarBackground 半透明底色（76 = 52 + 24 收尾）。PersonPage 是
+        // 列表页没有大图，照旧让出顶栏带；其余页也照旧——macOS 非首页
+        // 同样垫一条。
+        var immersiveTop = ContentFrame.Content
+            is LibrariesPage or SeriesPage or DailyDetailPage;
         ContentFrame.Margin = new Thickness(_railExpanded ? 224 : 0, immersiveTop ? 0 : 52, 0, 0);
+        // 返回按钮上移进顶栏（macOS DetailPage 也在顶栏区域左上、与胶囊同
+        // 一行）：只在两个媒体详情页显示；PersonPage 的返回钮仍跟页标题
+        // 排在一起（它没沉浸，顶栏带还在）。语义不变：导航栈回退一步。
+        TopBackButton.Visibility = ContentFrame.Content is SeriesPage or DailyDetailPage
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         // 顶栏 68 = 躲左上 ☰（12+32+余量），与正文左缘不再对齐（正文 0+页面 padding 28）。
         TopBar.Margin = new Thickness(_railExpanded ? 240 : 68, 0, 150, 0);
         // 刷新 = 换一批推荐，mac 规则是「底层页是首页才出现」——详情从首页
@@ -3915,6 +3925,17 @@ public partial class MainWindow : FluentWindow
         var home = ContentFrame.Content as LibrariesPage
             ?? _lastNonDetailContent as LibrariesPage;
         home?.RefreshHome();
+    }
+
+    /// <summary>顶栏返回按钮（仅媒体详情页显示）：导航栈回退一步，和页内
+    /// 旧返回钮 / Esc 同一口径（CanGoBack 为 false 时不动作，例如巡检
+    /// --series 直达详情没有上一页）。</summary>
+    private void OnTopBackClick(object sender, RoutedEventArgs e)
+    {
+        if (ContentFrame.NavigationService?.CanGoBack == true)
+        {
+            ContentFrame.NavigationService.GoBack();
+        }
     }
 
     private void OnGlobalSearchChanged(object sender, TextChangedEventArgs e)

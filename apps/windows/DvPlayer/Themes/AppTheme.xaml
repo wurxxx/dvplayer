@@ -402,24 +402,9 @@
     </Setter>
   </Style>
 
-  <!-- 大图左上角的返回按钮：深色半透明圆底 + 白色箭头，两种外观下都压在图上 -->
-  <Style x:Key="HeroBackButton" TargetType="Button" BasedOn="{StaticResource PlayerButton}">
-    <Setter Property="Background" Value="#59000000" />
-    <Setter Property="Template">
-      <Setter.Value>
-        <ControlTemplate TargetType="Button">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="19">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </Border>
-          <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="#8C000000" />
-            </Trigger>
-          </ControlTemplate.Triggers>
-        </ControlTemplate>
-      </Setter.Value>
-    </Setter>
-  </Style>
+  <!-- 大图左上角的返回按钮样式（HeroBackButton）已删：2026-12-11 详情页
+       返回钮上移进外壳顶栏（TopBackButton，TopCircleButton 样式），页内
+       不再有压在图上的返回圆钮。 -->
 
   <Style x:Key="HeroPlayButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
     <Setter Property="Margin" Value="0,0,10,8" />
@@ -1386,7 +1371,9 @@
 
   <!-- ══ v3 外壳（docs/UI-DESIGN.md §6.10）：顶栏源胶囊 ══ -->
 
-  <!-- 顶栏源胶囊：状态点 + 源名 + ⌄。点它弹层切源（和展开栏的服务器列表同源）。 -->
+  <!-- 顶栏源胶囊：状态点 + 源名 + ⌄。点它弹层切源（和展开栏的服务器列表同源）。
+       底色 2026-12-11 起用 GlassPanelBrush（原实色 SurfaceBrush 在顶栏大图上
+       切出死板色块；Owner「工具栏上的按钮都加一点透明度」）。 -->
   <Style x:Key="SourcePillButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     <Setter Property="Height" Value="32" />
@@ -1398,7 +1385,7 @@
                12/10 收窄一圈，hover 时看到两个错位胶囊（用户报）。改成外框
                同级覆盖层，padding 挪到 ContentPresenter 上。 -->
           <Grid>
-            <Border x:Name="Bd" Background="{DynamicResource SurfaceBrush}"
+            <Border x:Name="Bd" Background="{DynamicResource GlassPanelBrush}"
                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                     CornerRadius="16">
               <ContentPresenter VerticalAlignment="Center" Margin="12,0,10,0" />
@@ -1417,7 +1404,8 @@
     </Setter>
   </Style>
 
-  <!-- 顶栏圆形小按钮（刷新）：32×32，和胶囊同高。 -->
+  <!-- 顶栏圆形小按钮（返回 / 刷新）：32×32，和胶囊同高。底色同用
+       GlassPanelBrush（原实色 SurfaceBrush，2026-12-11 调透，见色板注释）。 -->
   <Style x:Key="TopCircleButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     <Setter Property="Width" Value="32" />
@@ -1427,7 +1415,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Border x:Name="Bd" Background="{DynamicResource SurfaceBrush}"
+          <Border x:Name="Bd" Background="{DynamicResource GlassPanelBrush}"
                   BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                   CornerRadius="16">
             <Grid>

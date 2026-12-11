@@ -16,9 +16,9 @@
   <!-- v3 外壳（docs/UI-DESIGN.md §8）：全部浮层叠在一个 Grid 上，
        正文（ContentFrame）用代码调左边距：收起 0（左右间隔都由页面
        自身 28 padding 管，用户报「左间隔太大按右边走」2026-12-01），
-       展开推挤到 224。上边距按页走：首页 0（Hero 沉浸到窗口顶，顶栏浮在
-       其上），其余页 52（给顶栏让位，同 macOS 非首页）。
-       层级：底色(垫底) → 氛围 wash → 正文 → 顶栏渐变(19) → 顶栏(20)
+       展开推挤到 224。上边距按页走：首页与媒体详情 0（大图沉浸到窗口顶，
+       顶栏浮在其上），其余页 52（给顶栏让位，同 macOS 非首页）。
+       层级：底色(垫底) → 氛围 wash → 正文 → 顶栏底色(19) → 顶栏(20)
        → 导航胶囊/面板(31/32) → 窗口按钮(60)。整窗 BgBrush 垫底 +
        AmbientWashBrush 全窗铺：页边的带必须是「Hero 映出的氛围光」——
        灰白底色带是采样主色过亮导致的，封顶在 AmbientTint.cs
@@ -35,20 +35,40 @@
     <Border Background="{DynamicResource AmbientWashBrush}" IsHitTestVisible="False" />
 
     <!-- 内容区：底色透明让根层氛围透过来（页面自己不再铺底）。
-         上边距由代码按页摆：首页 0（Hero 沉浸到窗口顶，顶栏浮在其上），
-         其余页 52（给顶栏让位，同 macOS 非首页垫一条顶栏带）。 -->
+         上边距由代码按页摆：首页与媒体详情 0（大图沉浸到窗口顶，顶栏浮在
+         其上），其余页 52（给顶栏让位，同 macOS 非首页垫一条顶栏带）。 -->
     <Frame x:Name="ContentFrame" NavigationUIVisibility="Hidden"
            Margin="0,52,0,0"
            Background="Transparent"
            Navigated="OnContentNavigated" />
 
-    <!-- 顶栏 52 浮层：源胶囊 + 刷新，右对齐全局搜索。
+    <!-- 顶栏半透明底色（Owner 2026-12-11：详情页改沉浸式后顶栏浮在图上
+         没底色、不好看）：整窗宽、只垫顶栏自身高度 52，均匀半透明实底
+         （色取 TopBarBackgroundBrush，深浅两本）。Owner 复看截图后定：
+         不要顶栏下方那截渐变尾（拖到内容上像一层投影），底边即硬边。
+         层级在正文之上、顶栏（Z20）之下；命中透传，窗口拖动区仍是
+         CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，行为不变）。 -->
+    <Border x:Name="TopBarBackground" Height="52" VerticalAlignment="Top"
+            IsHitTestVisible="False" Panel.ZIndex="19"
+            Background="{DynamicResource TopBarBackgroundBrush}" />
+
+    <!-- 顶栏 52 浮层：返回（仅详情页）+ 源胶囊 + 刷新，右对齐全局搜索。
          右边距 150 躲开右上角自绘的窗口按钮。左缘跟正文对齐（代码调）。
-         首页时正文（Hero）铺到窗口顶，这条浮层压在 Hero 上，
-         底下不垫任何压暗层（§3 顶栏契约，可读性靠各控件玻璃底）。 -->
+         沉浸页（首页 / 媒体详情）大图铺到窗口顶，这条浮层压在大图上，
+         底下垫 TopBarBackground 半透明底色。 -->
     <Grid x:Name="TopBar" Height="52" VerticalAlignment="Top"
           Margin="72,0,150,0" Panel.ZIndex="20">
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+        <!-- 返回按钮（仅媒体详情页显示）：原来在页内正文左上 (40,16)，现按
+             macOS（DetailPage 顶栏区域左上、与胶囊同一中线）上移到顶栏里。
+             Windows 顶栏左缘 68 已躲开 ☰ 胶囊，放这里即顶栏区域左上。
+             语义不变：导航栈回退一步；Esc 仍由详情页自己处理。 -->
+        <Button x:Name="TopBackButton" Style="{StaticResource TopCircleButton}"
+                Margin="0,0,8,0" Click="OnTopBackClick" Visibility="Collapsed"
+                ToolTip="返回" AutomationProperties.Name="返回">
+          <TextBlock Text="&#xE72B;" FontFamily="{StaticResource IconFont}" FontSize="14" />
+        </Button>
+
         <Button x:Name="SourcePillButton" Style="{StaticResource SourcePillButton}"
                 Click="OnSourcePillClick" ToolTip="切换媒体源">
           <StackPanel Orientation="Horizontal">

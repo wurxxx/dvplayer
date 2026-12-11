@@ -22,7 +22,7 @@
       <GradientStop Color="#FF000000" Offset="0.42" />
       <GradientStop Color="#00000000" Offset="0.62" />
     </LinearGradientBrush>
-    <!-- 黑纱：顶部给返回键、中下给白字，往下淡出，让正文用主题字色。 -->
+    <!-- 黑纱：顶部配合顶栏底色、中下给白字，往下淡出，让正文用主题字色。 -->
     <LinearGradientBrush x:Key="InkVeilMask" StartPoint="0,0" EndPoint="0,1">
       <GradientStop Color="#FF000000" Offset="0" />
       <GradientStop Color="#FF000000" Offset="0.42" />
@@ -59,7 +59,7 @@
         <!-- 清晰图：顶部可见，往下渐隐露出同几何的模糊图。 -->
         <Border x:Name="DetailClear" Background="{DynamicResource SurfaceBrush}"
                 OpacityMask="{StaticResource ClearMask}" />
-        <!-- 白字压暗层：顶部给返回键、中下给标题，往下淡出。 -->
+        <!-- 白字压暗层：顶部配合顶栏底色、中下给标题，往下淡出。 -->
         <Border x:Name="DetailInkVeil" Visibility="Collapsed"
                 Background="{DynamicResource HeroInkVeilBrush}"
                 OpacityMask="{StaticResource InkVeilMask}" />
@@ -71,12 +71,9 @@
         背景由上面的 HeroBackdrop 提供，这里只管内容。
       -->
       <Grid x:Name="HeroRoot" MinHeight="470" Background="Transparent">
-        <Button x:Name="BackButton" Click="OnBackClick" Style="{StaticResource HeroBackButton}"
-                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="40,16,0,0"
-                ToolTip="返回（Esc）">
-          <TextBlock Text="&#xE72B;" FontFamily="{StaticResource IconFont}"
-                     FontSize="16" Foreground="#E6FFFFFF" />
-        </Button>
+        <!-- 返回按钮已上移到外壳顶栏（TopBackButton，macOS DetailPage 同位：
+             顶栏区域左上）。本页沉浸式后正文从窗口顶起排，Esc 仍走
+             OnKeyDown → OnBackClick。 -->
 
         <!--
           信息压在横版图下半部：标题 / 原名 / 年份评分 / 标签 / 简介 / 动作按钮，

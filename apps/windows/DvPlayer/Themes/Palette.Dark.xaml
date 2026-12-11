@@ -119,8 +119,12 @@
   <SolidColorBrush x:Key="HeroChipBrush" Color="#CC1F1F27" />
   <SolidColorBrush x:Key="HeroChipHoverBrush" Color="#E62B2B35" />
 
-  <!-- 浮在大图上的分段控件（媒体库顶栏） -->
-  <SolidColorBrush x:Key="GlassPanelBrush" Color="#8C000000" />
+  <!-- 浮在大图上的玻璃控件底（外壳顶栏：☰ 胶囊 / 全局搜索框；2026-12-11
+       起返回钮 / 源胶囊 / 刷新钮也统一用它，原实色 SurfaceBrush 在顶栏上
+       切出死板色块）。Owner 反馈「工具栏上的按钮都加一点透明度」：alpha
+       从 55% 黑降到 45%（浅色 80% 白降到 70%），宁透得保守，图标/文字
+       靠各自前景色与 1px 边线保对比。 -->
+  <SolidColorBrush x:Key="GlassPanelBrush" Color="#73000000" />
 
   <!-- 轮播圆点：压在大图淡出后的底色上，跟着主题走 -->
   <SolidColorBrush x:Key="DotActiveBrush" Color="#F2FFFFFF" />
@@ -157,8 +161,14 @@
 
   <!-- v3：Hero 改悬浮圆角卡后，「淡到页面底色」的 OverviewFadeBrush 已删
        （压暗改用固定色 BannerScrim 两层，写在 LibrariesPage Hero 里）。
-       顶栏压暗渐变也一并移除（2026-12-11，§3 顶栏契约：不做实底也不垫
-       渐变，顶栏可读性靠各控件玻璃底）。 -->
+       旧的顶栏压暗渐变 2026-12-11 移除过一版；同日 Owner 又要求给顶栏垫
+       半透明底色（详情页改沉浸式后顶栏浮在图上没底色、不好看），于是新增
+       TopBarBackgroundBrush。初版是 76 = 52 + 24 的渐变（尾段淡出），Owner
+       复看截图后定：不要拖到内容上的渐变尾（像一层投影），只垫顶栏自身
+       高度 52 的均匀半透明实底（10% 黑，Owner 三次复看逐步调透：
+       30% → 20% → 10%，要看出沉浸式 feeling），
+       底边硬边。深浅两本同 key。 -->
+  <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#1A000000" />
 
   <!--
     ===== v2（2026-11-30 UI 重设计）：OnImage 一族 =====

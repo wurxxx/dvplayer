@@ -19,17 +19,12 @@
           </Border.Effect>
         </Border>
 
-        <!-- 压暗：顶部给返回键，下半部给白字，底边淡到页面底色（见 HeroScrimBrush） -->
+        <!-- 压暗：顶部配合顶栏底色、下半部给白字，底边淡到页面底色（见 HeroScrimBrush） -->
         <Border IsHitTestVisible="False" Background="{DynamicResource HeroInkVeilBrush}" />
         <Border IsHitTestVisible="False" Background="{DynamicResource HeroScrimBrush}" />
         <Border IsHitTestVisible="False" Background="{DynamicResource HeroSideScrimBrush}" />
 
-        <Button x:Name="BackButton" Click="OnBackClick" Style="{StaticResource HeroBackButton}"
-                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="40,16,0,0"
-                ToolTip="返回（Esc）">
-          <TextBlock Text="&#xE72B;" FontFamily="{StaticResource IconFont}"
-                     FontSize="16" Foreground="#E6FFFFFF" />
-        </Button>
+        <!-- 返回按钮已上移到外壳顶栏（TopBackButton，macOS DetailPage 同位）。 -->
 
         <Grid VerticalAlignment="Bottom" Margin="40,120,40,26">
           <Grid.ColumnDefinitions>
