@@ -110,8 +110,10 @@ public sealed class DanmakuService
         {
             // 服务器把原因放在 X-Error-Message（Invalid AppId / Invalid Signature …），
             // 凭据是内置的，出问题时这一行比光看状态码有用得多。
+            // 这个头是服务器给的任意文本，会进 toast / player.log：先清洗再拼
+            // （口径同 Android 的 sanitizeErrorDetail）。
             var detail = response.Headers.TryGetValues("X-Error-Message", out var values)
-                ? string.Join(" ", values)
+                ? SanitizeErrorDetail(string.Join(" ", values))
                 : "";
             throw new DanmakuException(detail.Length == 0
                 ? $"弹弹play 返回 HTTP {(int)response.StatusCode}"
@@ -152,6 +154,27 @@ public sealed class DanmakuService
         {
             throw new DanmakuException("弹幕源地址无效");
         }
+    }
+
+    /// <summary>错误详情限长，同 Android 的 MAX_ERROR_DETAIL。</summary>
+    private const int MaxErrorDetail = 200;
+
+    /// <summary>
+    /// X-Error-Message 是服务器给的任意文本：去控制字符（防终端 / toast 注入）、
+    /// 收首尾空白、限长，别把乱码或超长串直接甩给用户。口径同 Android 的
+    /// sanitizeErrorDetail（char.IsControl 与 ISO 控制字符同范围：0x00–0x1F、0x7F–0x9F）。
+    /// </summary>
+    private static string SanitizeErrorDetail(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return "";
+        }
+
+        var cleaned = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return cleaned.Length > MaxErrorDetail
+            ? cleaned[..MaxErrorDetail] + "…"
+            : cleaned;
     }
 
     /// <summary>

@@ -701,6 +701,47 @@ var tests = new (string Name, Action Run)[]
             Environment.SetEnvironmentVariable("DVPLAYER_DANDANPLAY_BASE", previous);
         }
     }),
+    ("danmaku X-Error-Message is sanitized before it reaches the user", () =>
+    {
+        // 服务器给的错误文本是任意内容（item 126，口径对齐 Android #16c）：
+        // 控制字符要去掉（防终端 / toast 注入），超长串要截断加省略号——
+        // 这条消息会经 ShowToast / DanmakuSearchHint 原样甩给用户。
+        var dirty = "bad\u0001signature\u0007" + new string('x', 500);
+        using var server = new MockDanmakuServer("{}", status: 400,
+            responseHeaders: new Dictionary<string, string>
+            {
+                ["X-Error-Message"] = dirty,
+            });
+        var services = new DanmakuSettings();
+        var previous = Environment.GetEnvironmentVariable("DVPLAYER_DANDANPLAY_BASE");
+        Environment.SetEnvironmentVariable("DVPLAYER_DANDANPLAY_BASE", server.BaseUrl);
+        try
+        {
+            var service = new DanmakuService(new HttpClient());
+            DanmakuException? error = null;
+            try
+            {
+                service.SearchResultsAsync("某剧", 1, null, services, "app", "secret",
+                        CancellationToken.None)
+                    .GetAwaiter().GetResult();
+            }
+            catch (DanmakuException ex)
+            {
+                error = ex;
+            }
+
+            Require(error is not null);
+            Require(error!.Message.StartsWith("弹弹play 返回 HTTP 400（",
+                StringComparison.Ordinal));
+            Require(error.Message.All(c => !char.IsControl(c)));
+            Require(error.Message.Contains('…'));
+            Require(error.Message.Length <= 260);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DVPLAYER_DANDANPLAY_BASE", previous);
+        }
+    }),
     // PR 评审 #1 回归：导入的本地弹幕不得泄漏到后续每一集。
     // 泄漏发生在 PlayWindow（WPF 窗口）的私有字段 / 方法里，本工程只链纯逻辑
     // 源文件、不引 WPF 外壳，没法直接单测；这里用与 PlayWindow 相同的数据结构
@@ -968,6 +1009,8 @@ sealed class MockDanmakuServer : IDisposable
     private readonly TcpListener _listener;
     private readonly string _body;
     private readonly bool _withBom;
+    private readonly int _status;
+    private readonly Dictionary<string, string> _responseHeaders;
     private readonly Task _serve;
 
     public int Port { get; }
@@ -975,10 +1018,13 @@ sealed class MockDanmakuServer : IDisposable
     public string? Path { get; private set; }
     public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public MockDanmakuServer(string body, bool withBom = false)
+    public MockDanmakuServer(string body, bool withBom = false, int status = 200,
+        Dictionary<string, string>? responseHeaders = null)
     {
         _body = body;
         _withBom = withBom;
+        _status = status;
+        _responseHeaders = responseHeaders ?? new Dictionary<string, string>();
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -1025,12 +1071,25 @@ sealed class MockDanmakuServer : IDisposable
             Buffer.BlockCopy(bytes, 0, withBom, 3, bytes.Length);
             bytes = withBom;
         }
-        var head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                   + $"Content-Length: {bytes.Length}\r\nConnection: close\r\n\r\n";
-        stream.Write(Encoding.ASCII.GetBytes(head));
+        var head = $"HTTP/1.1 {_status} {ReasonPhrase(_status)}\r\n"
+                   + "Content-Type: application/json\r\n";
+        foreach (var (name, value) in _responseHeaders)
+        {
+            head += name + ": " + value + "\r\n";
+        }
+
+        head += $"Content-Length: {bytes.Length}\r\nConnection: close\r\n\r\n";
+        stream.Write(Encoding.UTF8.GetBytes(head));
         stream.Write(bytes);
         stream.Flush();
     }
+
+    private static string ReasonPhrase(int status) => status switch
+    {
+        200 => "OK",
+        400 => "Bad Request",
+        _ => "Status",
+    };
 
     public void Dispose()
     {
