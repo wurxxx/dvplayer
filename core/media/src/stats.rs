@@ -240,6 +240,7 @@ mod tests {
             data_dir: String::new(),
             paths: Vec::new(),
             proxy: String::new(),
+            online_scrape: false,
             lines: Vec::new(),
             line_names: BTreeMap::new(),
             ..SourceConfig::default()

@@ -1371,3 +1371,177 @@ mod tests {
         assert_eq!(value["ok"], true);
     }
 }
+
+
+// —— 手动刮削 / 选择性同步 ——
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ScrapeRunPayload {
+    data_dir: String,
+    source_id: String,
+    items: Vec<crate::scrape::ScrapeInput>,
+    online: bool,
+    tmdb_api_key: String,
+    language: String,
+    proxy: String,
+}
+
+/// 手动刮削：只处理调用方递进来的已缓存条目，不列目录、不访问网盘。
+///
+/// 入参：`{dataDir, sourceId?, items:[{sourceId?,itemId,name,localPath?,thumbUrl?,kind?}],
+/// online?, tmdbApiKey?, language?, proxy?}`。
+#[no_mangle]
+pub extern "C" fn dv_scrape_run(payload: *const c_char) -> *mut c_char {
+    guard("dv_scrape_run", || {
+        let Some(text) = read_cstr(payload) else {
+            return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                "缺少参数".into(),
+            )));
+        };
+        let parsed: ScrapeRunPayload = match serde_json::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                    "参数不是合法 JSON".into(),
+                )))
+            }
+        };
+        if parsed.data_dir.trim().is_empty() {
+            return reply::<crate::scrape::ScrapeReport>(Err(MediaError::Other(
+                "缺少 dataDir".into(),
+            )));
+        }
+        let mut items = parsed.items;
+        for item in &mut items {
+            if item.source_id.trim().is_empty() {
+                item.source_id = parsed.source_id.clone();
+            }
+        }
+        let report = crate::scrape::run(
+            std::path::Path::new(parsed.data_dir.trim()),
+            &items,
+            &crate::scrape::ScrapeOptions {
+                online: parsed.online,
+                tmdb_api_key: parsed.tmdb_api_key,
+                language: parsed.language,
+                proxy: parsed.proxy,
+            },
+        );
+        reply(Ok(report))
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ScrapeSyncPayload {
+    op: String,
+    data_dir: String,
+    section: Option<serde_json::Value>,
+}
+
+/// 刮削缓存的同步辅助：`stats` / `export` / `apply`。
+#[no_mangle]
+pub extern "C" fn dv_scrape_sync(payload: *const c_char) -> *mut c_char {
+    guard("dv_scrape_sync", || {
+        let Some(text) = read_cstr(payload) else {
+            return reply::<serde_json::Value>(Err(MediaError::Other("缺少参数".into())));
+        };
+        let parsed: ScrapeSyncPayload = match serde_json::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return reply::<serde_json::Value>(Err(MediaError::Other(
+                    "参数不是合法 JSON".into(),
+                )))
+            }
+        };
+        let dir = std::path::Path::new(parsed.data_dir.trim());
+        if parsed.data_dir.trim().is_empty() {
+            return reply::<serde_json::Value>(Err(MediaError::Other("缺少 dataDir".into())));
+        }
+        match parsed.op.as_str() {
+            "stats" => reply(Ok(serde_json::to_value(crate::scrape::cache_stats(dir))
+                .unwrap_or(serde_json::Value::Null))),
+            "export" => reply(Ok(crate::scrape::export_sync_section(dir))),
+            "apply" => {
+                let Some(section) = parsed.section else {
+                    return reply::<serde_json::Value>(Err(MediaError::Other(
+                        "缺少 section".into(),
+                    )));
+                };
+                let (applied, skipped) = crate::scrape::apply_sync_section(dir, &section);
+                reply(Ok(serde_json::json!({
+                    "applied": applied,
+                    "skipped": skipped,
+                })))
+            }
+            _ => reply::<serde_json::Value>(Err(MediaError::Other(
+                "不支持的刮削同步操作".into(),
+            ))),
+        }
+    })
+}
+
+/// WebDAV 配置同步的统一入口。`op` 见 `sync::call`（configure/status/test/sync/...）。
+/// 返回值已经是 `{ok,...}` 信封，不再包一层。
+#[no_mangle]
+pub extern "C" fn dv_sync_call(op: *const c_char, payload: *const c_char) -> *mut c_char {
+    let text = catch_unwind(AssertUnwindSafe(|| {
+        let op = read_cstr(op).unwrap_or_default();
+        let payload = read_cstr(payload).unwrap_or_default();
+        crate::sync::call(&op, &payload)
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"code":"INTERNAL","error":"rust panic"}"#.to_owned());
+    CString::new(text)
+        .map(|text| text.into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ProgressSyncPayload {
+    op: String,
+    data_dir: String,
+    section: Option<serde_json::Value>,
+}
+
+/// 观看进度文件的同步辅助：`export` / `apply`。
+#[no_mangle]
+pub extern "C" fn dv_progress_sync(payload: *const c_char) -> *mut c_char {
+    guard("dv_progress_sync", || {
+        let Some(text) = read_cstr(payload) else {
+            return reply::<serde_json::Value>(Err(MediaError::Other("缺少参数".into())));
+        };
+        let parsed: ProgressSyncPayload = match serde_json::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return reply::<serde_json::Value>(Err(MediaError::Other(
+                    "参数不是合法 JSON".into(),
+                )))
+            }
+        };
+        let dir = std::path::Path::new(parsed.data_dir.trim());
+        if parsed.data_dir.trim().is_empty() {
+            return reply::<serde_json::Value>(Err(MediaError::Other("缺少 dataDir".into())));
+        }
+        match parsed.op.as_str() {
+            "export" => reply(Ok(crate::sync::progress::export(dir))),
+            "apply" => {
+                let Some(section) = parsed.section else {
+                    return reply::<serde_json::Value>(Err(MediaError::Other(
+                        "缺少 section".into(),
+                    )));
+                };
+                let (applied, skipped) = crate::sync::progress::apply(dir, &section);
+                reply(Ok(serde_json::json!({
+                    "applied": applied,
+                    "skipped": skipped,
+                })))
+            }
+            _ => reply::<serde_json::Value>(Err(MediaError::Other(
+                "不支持的进度同步操作".into(),
+            ))),
+        }
+    })
+}

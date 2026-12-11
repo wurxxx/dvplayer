@@ -41,9 +41,25 @@ const MAX_DEPTH: usize = 4;
 /// 本地源的媒体库 id。聚合层会再加源前缀，界面拿到的始终是 `源:local`。
 const LIBRARY_ID: &str = "local";
 
+/// 同一套扫描逻辑服务的两种源：
+/// - `Local`：普通本地目录；
+/// - `Strm`：把 `.strm` 也当视频，播放时解析出真实地址。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalFlavor {
+    Local,
+    Strm,
+}
+
+impl LocalFlavor {
+    fn accepts(self, path: &Path) -> bool {
+        is_video(path) || (self == Self::Strm && crate::strm::is_strm(path))
+    }
+}
+
 pub struct LocalSource {
     id: String,
     name: String,
+    flavor: LocalFlavor,
     /// 一个本地源可以有多个根目录。单根时前缀为空，条目 id 与进度文件和
     /// 老的「一个目录一个源」完全一致；多根时每个根带一段短哈希前缀，
     /// 避免两个根下同名目录/文件互相覆盖，也保证调整顺序不影响进度。
@@ -185,6 +201,21 @@ impl LocalSource {
     /// 多个根目录合成同一个源。空字符串和重复项直接丢掉；
     /// 全空时留一个空路径，`login()` 会报「找不到这个路径」。
     pub fn new_with_roots(id: String, name: String, roots: Vec<String>, data_dir: String) -> Self {
+        Self::new_with_flavor(id, name, roots, data_dir, LocalFlavor::Local)
+    }
+
+    /// STRM 库：目录里每个 `.strm`（以及普通视频）都是一条媒体。
+    pub fn new_strm(id: String, name: String, roots: Vec<String>, data_dir: String) -> Self {
+        Self::new_with_flavor(id, name, roots, data_dir, LocalFlavor::Strm)
+    }
+
+    fn new_with_flavor(
+        id: String,
+        name: String,
+        roots: Vec<String>,
+        data_dir: String,
+        flavor: LocalFlavor,
+    ) -> Self {
         let data_dir = if data_dir.trim().is_empty() {
             None
         } else {
@@ -224,6 +255,7 @@ impl LocalSource {
         Self {
             id,
             name,
+            flavor,
             roots,
             data_dir,
             index: Index::default(),
@@ -373,8 +405,12 @@ impl LocalSource {
         })
     }
 
-    fn index_cache_version() -> String {
-        format!("{INDEX_CACHE_FORMAT}-{}", env!("CARGO_PKG_VERSION"))
+    fn index_cache_version(&self) -> String {
+        let flavor = match self.flavor {
+            LocalFlavor::Local => "local",
+            LocalFlavor::Strm => "strm",
+        };
+        format!("{INDEX_CACHE_FORMAT}-{flavor}-{}", env!("CARGO_PKG_VERSION"))
     }
 
     /// 根集合、前缀、内容签名都对得上才复用上次的索引。
@@ -382,7 +418,7 @@ impl LocalSource {
         let path = self.index_cache_file()?;
         let bytes = fs::read(&path).ok()?;
         let cached: CachedIndex = serde_json::from_slice(&bytes).ok()?;
-        if cached.version != Self::index_cache_version() || cached.roots.len() != roots.len() {
+        if cached.version != self.index_cache_version() || cached.roots.len() != roots.len() {
             return None;
         }
         for (root, signature) in roots {
@@ -405,7 +441,7 @@ impl LocalSource {
             let _ = fs::create_dir_all(parent);
         }
         let cached = CachedIndex {
-            version: Self::index_cache_version(),
+            version: self.index_cache_version(),
             roots: roots
                 .iter()
                 .map(|(root, signature)| CachedRoot {
@@ -429,7 +465,7 @@ impl LocalSource {
     fn scan_roots(&self, roots: &[(&RootDir, u64)]) -> Index {
         let mut merged = Index::default();
         for (root, _) in roots {
-            let mut one = scan(&root.path);
+            let mut one = scan(&root.path, self.flavor);
             if !root.prefix.is_empty() {
                 one.prefix(&root.prefix);
             }
@@ -996,6 +1032,37 @@ impl LocalSource {
             .or_else(|| self.film_by_id(&id).and_then(|film| film.meta.poster.as_deref()))
             .map(qualify_img);
 
+        // STRM：文件本身不是媒体，播放时才读内容解析真实地址。
+        if self.flavor == LocalFlavor::Strm && crate::strm::is_strm(&path) {
+            let (url, headers, disc) = self.resolve_strm(rel, &path)?;
+            return Ok(PlaySource {
+                item_id: id,
+                title,
+                url,
+                headers,
+                is_direct: true,
+                disc,
+                media_guid: String::new(),
+                video_guid: None,
+                audio_guid: None,
+                subtitle_guid: None,
+                position_seconds: position,
+                duration_seconds: duration,
+                overview: None,
+                poster_path: poster,
+                resolution: resolution_label(rel),
+                color_range: None,
+                dolby_vision: false,
+                // STRM 里没有 DV 元数据。
+                dv_profile: None,
+                video_codec: None,
+                audio_codec: None,
+                audio_streams: Vec::new(),
+                subtitle_streams: Vec::new(),
+                proxy: String::new(),
+            });
+        }
+
         Ok(PlaySource {
             item_id: id,
             title,
@@ -1024,11 +1091,59 @@ impl LocalSource {
             proxy: String::new(),
         })
     }
+
+    /// 读 `.strm` 并解析成播放器能直接用的 URL / 本地路径。
+    fn resolve_strm(
+        &self,
+        rel: &str,
+        path: &Path,
+    ) -> Result<(String, Vec<crate::models::HttpHeader>, bool)> {
+        let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if size == 0 || size > crate::strm::MAX_STRM_BYTES as u64 {
+            return Err(MediaError::Other(format!(
+                "strm 文件为空或过大：{}",
+                path.display()
+            )));
+        }
+        let bytes = fs::read(path)
+            .map_err(|error| MediaError::Other(format!("读不了 strm：{error}")))?;
+        let target = crate::strm::parse(&bytes).map_err(|error| {
+            MediaError::Other(format!("{}：{error}", path.display()))
+        })?;
+        match target.kind {
+            crate::strm::TargetKind::Url => {
+                for warning in &target.warnings {
+                    eprintln!("strm「{rel}」：{warning}");
+                }
+                Ok((target.target, target.headers, false))
+            }
+            crate::strm::TargetKind::LocalPath => {
+                let base = path.parent().unwrap_or_else(|| Path::new(""));
+                let full = crate::strm::resolve_local(base, &target.target).map_err(|error| {
+                    MediaError::Other(format!("{}：{error}", path.display()))
+                })?;
+                let disc = is_disc_path(&full);
+                if !full.is_file() && !disc {
+                    return Err(MediaError::Other(format!(
+                        "strm 指向的文件不存在：{}",
+                        full.display()
+                    )));
+                }
+                Ok((full.to_string_lossy().into_owned(), target.headers, disc))
+            }
+            crate::strm::TargetKind::Pickcode => Err(MediaError::Other(
+                "strm 指向 115 pickcode：请改用 AList/OpenList 的 302 链接，或先连接 115 网盘".into(),
+            )),
+        }
+    }
 }
 
 impl MediaSource for LocalSource {
     fn kind(&self) -> &'static str {
-        "local"
+        match self.flavor {
+            LocalFlavor::Local => "local",
+            LocalFlavor::Strm => "strm",
+        }
     }
 
     fn name(&self) -> &str {
@@ -1765,11 +1880,11 @@ fn tree_signature(root: &Path, ignore: Option<&Path>) -> u64 {
     hash
 }
 
-fn scan(root: &Path) -> Index {
+fn scan(root: &Path, flavor: LocalFlavor) -> Index {
     let mut index = Index::default();
 
     if root.is_file() {
-        if let Some(film) = film_from_file(root, root, None) {
+        if let Some(film) = film_from_file(root, root, None, flavor) {
             index.films.push(film);
         }
         return index;
@@ -1790,7 +1905,7 @@ fn scan(root: &Path) -> Index {
 
     // 网络挂载（SMB / NFS / WebDAV）上每次 readdir 都是一次往返，串行扫十几个
     // 剧目录能拖到几十秒。顶层目录并发扫，结果按原顺序放回去。
-    for entries in scan_top_entries(root, &children) {
+    for entries in scan_top_entries(root, &children, flavor) {
         for entry in entries {
             match entry {
                 TopEntry::Show(show) => index.shows.push(show),
@@ -1811,6 +1926,7 @@ enum TopEntry {
 fn scan_top_entries(
     root: &Path,
     children: &[(PathBuf, bool)],
+    flavor: LocalFlavor,
 ) -> Vec<Vec<TopEntry>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -1822,7 +1938,7 @@ fn scan_top_entries(
     let workers = children.len().clamp(1, 8);
     if workers == 1 {
         for (i, (path, is_dir)) in children.iter().enumerate() {
-            slots[i] = top_entries(root, path, *is_dir);
+            slots[i] = top_entries(root, path, *is_dir, flavor);
         }
         return slots;
     }
@@ -1835,7 +1951,7 @@ fn scan_top_entries(
             scope.spawn(|| loop {
                 let i = cursor.fetch_add(1, Ordering::Relaxed);
                 let Some((path, is_dir)) = children.get(i) else { break };
-                let entries = top_entries(root, path, *is_dir);
+                let entries = top_entries(root, path, *is_dir, flavor);
                 if !entries.is_empty() {
                     // 扫描没有顺序依赖，锁只保护结果列表。
                     if let Ok(mut list) = done.lock() {
@@ -1854,7 +1970,7 @@ fn scan_top_entries(
     slots
 }
 
-fn top_entries(root: &Path, path: &Path, is_dir: bool) -> Vec<TopEntry> {
+fn top_entries(root: &Path, path: &Path, is_dir: bool, flavor: LocalFlavor) -> Vec<TopEntry> {
     if is_dir {
         // BDMV 目录本身由它所在的那一层认领，不能当剧集展开 STREAM 里的 m2ts。
         if is_bdmv_dir(path) {
@@ -1885,18 +2001,18 @@ fn top_entries(root: &Path, path: &Path, is_dir: bool) -> Vec<TopEntry> {
             .map(TopEntry::Film)
             .collect();
 
-        let videos = collect_videos_in(&children, MAX_DEPTH);
+        let videos = collect_videos_in(&children, MAX_DEPTH, flavor);
         if videos.is_empty() {
             return entries;
         }
         if looks_like_show(&videos, &children) {
-            entries.push(TopEntry::Show(build_show(root, path)));
+            entries.push(TopEntry::Show(build_show(root, path, flavor)));
         } else if let Some(film) = film_from_dir(root, path, &videos) {
             entries.push(TopEntry::Film(film));
         }
         entries
-    } else if is_video(path) {
-        film_from_file(root, path, None)
+    } else if flavor.accepts(path) {
+        film_from_file(root, path, None, flavor)
             .map(|film| vec![TopEntry::Film(film)])
             .unwrap_or_default()
     } else {
@@ -1904,8 +2020,13 @@ fn top_entries(root: &Path, path: &Path, is_dir: bool) -> Vec<TopEntry> {
     }
 }
 
-fn film_from_file(root: &Path, path: &Path, title_override: Option<&str>) -> Option<Film> {
-    if !is_video(path) {
+fn film_from_file(
+    root: &Path,
+    path: &Path,
+    title_override: Option<&str>,
+    flavor: LocalFlavor,
+) -> Option<Film> {
+    if !flavor.accepts(path) {
         return None;
     }
     let stem = file_stem(path);
@@ -2031,7 +2152,7 @@ fn meta_for_disc(root: &Path, dir: &Path) -> Scrape {
     meta
 }
 
-fn build_show(root: &Path, dir: &Path) -> Show {
+fn build_show(root: &Path, dir: &Path, flavor: LocalFlavor) -> Show {
     let dir_name = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -2043,16 +2164,16 @@ fn build_show(root: &Path, dir: &Path) -> Show {
     for (child, is_dir) in read_children(dir) {
         if is_dir {
             if let Some(number) = parse_season_dir(&file_name(&child)) {
-                let mut found = collect_videos(&child, MAX_DEPTH);
+                let mut found = collect_videos(&child, MAX_DEPTH, flavor);
                 found.sort();
                 seasons.push(Season {
                     number,
                     episodes: build_episodes(root, &found),
                 });
             } else {
-                loose.extend(collect_videos(&child, MAX_DEPTH));
+                loose.extend(collect_videos(&child, MAX_DEPTH, flavor));
             }
-        } else if is_video(&child) {
+        } else if flavor.accepts(&child) {
             loose.push(child);
         }
     }
@@ -2110,15 +2231,19 @@ fn build_episodes(root: &Path, videos: &[PathBuf]) -> Vec<Episode> {
 }
 
 /// 收集目录下（含子目录）的视频，跳过隐藏项和 BDMV 里的 `STREAM`（原盘应打成 ISO）。
-fn collect_videos(dir: &Path, depth: usize) -> Vec<PathBuf> {
+fn collect_videos(dir: &Path, depth: usize, flavor: LocalFlavor) -> Vec<PathBuf> {
     if depth == 0 {
         return Vec::new();
     }
-    collect_videos_in(&read_children(dir), depth)
+    collect_videos_in(&read_children(dir), depth, flavor)
 }
 
 /// 已经 readdir 过一层时用这个，省掉对同一目录的重复读取。
-fn collect_videos_in(children: &[(PathBuf, bool)], depth: usize) -> Vec<PathBuf> {
+fn collect_videos_in(
+    children: &[(PathBuf, bool)],
+    depth: usize,
+    flavor: LocalFlavor,
+) -> Vec<PathBuf> {
     if depth == 0 {
         return Vec::new();
     }
@@ -2131,8 +2256,8 @@ fn collect_videos_in(children: &[(PathBuf, bool)], depth: usize) -> Vec<PathBuf>
             if file_name(child).eq_ignore_ascii_case("BDMV") {
                 continue;
             }
-            out.extend(collect_videos(child, depth - 1));
-        } else if is_video(child) {
+            out.extend(collect_videos(child, depth - 1, flavor));
+        } else if flavor.accepts(child) {
             out.push(child.clone());
         }
     }
@@ -4204,4 +4329,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn strm_flavor_scans_and_resolves_url() {
+        let root = temp_root("strm-flavor");
+        let movie = root.join("沙丘 (2021)");
+        fs::create_dir_all(&movie).unwrap();
+        fs::write(
+            movie.join("Dune.2021.strm"),
+            b"#EXTVLCOPT:http-user-agent=Test/1.0\nhttps://cdn.example/dune.mkv\n",
+        )
+        .unwrap();
+        fs::write(
+            movie.join("Dune.2021.nfo"),
+            b"<movie><title>Dune</title><year>2021</year></movie>",
+        )
+        .unwrap();
+        fs::write(movie.join("poster.jpg"), b"img").unwrap();
+
+        let mut source = LocalSource::new_strm(
+            "strm-1".into(),
+            "STRM 库".into(),
+            vec![root.to_string_lossy().into_owned()],
+            root.join(".data").to_string_lossy().into_owned(),
+        );
+        source.login().unwrap();
+        assert_eq!(source.kind(), "strm");
+        let page = source
+            .items("local", 1, 20, &ListQuery::default())
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "Dune");
+        assert_eq!(page.items[0].year, Some(2021));
+        assert!(page.items[0].poster_path.as_deref().unwrap_or("").starts_with("img/"));
+
+        let play = source.play_source(&page.items[0].id).unwrap();
+        assert_eq!(play.url, "https://cdn.example/dune.mkv");
+        assert_eq!(play.headers.len(), 1);
+        assert_eq!(play.headers[0].name, "User-Agent");
+        assert_eq!(play.headers[0].value, "Test/1.0");
+    }
+
+    #[test]
+    fn local_flavor_ignores_strm_files() {
+        let root = temp_root("strm-local");
+        touch(&root.join("movie.strm"));
+        let mut source = LocalSource::new(
+            "local-1".into(),
+            "本地".into(),
+            root.to_string_lossy().into_owned(),
+            root.join(".data").to_string_lossy().into_owned(),
+        );
+        assert!(source.login().is_err());
+    }
+
 }

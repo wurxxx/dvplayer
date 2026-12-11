@@ -6,6 +6,8 @@
 use base64::Engine as _;
 use zeroize::Zeroize;
 
+use crate::scrape::cache::ScrapeCache;
+
 use crate::cloud::p115::{
     self, EntryFilter as P115Filter, P115, P115Options, P115Sort,
 };
@@ -67,6 +69,8 @@ pub struct CloudSource {
     client: Option<Client>,
     init_error: Option<String>,
     progress: ProgressStore,
+    /// 手动刮削缓存（只读展示；写入由 `dv_scrape_run` 负责）。
+    scrape: ScrapeCache,
 }
 
 impl CloudSource {
@@ -84,6 +88,7 @@ impl CloudSource {
             client: None,
             init_error: None,
             progress: ProgressStore::new(&config.data_dir, &config.id),
+            scrape: ScrapeCache::open(std::path::Path::new(config.data_dir.trim())),
         };
         match build_client(kind, config, &source.proxy) {
             Ok(client) => source.client = Some(client),
@@ -103,6 +108,7 @@ impl CloudSource {
             client: Some(client),
             init_error: None,
             progress: ProgressStore::new(data_dir, "cloud-test"),
+            scrape: ScrapeCache::open(std::path::Path::new(data_dir)),
         }
     }
 
@@ -246,17 +252,25 @@ impl CloudSource {
             encode_file(raw_id, name)
         };
         let progress = self.progress.get(&id);
-        let poster = (!thumb.trim().is_empty()).then(|| thumb.to_owned());
+        let cached = self.scrape.get(&self.id, &id);
+        let poster = cached
+            .and_then(|item| item.poster.as_ref())
+            .map(|_| format!("scrape/{}", encode_cache_id(&id)))
+            .or_else(|| (!thumb.trim().is_empty()).then(|| thumb.to_owned()));
         MediaItem {
             id,
-            title: clean_title(name),
+            title: cached
+                .and_then(|item| item.title.clone())
+                .unwrap_or_else(|| clean_title(name)),
             kind: if is_dir { MediaKind::Folder } else { MediaKind::Video },
             source_id: self.id.clone(),
             poster_path: poster,
             parent_id: Some(parent.to_owned()),
             parent_title: None,
-            year: year_of(name),
-            runtime_seconds: (progress.duration > 0).then_some(progress.duration),
+            year: cached.and_then(|item| item.year).or_else(|| year_of(name)),
+            runtime_seconds: cached
+                .and_then(|item| item.runtime_seconds)
+                .or_else(|| (progress.duration > 0).then_some(progress.duration)),
             progress: if progress.duration == 0 {
                 0.0
             } else {
@@ -272,8 +286,10 @@ impl CloudSource {
             episode_count: None,
             local_episode_count: None,
             season_count: None,
-            rating: None,
-            release_date: None,
+            rating: cached.and_then(|item| item.rating),
+            release_date: cached
+                .and_then(|item| item.year)
+                .map(|year| format!("{year}-01-01")),
             status: None,
             backdrop_path: None,
             single_child_id: None,
@@ -324,9 +340,12 @@ impl CloudSource {
             }
         };
         let progress = self.progress.get(item_id);
+        let cached = self.scrape.get(&self.id, item_id);
         Ok(PlaySource {
             item_id: item_id.to_owned(),
-            title: clean_title(name),
+            title: cached
+                .and_then(|item| item.title.clone())
+                .unwrap_or_else(|| clean_title(name)),
             url: link.url,
             headers: link.headers,
             is_direct: true,
@@ -337,8 +356,10 @@ impl CloudSource {
             subtitle_guid: None,
             position_seconds: progress.position,
             duration_seconds: progress.duration,
-            overview: None,
-            poster_path: None,
+            overview: cached.and_then(|item| item.overview.clone()),
+            poster_path: cached
+                .and_then(|item| item.poster.as_ref())
+                .map(|_| format!("scrape/{}", encode_cache_id(item_id))),
             resolution: resolution_label(name),
             color_range: None,
             dolby_vision: false,
@@ -350,6 +371,27 @@ impl CloudSource {
             proxy: self.proxy.clone(),
         })
     }
+}
+
+fn encode_cache_id(item_id: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(item_id.as_bytes())
+}
+
+fn decode_cache_id(encoded: &str) -> Option<String> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn file_url(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    for part in raw.split('/').filter(|part| !part.is_empty()) {
+        out.push('/');
+        out.push_str(&crate::error::percent_encode(part));
+    }
+    out
 }
 
 fn build_client(kind: CloudKind, config: &SourceConfig, proxy: &str) -> crate::cloud::CloudResult<Client> {
@@ -475,18 +517,27 @@ impl MediaSource for CloudSource {
             Node::File { name, .. } => (name, MediaKind::Video, true),
         };
         let progress = self.progress.get(item_id);
+        let cached = self.scrape.get(&self.id, item_id);
         Ok(MediaDetail {
             id: item_id.to_owned(),
-            title: clean_title(&name),
+            title: cached
+                .and_then(|item| item.title.clone())
+                .unwrap_or_else(|| clean_title(&name)),
             kind,
-            original_title: None,
-            overview: None,
-            poster_path: None,
+            original_title: cached.and_then(|item| item.original_title.clone()),
+            overview: cached.and_then(|item| item.overview.clone()),
+            poster_path: cached
+                .and_then(|item| item.poster.as_ref())
+                .map(|_| format!("scrape/{}", encode_cache_id(item_id))),
             backdrop_path: None,
             logo_path: None,
-            rating: None,
-            release_date: None,
-            runtime_seconds: (progress.duration > 0).then_some(progress.duration),
+            rating: cached.and_then(|item| item.rating),
+            release_date: cached
+                .and_then(|item| item.year)
+                .map(|year| format!("{year}-01-01")),
+            runtime_seconds: cached
+                .and_then(|item| item.runtime_seconds)
+                .or_else(|| (progress.duration > 0).then_some(progress.duration)),
             season_count: None,
             local_season_count: None,
             episode_count: None,
@@ -502,8 +553,8 @@ impl MediaSource for CloudSource {
             is_watched: (progress.duration > 0
                 && progress.position * 100 >= progress.duration.saturating_mul(95))
             .then_some(true),
-            tmdb_id: None,
-            imdb_id: None,
+            tmdb_id: cached.and_then(|item| item.tmdb_id.clone()),
+            imdb_id: cached.and_then(|item| item.imdb_id.clone()),
         })
     }
 
@@ -563,6 +614,24 @@ impl MediaSource for CloudSource {
     }
 
     fn image_source(&self, path: &str) -> Result<ImageSource> {
+        if let Some(encoded) = path.strip_prefix("scrape/") {
+            let item_id = decode_cache_id(encoded)
+                .ok_or_else(|| MediaError::Other("刮削海报路径无效".into()))?;
+            let entry = self
+                .scrape
+                .get(&self.id, &item_id)
+                .ok_or_else(|| MediaError::Other("刮削缓存里没有这张海报".into()))?;
+            let poster = entry
+                .poster
+                .as_ref()
+                .ok_or_else(|| MediaError::Other("这条没有本地海报".into()))?;
+            let full = self.scrape.absolute_path(poster);
+            return Ok(ImageSource {
+                url: file_url(&full),
+                headers: Vec::new(),
+                proxy: String::new(),
+            });
+        }
         if !path.starts_with("http://") && !path.starts_with("https://") {
             return Err(MediaError::Other("网盘缩略图地址无效".into()));
         }

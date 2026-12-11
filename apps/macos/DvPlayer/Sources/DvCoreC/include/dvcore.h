@@ -104,3 +104,6 @@ void dv_set_client_info(const char *device, const char *version);
 void dv_string_free(char *text);
 
 #endif
+
+/* 手动刮削：只处理调用方递进来的已缓存条目。 */
+char *dv_scrape_run(const char *payload);

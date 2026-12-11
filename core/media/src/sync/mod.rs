@@ -20,6 +20,7 @@ pub mod crypto;
 pub mod http;
 pub mod merge;
 pub mod package;
+pub mod progress;
 pub mod state;
 pub mod webdav;
 
@@ -207,6 +208,12 @@ pub struct SyncRequest {
     /// 平台报告解析失败的分区；非空时拒绝任何网络操作。
     pub degraded: Vec<String>,
     pub allow_rollback: bool,
+    /// 本次只处理这些分区；空 = 全部（旧行为）。
+    ///
+    /// 未列出的分区：不提交本机数据、不写墓碑、合并结果保留远端原样，
+    /// 平台也只在勾选时应用它们。
+    #[serde(default)]
+    pub enabled_sections: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -422,8 +429,10 @@ impl Engine {
         if device.id.is_empty() {
             return Err(SyncError::internal("设备 id 为空"));
         }
+        let enabled = enabled_set(&request.enabled_sections);
+        let local_sections = filter_sections(&request.sections, &enabled);
         let (local, local_changed) = prepare_local(
-            &request.sections,
+            &local_sections,
             &request.clocks,
             self.store.data(),
             &device.id,
@@ -449,6 +458,7 @@ impl Engine {
                 &local_changed,
                 mode,
                 now,
+                &enabled,
             );
             match result {
                 Ok(outcome) => return Ok(outcome),
@@ -472,6 +482,7 @@ impl Engine {
         local_changed: &[String],
         mode: &str,
         now: i64,
+        enabled: &Option<std::collections::BTreeSet<String>>,
     ) -> Result<SyncOutcome> {
         let state = self.store.data().clone();
         let mut warnings = Vec::new();
@@ -567,6 +578,9 @@ impl Engine {
         let mut applied = Vec::new();
         let mut changed = Vec::new();
         for (name, section) in &merged {
+            if !section_enabled(enabled, name) {
+                continue;
+            }
             if local
                 .get(name)
                 .is_none_or(|local| local.payload_view() != section.payload_view())
@@ -1077,6 +1091,41 @@ fn normalize_mode(mode: &str) -> Result<&str> {
         "auto" | "" => Ok("auto"),
         _ => Err(SyncError::invalid_argument("不支持的同步模式")),
     }
+}
+
+/// 空列表表示「不限制」；否则只允许列出的分区。
+fn enabled_set(names: &[String]) -> Option<std::collections::BTreeSet<String>> {
+    if names.is_empty() {
+        return None;
+    }
+    Some(
+        names
+            .iter()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .collect(),
+    )
+}
+
+fn filter_sections(
+    sections: &BTreeMap<String, Value>,
+    enabled: &Option<std::collections::BTreeSet<String>>,
+) -> BTreeMap<String, Value> {
+    match enabled {
+        None => sections.clone(),
+        Some(enabled) => sections
+            .iter()
+            .filter(|(name, _)| enabled.contains(*name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+    }
+}
+
+fn section_enabled(
+    enabled: &Option<std::collections::BTreeSet<String>>,
+    name: &str,
+) -> bool {
+    enabled.as_ref().is_none_or(|enabled| enabled.contains(name))
 }
 
 fn sanitize_token(value: &str, limit: usize) -> String {

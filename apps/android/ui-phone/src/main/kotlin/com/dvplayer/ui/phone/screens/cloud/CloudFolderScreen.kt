@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,15 +22,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.dvplayer.core.Native
 import com.dvplayer.core.MediaItem
 import com.dvplayer.design.DvSpace
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
 import com.dvplayer.design.TabReserve
+import com.dvplayer.data.DiscoverPrefs
 import com.dvplayer.data.DvRepository
 import com.dvplayer.ui.phone.ui.PosterCard
 import com.dvplayer.ui.phone.ui.ScreenHeader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 private data class FolderLevel(val id: String, val title: String)
 
@@ -51,7 +62,12 @@ fun CloudFolderScreen(
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var scraping by remember { mutableStateOf(false) }
     val current = stack.last()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // 手动刮削的联网参数和「发现」页共用同一份 TMDB Key / 代理设置。
+    val discoverPrefs = remember { DiscoverPrefs(context) }
 
     BackHandler {
         if (stack.size > 1) stack = stack.dropLast(1) else onBack()
@@ -88,6 +104,58 @@ fun CloudFolderScreen(
                 },
                 onBack = {
                     if (stack.size > 1) stack = stack.dropLast(1) else onBack()
+                },
+                actions = {
+                    if (items.isNotEmpty()) {
+                        TextButton(
+                            enabled = !scraping,
+                            onClick = {
+                                scraping = true
+                                scope.launch {
+                                    val snapshot = items
+                                    val sourceId = snapshot.first().sourceId
+                                    val online = repo.configs
+                                        .firstOrNull { it.id == sourceId }?.onlineScrape == true
+                                    val prefix = "$sourceId:"
+                                    val payload = buildJsonObject {
+                                        put("dataDir", context.filesDir.absolutePath)
+                                        put("sourceId", sourceId)
+                                        put("online", online)
+                                        put("tmdbApiKey", discoverPrefs.tmdbApiKey)
+                                        put("proxy", discoverPrefs.tmdbProxy)
+                                        putJsonArray("items") {
+                                            snapshot.take(200).forEach { item ->
+                                                add(buildJsonObject {
+                                                    put("sourceId", sourceId)
+                                                    put("itemId", item.id.removePrefix(prefix))
+                                                    put("name", item.title)
+                                                    put(
+                                                        "kind",
+                                                        if (item.kind.equals("Folder", true)) "tv"
+                                                        else "movie",
+                                                    )
+                                                    val poster = item.posterPath
+                                                    if (poster != null && poster.startsWith("http")) {
+                                                        put("thumbUrl", poster.removePrefix(prefix))
+                                                    }
+                                                })
+                                            }
+                                        }
+                                    }
+                                    val result = withContext(Dispatchers.IO) {
+                                        Native.scrapeRun(payload.toString())
+                                    }
+                                    scraping = false
+                                    error = if (result.contains("\"ok\":false")) "刮削失败" else null
+                                    items = runCatching {
+                                        repo.children(current.id, pageSize = 500).items
+                                    }.getOrDefault(items)
+                                }
+                            },
+                        ) {
+                            Text(if (scraping) "刮削中…" else "刮削", style = DvType.Micro)
+                        }
+                    }
                 },
             )
         }

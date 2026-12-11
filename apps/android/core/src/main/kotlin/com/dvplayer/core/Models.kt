@@ -61,6 +61,8 @@ data class SourceConfig(
      * （单线路「主线路」，多线路「线路 N」）。
      */
     val lineNames: Map<String, String> = emptyMap(),
+    /** STRM / 网盘库是否允许联网刮削（TMDB）。默认关。 */
+    val onlineScrape: Boolean = false,
     /**
      * 网盘凭据的不透明 JSON。只由 [com.dvplayer.core.config.SourceStore] 从
      * Keystore 加密存储注入；落普通配置前会被剥离，不会明文写 SharedPreferences。

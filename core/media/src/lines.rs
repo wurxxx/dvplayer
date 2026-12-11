@@ -473,6 +473,7 @@ mod tests {
             data_dir: String::new(),
             paths: Vec::new(),
             proxy: String::new(),
+            online_scrape: false,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             line_names: Default::default(),
             ..SourceConfig::default()

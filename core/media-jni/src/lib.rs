@@ -925,3 +925,48 @@ pub extern "system" fn Java_com_dvplayer_core_Native_iptvCall<'l>(
     let payload = read(&mut env, &payload);
     unsafe { take(&mut env, core::dv_iptv_call(cstr(&op), cstr(&payload))) }
 }
+
+
+// —— 手动刮削 / 选择性同步 ——
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_scrapeRun<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let json = read(&mut env, &payload);
+    unsafe { take(&mut env, core::dv_scrape_run(cstr(&json))) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_scrapeSync<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let json = read(&mut env, &payload);
+    unsafe { take(&mut env, core::dv_scrape_sync(cstr(&json))) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_progressSync<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let json = read(&mut env, &payload);
+    unsafe { take(&mut env, core::dv_progress_sync(cstr(&json))) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_syncCall<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    op: JString<'l>,
+    payload: JString<'l>,
+) -> jstring {
+    let op = read(&mut env, &op);
+    let payload = read(&mut env, &payload);
+    unsafe { take(&mut env, core::dv_sync_call(cstr(&op), cstr(&payload))) }
+}

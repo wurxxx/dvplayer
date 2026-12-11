@@ -13,6 +13,8 @@ struct CloudFolderBrowser: View {
     @EnvironmentObject private var state: AppState
     @State private var stack: [(id: String, title: String)] = []
     @State private var refresh = 0
+    @State private var scraping = false
+    @State private var scrapeNote: String?
 
     private var current: (id: String, title: String) {
         stack.last ?? (itemId, title)
@@ -41,5 +43,86 @@ struct CloudFolderBrowser: View {
             }
         )
         .id(current.id)
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                scrapeCurrent()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                    Text(scraping ? "刮削中…" : "刮削本目录")
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Theme.surface, in: Capsule())
+                .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(scraping)
+            .padding(22)
+            .help("只读取当前已加载的文件名；联网刮削仅在源设置开启时请求 TMDB")
+        }
+        .overlay(alignment: .bottomLeading) {
+            if let scrapeNote {
+                Text(scrapeNote)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.faint)
+                    .padding(22)
+            }
+        }
+    }
+
+    private func scrapeCurrent() {
+        guard let core = state.core, !scraping else { return }
+        scraping = true
+        scrapeNote = nil
+        let scope = current.id
+        Task {
+            do {
+                let page = try await core.children(scope, pageSize: 200)
+                let items = page.items
+                guard let sourceId = items.first?.sourceId, !items.isEmpty else {
+                    scraping = false
+                    scrapeNote = "这一层没有可刮削的条目"
+                    return
+                }
+                let prefix = sourceId + ":"
+                var list: [[String: Any]] = []
+                for item in items.prefix(200) {
+                    var entry: [String: Any] = [
+                        "sourceId": sourceId,
+                        "itemId": item.id.hasPrefix(prefix)
+                            ? String(item.id.dropFirst(prefix.count)) : item.id,
+                        "name": item.title,
+                        "kind": item.kind.lowercased() == "folder" ? "tv" : "movie",
+                    ]
+                    if let poster = item.posterPath, poster.hasPrefix("http") {
+                        entry["thumbUrl"] = poster.hasPrefix(prefix)
+                            ? String(poster.dropFirst(prefix.count)) : poster
+                    }
+                    list.append(entry)
+                }
+                let payload: [String: Any] = [
+                    "dataDir": AppSettings.directory.path,
+                    "sourceId": sourceId,
+                    "online": state.settings.sources.first { $0.id == sourceId }?.onlineScrape ?? false,
+                    "tmdbApiKey": state.settings.tmdbApiKey ?? "",
+                    "proxy": state.settings.tmdbProxy ?? "",
+                    "items": list,
+                ]
+                let result = await Task.detached(priority: .userInitiated) {
+                    CloudScrape.run(payload)
+                }.value
+                let ok = result["ok"] as? Bool ?? false
+                let stats = result["data"] as? [String: Any]
+                scrapeNote = ok
+                    ? "已刮削 \(stats?["scraped"] as? Int ?? 0) 条"
+                    : (result["error"] as? String ?? "刮削失败")
+                refresh &+= 1
+            } catch {
+                scrapeNote = "刮削失败：\(error.localizedDescription)"
+            }
+            scraping = false
+        }
     }
 }

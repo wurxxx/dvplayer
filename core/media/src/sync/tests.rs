@@ -621,6 +621,7 @@ fn request(url: &str, device: &str, mode: &str, sections: BTreeMap<String, Value
         clocks: BTreeMap::new(),
         degraded: Vec::new(),
         allow_rollback: false,
+        enabled_sections: Vec::new(),
     }
 }
 
@@ -1618,4 +1619,47 @@ fn fixtures_conflict_is_deterministic() {
         first.sections["sources"].items.values().next().unwrap().data.as_ref().unwrap()["name"],
         "客厅 Emby（B）"
     );
+}
+
+#[test]
+fn selective_sections_preserve_unchecked_remote() {
+    let mock = MockDav::start(MockConfig::default());
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let url = mock.url();
+
+    let mut both = sections_sources(&[("a", "A")]);
+    both.insert(
+        "appearance".to_owned(),
+        section_value(json!({"mode": "dark", "accent": "blue"})),
+    );
+    let mut engine = Engine::open(dir_a.path()).unwrap();
+    let outcome = engine.sync(request(&url, "aaaaaaaa", "init", both)).unwrap();
+    engine.commit(&outcome.package_id).unwrap();
+
+    // 只勾来源：本机也改了 appearance，但不能上传/应用它。
+    let mut partial = sections_sources(&[("a", "A2")]);
+    partial.insert(
+        "appearance".to_owned(),
+        section_value(json!({"mode": "light", "accent": "red"})),
+    );
+    let mut merge_request = request(&url, "aaaaaaaa", "merge", partial);
+    merge_request.enabled_sections = vec!["sources".to_owned()];
+    let mut engine = Engine::open(dir_a.path()).unwrap();
+    let outcome = engine.sync(merge_request).unwrap();
+    assert_eq!(outcome.changed, vec!["sources".to_owned()]);
+    assert!(!outcome.applied.contains(&"appearance".to_owned()));
+    let package = outcome.package.as_ref().unwrap();
+    assert_eq!(source_names(package), vec!["A2"]);
+    // 未勾选的 appearance 保留远端值，本机的 light/red 没有上传。
+    assert_eq!(package["sections"]["appearance"]["data"]["mode"], "dark");
+    engine.commit(&outcome.package_id).unwrap();
+
+    // 拉取端同样只应用勾选项。
+    let mut pull = request(&url, "bbbbbbbb", "pull", BTreeMap::new());
+    pull.enabled_sections = vec!["sources".to_owned()];
+    let mut engine_b = Engine::open(dir_b.path()).unwrap();
+    let pulled = engine_b.sync(pull).unwrap();
+    assert_eq!(pulled.applied, vec!["sources".to_owned()]);
+    assert_eq!(source_names(pulled.package.as_ref().unwrap()), vec!["A2"]);
 }

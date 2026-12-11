@@ -67,6 +67,9 @@ pub struct SourceConfig {
     /// 连不上时自动往下试，老配置为空就只用 `base`。
     #[serde(default)]
     pub lines: Vec<String>,
+    /// STRM 库是否允许联网刮削（TMDB）。默认关；只影响手动刮削。
+    #[serde(default)]
+    pub online_scrape: bool,
     /// 线路的自定义显示名，键是配置里原样的 URL。
     ///
     /// 以 URL 为键而不是与 `lines` 并列的数组：切线路会把选中的 URL 从 `lines`
@@ -136,7 +139,7 @@ impl SourceConfig {
 }
 
 /// 当前实现的适配器类型。界面的「添加源」下拉框直接用它。
-pub const SUPPORTED_KINDS: &[&str] = &["fnos", "emby", "jellyfin", "local", "plex", "p115", "quark"];
+pub const SUPPORTED_KINDS: &[&str] = &["fnos", "emby", "jellyfin", "local", "strm", "plex", "p115", "quark"];
 
 /// 媒体源的最小接口。
 ///
@@ -309,6 +312,19 @@ pub fn create(config: &SourceConfig) -> Option<Box<dyn MediaSource>> {
                 config.paths.clone()
             };
             Some(Box::new(LocalSource::new_with_roots(
+                config.id.clone(),
+                config.name.clone(),
+                roots,
+                config.data_dir.clone(),
+            )))
+        }
+        "strm" => {
+            let roots = if config.paths.is_empty() {
+                vec![config.base.clone()]
+            } else {
+                config.paths.clone()
+            };
+            Some(Box::new(LocalSource::new_strm(
                 config.id.clone(),
                 config.name.clone(),
                 roots,
@@ -753,6 +769,7 @@ mod line_tests {
             data_dir: String::new(),
             paths: Vec::new(),
             proxy: String::new(),
+            online_scrape: false,
             lines: lines.iter().map(|line| line.to_string()).collect(),
             line_names: Default::default(),
             ..SourceConfig::default()

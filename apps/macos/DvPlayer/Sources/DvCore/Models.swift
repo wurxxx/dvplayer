@@ -35,12 +35,15 @@ public struct SourceConfig: Codable, Identifiable, Hashable, Sendable {
     public var account: String?
     /// 网盘根目录 id，默认 0。界面暂不暴露。
     public var rootId: String?
+    /// 联网刮削（TMDB），只对手动刮削生效。
+    public var onlineScrape: Bool?
 
     public init(id: String = UUID().uuidString, name: String, kind: String = "fnos",
                 base: String, username: String = "", password: String = "",
                 dataDir: String? = nil, paths: [String]? = nil, proxy: String? = nil,
                 lines: [String]? = nil, lineNames: [String: String]? = nil,
-                credential: String? = nil, account: String? = nil, rootId: String? = nil) {
+                credential: String? = nil, account: String? = nil, rootId: String? = nil,
+                onlineScrape: Bool? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -55,6 +58,7 @@ public struct SourceConfig: Codable, Identifiable, Hashable, Sendable {
         self.credential = credential
         self.account = account
         self.rootId = rootId
+        self.onlineScrape = onlineScrape
     }
 
     /// 所有线路：当前地址在前，其余按保存顺序，去空去重。
