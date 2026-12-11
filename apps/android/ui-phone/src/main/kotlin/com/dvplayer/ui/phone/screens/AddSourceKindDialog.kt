@@ -10,35 +10,28 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
@@ -52,12 +45,18 @@ import com.dvplayer.ui.phone.data.SourceKindGroup
 private val LiveAccent = Color(0xFFFFB020)
 
 /**
- * 统一「添加」弹框：按「网盘与 NAS / 媒体服务器 / 直播」分组的图标网格。
+ * 统一「添加」底部弹层：按「网盘与 NAS / 媒体服务器 / 直播」分组的图标网格。
  *
  * 点类型即进入对应表单；这里不承载字段。注册表在
  * `data/SourceKindCatalog.kt`，三端保持同一份 id、顺序、分组与文案。
+ *
+ * item 225：原来是居中 Dialog（选中后卡片翻面再开表单）。这是选择类弹层，
+ * 网格又高（三组九类，小屏上接近满屏且原来没有滚动），后续表单 [AddSourceSheet]
+ * 本身就是底部抽屉，故统一底部化：点蒙层 / 下拉收起，网格超高时内部滚动
+ * （和 [PickerSheet]、[LineSheet] 同一套约定：把手、palette 取色、本体随内容收）。
+ * 翻面动画是居中卡片的过渡装饰，底部化后由「类型层收起 → 表单层升起」接续。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AddSourceKindDialog(
     onDismiss: () -> Unit,
@@ -66,86 +65,92 @@ fun AddSourceKindDialog(
     allowedGroups: Set<SourceKindGroup> = SourceKindGroup.entries.toSet(),
 ) {
     val p = DvTheme.palette
-    val shape = RoundedCornerShape(20.dp)
-    // 选中类型后卡片先翻走，再交给表单弹出，读起来就是同一个弹框翻到背面。
-    var picked by remember { mutableStateOf<String?>(null) }
-    val flip by animateFloatAsState(
-        targetValue = if (picked != null) -90f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "kind-flip",
-    )
-    LaunchedEffect(picked) {
-        picked?.let { delay(180); onPick(it) }
-    }
-
-    Dialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        containerColor = p.surface,
+        contentColor = p.text,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(p.divider),
+            )
+        },
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            contentAlignment = Alignment.Center,
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        rotationY = flip
-                        cameraDistance = 16 * density
-                    }
-                    .clip(shape)
-                    .background(p.surface)
-                    .border(1.dp, p.divider, shape)
-                    .padding(20.dp),
-            ) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Column(Modifier.weight(1f)) {
-                        Text("添加", style = DvType.SectionTitle, color = p.text)
-                        Text(
-                            "选择要添加的类型",
-                            style = DvType.Micro,
-                            color = p.faint,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("添加", style = DvType.SectionTitle, color = p.text)
                     Text(
-                        "取消",
+                        "选择要添加的类型",
                         style = DvType.Micro,
-                        color = p.muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickableNoRipple(onDismiss)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        color = p.faint,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
+                Text(
+                    "取消",
+                    style = DvType.Micro,
+                    color = p.muted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickableNoRipple(onDismiss)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
 
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val gap = 8.dp
-                    val tileWidth = (maxWidth - gap * 2) / 3f
-                    // BoxWithConstraints 是 Box 语义，多个组会叠在同一位置；
-                    // 必须套一层 Column，组之间才会按顺序往下排。
-                    Column {
-                        SourceKindCatalog.groupsFor(allowedGroups).forEach { (group, entries) ->
-                            Text(
-                                group.title,
-                                style = DvType.Micro,
-                                color = p.faint,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 18.dp, start = 2.dp, bottom = 8.dp),
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(gap),
-                                verticalArrangement = Arrangement.spacedBy(gap),
-                                maxItemsInEachRow = 3,
-                            ) {
-                                entries.forEach { entry ->
-                                    KindTile(
-                                        entry = entry,
-                                        width = tileWidth,
-                                        onClick = { if (picked == null) picked = entry.id },
-                                    )
-                                }
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        if (p.isDark) Color.White.copy(alpha = 0.08f)
+                        else Color.Black.copy(alpha = 0.09f),
+                    ),
+            )
+            Spacer(Modifier.height(12.dp))
+
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val gap = 8.dp
+                val tileWidth = (maxWidth - gap * 2) / 3f
+                // BoxWithConstraints 是 Box 语义，多个组会叠在同一位置；
+                // 必须套一层 Column，组之间才会按顺序往下排。
+                // 九类全高约 600dp，短屏放不下：网格区限高内部滚动，别被裁掉。
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SourceKindCatalog.groupsFor(allowedGroups).forEach { (group, entries) ->
+                        Text(
+                            group.title,
+                            style = DvType.Micro,
+                            color = p.faint,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 18.dp, start = 2.dp, bottom = 8.dp),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                            verticalArrangement = Arrangement.spacedBy(gap),
+                            maxItemsInEachRow = 3,
+                        ) {
+                            entries.forEach { entry ->
+                                KindTile(
+                                    entry = entry,
+                                    width = tileWidth,
+                                    onClick = { onPick(entry.id) },
+                                )
                             }
                         }
                     }
