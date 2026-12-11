@@ -182,7 +182,7 @@ public static class TrackPrefs
 
     /// <summary>
     /// 详情页与播放器共用的「当前字幕」：
-    /// 手动选过听手动，否则优先中文轨，再按服务器默认，最后关。
+    /// 手动选过听手动，否则简体 → 繁体 → 任意中文 → 服务器默认 → 关。
     /// </summary>
     public static int ResolveSubtitle(string itemId, IReadOnlyList<SubtitleInfoDto> subtitles)
     {
@@ -196,8 +196,11 @@ public static class TrackPrefs
             return SubtitleOff;
         }
 
-        // 简体优先，其次任意中文，再按服务器默认；一条都认不出来就当关闭。
+        // 简体优先，其次繁体，再任意中文，再按服务器默认；一条都认不出来就当关闭。
+        // 和 macOS `TrackPrefs.resolveSubtitle` / Android `TrackLabels.resolveSubtitle`
+        // 同一套规则：繁体档不能漏给「任意中文」兜底，否则只有繁体的片子选不中。
         var simplified = -1;
+        var traditional = -1;
         var chinese = -1;
         var byDefault = -1;
 
@@ -218,9 +221,15 @@ public static class TrackPrefs
             {
                 simplified = i;
             }
+
+            if (traditional < 0 && IsTraditional(subtitle.Language, subtitle.Title))
+            {
+                traditional = i;
+            }
         }
 
         return simplified >= 0 ? simplified
+            : traditional >= 0 ? traditional
             : chinese >= 0 ? chinese
             : byDefault >= 0 ? byDefault
             : SubtitleOff;

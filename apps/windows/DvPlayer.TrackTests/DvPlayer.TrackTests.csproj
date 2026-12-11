@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 被测的是纯函数，直接链源文件（和 DvPlayer.HomeLibraryTests 同一套路），
+         不引 WPF 外壳工程。TrackPrefsStore 只被 TrackPrefs 的静态构造读一次，
+         测试全用编造的 itemId，不落盘不写盘。MediaCore 只提供 SubtitleInfoDto
+         等数据类，测试不碰原生入口。 -->
+    <Compile Include="../DvPlayer/Services/TrackPrefs.cs" Link="TrackPrefs.cs" />
+    <Compile Include="../DvPlayer/Services/TrackPrefsStore.cs" Link="TrackPrefsStore.cs" />
+    <Compile Include="../DvPlayer/Services/SidecarSubtitles.cs" Link="SidecarSubtitles.cs" />
+    <Compile Include="../DvPlayer/Services/MediaCore.cs" Link="MediaCore.cs" />
+    <!-- MediaCore 的返回类型之一，不链会 CS0246（和 HomeLibraryTests 同样处理）。 -->
+    <Compile Include="../DvPlayer/Services/PlayRecordDto.cs" Link="PlayRecordDto.cs" />
+  </ItemGroup>
+
+</Project>
