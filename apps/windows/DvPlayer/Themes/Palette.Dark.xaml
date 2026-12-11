@@ -170,6 +170,10 @@
        底边硬边。深浅两本同 key。 -->
   <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#1A000000" />
 
+  <!-- 窗口按钮的键盘焦点底（item 207，与浅色同 key）：深色用 15% 白
+       提亮，焦点块在深色顶栏带上读得出来、又不至于白得发烫。 -->
+  <SolidColorBrush x:Key="FocusFillBrush" Color="#26FFFFFF" />
+
   <!--
     ===== v2（2026-11-30 UI 重设计）：OnImage 一族 =====
 

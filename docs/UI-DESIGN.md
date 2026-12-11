@@ -199,8 +199,13 @@ Android 手机端是同一套语义（存的值、派生规则都一样），实
 
 - **窗口 chrome**：不要标题栏。`FluentWindow` 打开 `ExtendsContentIntoTitleBar`，
   内容从窗口最顶上开始，最小化 / 最大化 / 关闭自己画在
-  右上角（`CaptionButton` / `CloseCaptionButton`，46×32，悬停 `#2B2B35`、
-  关闭悬停 `#C42B1C`）。顶部 36px 当标题栏用：拖动移窗、双击最大化。
+  右上角（`CaptionButton` / `CloseCaptionButton`，46×52，悬停 `SurfaceHoverBrush`、
+  关闭悬停 `#C42B1C`）。顶部 52px（`CaptionDragHeight`）当标题栏用：拖动移窗、
+  双击最大化。三颗窗口按钮 2026-12-11 起可被键盘聚焦（item 207：此前
+  `Focusable=False`，焦点根本落不上来、焦点环是死配置）——聚焦时垫
+  `FocusFillBrush` 反衬底（浅色 15% 黑压暗、深色 15% 白提亮，浅色下
+  不会白得溶进顶栏带）+ `FocusRing` 主题色环；正常态（透明底 / 悬停 /
+  按下）观感不变。
   页面工具条因此从 **18px** 起（mac 同值；2026-12-01 从 40 收到 18，
   用户报「除首页外其他页面离顶部太高」），右上角的控件（首页刷新、记录页
   分段、搜索框、服务器页按钮）要给三个按钮让出位置，别让它们压在按钮底下；
@@ -232,6 +237,10 @@ Android 手机端是同一套语义（存的值、派生规则都一样），实
   交互控件（按钮、输入框、密码框、下拉框、开关、滑块、分段）用
   `{StaticResource FocusRing}`——1.5px 主题色圆角环，只在 Tab 到达时出现。
   不要再用 `{x:Null}` 把交互控件的焦点提示一起去掉；
+  顶栏一族 2026-12-11 起在焦点环外加自己的焦点态（item 207，Owner 报浅色下
+  看不清）：☰ 胶囊 / 源胶囊 / 返回 / 刷新 / 轨道收起钮聚焦时外框描边换
+  `AccentInkBrush`（主题色派生档，两主题对比都够，不硬编码）；窗口按钮见
+  「窗口 chrome」条。只动焦点态——玻璃底、顶栏带等正常态观感不变；
 - **搜索框**：`SearchBoxBorder` + `SearchBoxInput` + `SearchBoxPlaceholder`，
   整块挂 `controls:SearchBoxFocus.Enabled="True"`（点图标 / 内边距也能开始输入）；
   **底用 `GlassPanelBrush`（玻璃，mac `Theme.glassPanel` 同源），不要用实色

@@ -2031,6 +2031,64 @@ public partial class MainWindow : FluentWindow
         return pages.Length == 0 ? new[] { "libraries" } : pages;
     }
 
+    /// <summary>
+    /// --focus 自检（item 207 焦点视觉回归）：给指定顶栏控件上键盘焦点，
+    /// 多截一张 focus-&lt;target&gt;.png。target：navpill / rail / pill / search /
+    /// min / max / close / refresh。min / max / close 在 item 207 之前
+    /// Focusable=False，焦点根本落不上来；rail 要先展开导航面板才有这颗钮。
+    /// 截图后焦点留在控件上（Session 0 里清不掉），本次运行的常规页面截图
+    /// 也会带焦点态；要干净常规态单跑一次不带 --focus 的截图。
+    /// </summary>
+    private async Task FocusTopBarForShotAsync(string target, string dir)
+    {
+        UIElement? control = target switch
+        {
+            "navpill" => NavPillButton,
+            "rail" => RailCollapseButton,
+            "pill" => SourcePillButton,
+            "search" => GlobalSearchBox,
+            "min" => MinimizeButton,
+            "max" => MaximizeButton,
+            "close" => CloseButton,
+            "refresh" => RefreshTopButton,
+            _ => null,
+        };
+
+        if (control is null)
+        {
+            Trace.Write($"focus target unknown: {target}");
+            return;
+        }
+
+        if (target == "rail" && !_railExpanded)
+        {
+            SetRailExpanded(true);
+            await Task.Delay(1200); // 等面板滑入动画停稳
+        }
+
+        // navpill 反过来：面板展开态会把 NavPillHost 整块 opacity=0 藏起来
+        // （面板头部自带品牌区），焦点落上去也拍不到。展开态是跨进程持久化的，
+        // 先收起再聚焦，保证 navpill 截图永远是收起态的顶栏。
+        if (target == "navpill" && _railExpanded)
+        {
+            SetRailExpanded(false);
+            await Task.Delay(1200); // 等面板滑出动画停稳
+        }
+
+        Activate();
+        var requested = control.Focus();
+        Trace.Write($"focus {target} requested={requested} " +
+                    $"actual={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        await Task.Delay(600); // 等焦点环与 IsFocused 触发器画稳
+        Trace.Write($"focus {target} at-shot isFocused={control.IsFocused} " +
+                    $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+        UiCapture.Save(this, Path.Combine(dir, $"focus-{target}.png"));
+
+        // 不清焦点：Session 0 自检里 Keyboard.ClearFocus 不生效（焦点拿不走），
+        // 清了也白清；本次运行后面的常规页面截图因此也带焦点态，属预期——
+        // 要干净常规态就单跑一次不带 --focus 的截图。
+    }
+
     /// <summary>依次打开每个页面并保存一张 PNG，然后退出。用于无桌面环境的回归。</summary>
     private async Task CaptureTourAsync(string dir)
     {
@@ -2561,6 +2619,14 @@ public partial class MainWindow : FluentWindow
                 {
                     Trace.Write("iptv play fail " + error.GetType().Name + " " + error.Message);
                 }
+            }
+
+            // --focus <target>：给顶栏控件上焦点再截一张焦点态（item 207）。
+            // 放在常规页面截图之前：截完焦点交回窗口，tag.png 仍是不带焦点的常规态。
+            var focusTarget = ArgumentAfter("--focus");
+            if (focusTarget is { Length: > 0 })
+            {
+                await FocusTopBarForShotAsync(focusTarget, dir);
             }
 
             UiCapture.Save(this, Path.Combine(dir, tag + ".png"));

@@ -151,6 +151,12 @@
        要看出沉浸式 feeling），底边硬边。 -->
   <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#33F2F1EC" />
 
+  <!-- 窗口按钮（最小化 / 最大化 / 关闭）的键盘焦点底（item 207）：
+       浅色用 15% 黑压暗——焦点态绝不能是白块（Owner 报「太白」），
+       压暗在浅色顶栏带上才读得出来；深色同 key 用 15% 白提亮。
+       不跟强调色走：焦点的色相信息交给 FocusRing / 描边，这层只管对比。 -->
+  <SolidColorBrush x:Key="FocusFillBrush" Color="#26000000" />
+
   <!--
     ===== v2：OnImage 一族（key 与深色一致，整本替换） =====
 

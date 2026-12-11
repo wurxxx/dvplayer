@@ -734,11 +734,18 @@
     </Setter>
   </Style>
 
-  <!-- 无标题栏窗口的自绘按钮（46×32，贴在右上角）。
-       和系统一样：平时透明、悬停出底色，关闭悬停变红。 -->
+  <!-- 无标题栏窗口的自绘按钮（46×52，贴在右上角）。
+       和系统一样：平时透明、悬停出底色，关闭悬停变红。
+       焦点态 2026-12-11（item 207）：原来 Focusable=False，键盘焦点根本
+       落不上来（FocusRing 是死配置），Owner 也就无从看清焦点在哪；按 §3
+       焦点框契约去掉 Focusable=False，聚焦时垫 FocusFillBrush 反衬底
+       （浅色 15% 黑压暗、深色 15% 白提亮，都不会溶进顶栏带）+ FocusRing
+       主题色环。自检截图（RenderTargetBitmap）拍不到焦点环那层 adorner，
+       焦点的可读性靠这层底色兜底，所以浓度要给够。
+       触发顺序 focus < hover < press：鼠标在时 hover 压过 focus 底色，
+       按下时两者都被 press 压过。 -->
   <Style x:Key="CaptionButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-    <Setter Property="Focusable" Value="False" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
     <Setter Property="Width" Value="46" />
@@ -751,6 +758,9 @@
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
               <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
@@ -764,9 +774,10 @@
     </Setter>
   </Style>
 
+  <!-- 关闭钮：悬停 / 按下是固定红（既有固定色族，见 §3），焦点态同
+       CaptionButton——FocusFillBrush 反衬底 + FocusRing。 -->
   <Style x:Key="CloseCaptionButton" TargetType="Button">
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-    <Setter Property="Focusable" Value="False" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
     <Setter Property="Width" Value="46" />
@@ -779,6 +790,9 @@
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FocusFillBrush}" />
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="#C42B1C" />
               <Setter Property="Foreground" Value="#FFFFFF" />
@@ -1373,9 +1387,12 @@
 
   <!-- 顶栏源胶囊：状态点 + 源名 + ⌄。点它弹层切源（和展开栏的服务器列表同源）。
        底色 2026-12-11 起用 GlassPanelBrush（原实色 SurfaceBrush 在顶栏大图上
-       切出死板色块；Owner「工具栏上的按钮都加一点透明度」）。 -->
+       切出死板色块；Owner「工具栏上的按钮都加一点透明度」）。
+       焦点态 2026-12-11（item 207）：原来 FocusVisualStyle={x:Null}，键盘焦点
+       落在胶囊上没有任何提示，违反 §3 焦点框契约；改成 FocusRing + 聚焦时
+       外框描边换 AccentInkBrush（主题色派生、两主题都 ≥4.5:1，不硬编码）。 -->
   <Style x:Key="SourcePillButton" TargetType="Button">
-    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Height" Value="32" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="Template">
@@ -1398,6 +1415,10 @@
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Hl" Property="Visibility" Value="Visible" />
             </Trigger>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush"
+                      Value="{DynamicResource AccentInkBrush}" />
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -1405,9 +1426,11 @@
   </Style>
 
   <!-- 顶栏圆形小按钮（返回 / 刷新）：32×32，和胶囊同高。底色同用
-       GlassPanelBrush（原实色 SurfaceBrush，2026-12-11 调透，见色板注释）。 -->
+       GlassPanelBrush（原实色 SurfaceBrush，2026-12-11 调透，见色板注释）。
+       焦点态 2026-12-11（item 207）：同 SourcePillButton，FocusRing +
+       聚焦时描边换 AccentInkBrush（原来是 {x:Null}，焦点落上来没提示）。 -->
   <Style x:Key="TopCircleButton" TargetType="Button">
-    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Width" Value="32" />
     <Setter Property="Height" Value="32" />
     <Setter Property="Cursor" Value="Hand" />
@@ -1430,15 +1453,22 @@
               <Setter TargetName="Hl" Property="Visibility" Value="Visible" />
               <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             </Trigger>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush"
+                      Value="{DynamicResource AccentInkBrush}" />
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
   </Style>
 
-  <!-- 面板头部 ☰ 折叠钮（v3.1 纯点击开合）：展开态点它收回导航栏。 -->
+  <!-- 面板头部 ☰ 折叠钮（v3.1 纯点击开合）：展开态点它收回导航栏。
+       焦点态 2026-12-11（item 207）：原来 FocusVisualStyle={x:Null}，
+       Tab 落上来完全没提示（Owner「根本看不清」）；补 FocusRing，聚焦时
+       再给 1px AccentInkBrush 描边（平时无边框，正常态观感不变）。 -->
   <Style x:Key="RailCollapseButton" TargetType="Button">
-    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="Width" Value="30" />
     <Setter Property="Height" Value="30" />
@@ -1446,7 +1476,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Border x:Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
+          <Border x:Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}"
+                  BorderThickness="0">
             <TextBlock Text="&#xE700;" FontFamily="{StaticResource IconFont}" FontSize="14"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{DynamicResource MutedBrush}" />
@@ -1457,6 +1488,10 @@
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource LineBrush}" />
+            </Trigger>
+            <Trigger Property="IsFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentInkBrush}" />
+              <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
