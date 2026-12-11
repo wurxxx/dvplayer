@@ -49,4 +49,19 @@ class SourceKindCatalogTest {
         assertEquals("fnos", SourceKindCatalog.normalize("future"))
         assertNull(SourceKindCatalog.entry("future"))
     }
+
+    @Test
+    fun pickerGroupsFollowTheEntry() {
+        // 服务器页只开放 storage + media：直播组不进弹框，顺序仍按枚举。
+        assertEquals(
+            listOf(SourceKindGroup.Storage, SourceKindGroup.Media),
+            SourceKindCatalog.groupsFor(setOf(SourceKindGroup.Storage, SourceKindGroup.Media))
+                .map { it.first },
+        )
+        assertEquals(
+            listOf(SourceKindGroup.Live),
+            SourceKindCatalog.groupsFor(setOf(SourceKindGroup.Live)).map { it.first },
+        )
+        assertEquals(3, SourceKindCatalog.groupsFor(SourceKindGroup.entries.toSet()).size)
+    }
 }

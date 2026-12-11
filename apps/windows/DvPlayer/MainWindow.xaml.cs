@@ -2680,26 +2680,6 @@ public partial class MainWindow : FluentWindow
     /// <summary>从页面里跳到侧栏的某一项，并同步高亮。</summary>
     public void NavigateTo(string tag) => SelectNav(tag);
 
-    /// <summary>服务器页在「添加」弹框里选了直播：切到直播页并展开订阅表单。</summary>
-    public void OpenAddIptv()
-    {
-        NavigateTo("iptv");
-        if (ContentFrame.Content is IptvPage page)
-        {
-            page.ShowAddForm();
-        }
-    }
-
-    /// <summary>直播页在「添加」弹框里选了服务器：切到服务器页并展开对应表单。</summary>
-    public void OpenAddSource(string kind)
-    {
-        NavigateTo("sources");
-        if (ContentFrame.Content is SourcesPage page)
-        {
-            page.ShowAddForm(kind);
-        }
-    }
-
     /// <summary>
     /// 点的是已经高亮的菜单项时 SelectionChanged 不触发，单独补一次导航。
     /// 启动后「服务器」是亮的但页面在源首页，点它应该回到服务器列表。

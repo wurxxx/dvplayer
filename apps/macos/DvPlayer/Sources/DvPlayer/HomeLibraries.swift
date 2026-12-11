@@ -55,6 +55,18 @@ enum HomeLibraries {
         }
     }
 
+    /// 当前可见范围里显示名重复的库 id。
+    ///
+    /// 核心不再把「· 源名」拼进标题，同名库改由 UI 在卡片下方补一行服务器名；
+    /// 只有真的重名才标，标题唯一时不显示（也就不会每张卡都挂一遍服务器名）。
+    static func duplicatedIds(_ libs: [ResolvedHomeLibrary]) -> Set<String> {
+        var counts: [String: Int] = [:]
+        for item in libs {
+            counts[item.title, default: 0] += 1
+        }
+        return Set(libs.filter { (counts[$0.title] ?? 0) > 1 }.map(\.id))
+    }
+
     static func normalize(
         libs: [MediaLibrary],
         entries: [HomeLibraryEntry]

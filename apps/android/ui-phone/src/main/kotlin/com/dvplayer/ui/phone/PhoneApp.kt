@@ -48,6 +48,7 @@ import com.dvplayer.ui.phone.data.HomeLibraryPrefs
 import com.dvplayer.ui.phone.data.SourceKindCatalog
 import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.danmaku.DanmakuPrefs
+import com.dvplayer.ui.phone.data.SourceKindGroup
 import com.dvplayer.ui.phone.screens.AddSourceKindDialog
 import com.dvplayer.ui.phone.screens.AddSourceSheet
 import com.dvplayer.ui.phone.screens.SourceSwitchSheet
@@ -76,6 +77,9 @@ sealed interface PhoneRoute {
     /** 「我的媒体」的排序 / 改名 / 隐藏管理页。 */
     data class ManageMedia(val sourceId: String) : PhoneRoute
 }
+
+/** 源列表 / 设置页的「添加」只加网盘与媒体服务器；直播去直播页加。 */
+private val serverKindGroups = setOf(SourceKindGroup.Storage, SourceKindGroup.Media)
 
 private val PhoneTabs = listOf(
     DvTab("媒体", DvGlyph.Media),
@@ -133,6 +137,15 @@ fun PhoneApp(
     // 统一「添加」弹框选中的类型；新增表单不再自己切类型。
     var addingKind by remember { mutableStateOf<String?>(null) }
     var addPickerOpen by remember { mutableStateOf(false) }
+    // 当前入口允许的类型分组：服务器列表 / 设置页只加网盘与媒体服务器。
+    var addPickerGroups by remember {
+        mutableStateOf(setOf(SourceKindGroup.Storage, SourceKindGroup.Media))
+    }
+    // 打开统一「添加」弹框，只展示这个入口允许的分组。
+    fun openAddPicker(groups: Set<SourceKindGroup>) {
+        addPickerGroups = groups
+        addPickerOpen = true
+    }
     // 从「添加」弹框选了直播：切到直播 tab 后由 IptvScreen 展开订阅表单。
     var iptvAddOpen by remember { mutableStateOf(false) }
     // 编辑 / 删除走同一份配置；添加和编辑共用一个弹窗（有 initial 就是编辑）。
@@ -199,14 +212,15 @@ fun PhoneApp(
                                 tab = 2
                             },
                             onPlay = onPlay,
-                            onAddSource = { addPickerOpen = true },
+                            onAddSource = { openAddPicker(serverKindGroups) },
                             onEditSource = { editingSource = it },
                             onDeleteSource = { deletingSource = it },
                             onOpenSwitcher = { switchingSource = true },
                         )
                         1 -> IptvScreen(
                             onPlay = onPlayLive,
-                            onAdd = { addPickerOpen = true },
+                            // 直播页的「添加」直接展开订阅表单，不再弹通用类型框。
+                            onAdd = { iptvAddOpen = true },
                             openAdd = iptvAddOpen,
                             onOpenAddConsumed = { iptvAddOpen = false },
                         )
@@ -234,7 +248,7 @@ fun PhoneApp(
                             subtitleStyle = subtitleStylePrefs,
                             danmaku = danmakuPrefs,
                             discover = discoverPrefs,
-                            onAddSource = { addPickerOpen = true },
+                            onAddSource = { openAddPicker(serverKindGroups) },
                             onReconnect = { scope.launch { repo.reconnect(it) } },
                             // 设置页里那个旧列表的删除也走同一套二次确认。
                             onRemoveSource = { deletingSource = it },
@@ -284,7 +298,7 @@ fun PhoneApp(
                         },
                         onAddSource = {
                             switchingSource = false
-                            addPickerOpen = true
+                            openAddPicker(serverKindGroups)
                         },
                         onDismiss = { switchingSource = false },
                     )
@@ -331,17 +345,12 @@ fun PhoneApp(
                 if (addPickerOpen) {
                     AddSourceKindDialog(
                         onDismiss = { addPickerOpen = false },
+                        allowedGroups = addPickerGroups,
                         onPick = { kind ->
                             addPickerOpen = false
-                            if (kind == "iptv") {
-                                // 直播表单在 IptvScreen 里，切过去后由它展开。
-                                iptvAddOpen = true
-                                tab = 1
-                            } else {
-                                addingKind = SourceKindCatalog.normalize(kind)
-                                addingSource = true
-                                tab = 0
-                            }
+                            addingKind = SourceKindCatalog.normalize(kind)
+                            addingSource = true
+                            tab = 0
                         },
                     )
                 }

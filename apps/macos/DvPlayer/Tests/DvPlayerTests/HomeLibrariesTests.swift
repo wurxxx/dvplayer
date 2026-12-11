@@ -130,6 +130,28 @@ final class HomeLibrariesTests: XCTestCase {
         XCTAssertEqual(resolved.last?.title, "A 源库")
     }
 
+    // MARK: - 重名库的来源标注
+
+    func testDuplicatedIdsOnlyMarksRepeatedVisibleTitles() {
+        let libs = [
+            lib("a1", "电影", sourceId: "src-a"),
+            lib("a2", "电影", sourceId: "src-b"),
+            lib("b1", "剧集", sourceId: "src-a"),
+        ]
+        let resolved = HomeLibraries.resolveGrouped(libs, config: [:])
+        XCTAssertEqual(HomeLibraries.duplicatedIds(resolved), ["a1", "a2"])
+
+        // 改名后不再算重名：卡片就不该多挂一行服务器名。
+        let aliased = HomeLibraries.resolveGrouped(
+            libs, config: ["src-b": [HomeLibraryEntry(id: "a2", alias: "电影 2")]])
+        XCTAssertEqual(HomeLibraries.duplicatedIds(aliased), [])
+
+        // 隐藏的库不参与：只剩一个可见「电影」时不标来源（修掉隐藏库也触发后缀的老问题）。
+        let hidden = HomeLibraries.resolveGrouped(
+            libs, config: ["src-b": [HomeLibraryEntry(id: "a2", hidden: true)]])
+        XCTAssertEqual(HomeLibraries.duplicatedIds(hidden.filter { !$0.hidden }), [])
+    }
+
     // MARK: - settings.json JSON round-trip 与损坏兜底
 
     func testHomeLibrariesRoundTrip() throws {

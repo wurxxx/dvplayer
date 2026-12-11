@@ -35,4 +35,13 @@ final class SourceKindCatalogTests: XCTestCase {
         XCTAssertEqual(SourceKindCatalog.normalize("future"), "fnos")
         XCTAssertEqual(SourceKindCatalog.entry("future"), nil)
     }
+
+    func testAddPickerGroupsFollowTheEntry() {
+        // 服务器页只显示网盘 / NAS 与媒体服务器（live 被入口过滤掉）。
+        XCTAssertEqual(SourceKindCatalog.groups(for: [.storage, .media]), [.storage, .media])
+        XCTAssertEqual(SourceKindCatalog.groups(for: [.live]), [.live])
+        XCTAssertEqual(SourceKindCatalog.groups(for: [.media, .live, .storage]),
+                       [.storage, .media, .live])
+        XCTAssertEqual(Set(SourceKindCatalog.groups(for: [.storage, .media])), [.storage, .media])
+    }
 }

@@ -757,26 +757,38 @@ public partial class LibrariesPage : Page
 
     // —— 首页数据装配（缓存和实时共用）——
 
-    private static List<LibraryCardItem> BuildLibraryCards(IEnumerable<ResolvedHomeLibrary> libraries) =>
-        libraries
-            .Select(item =>
+    private List<LibraryCardItem> BuildLibraryCards(IEnumerable<ResolvedHomeLibrary> libraries)
+    {
+        var items = libraries.ToList();
+        // 核心不再往标题里拼「· 源名」：只有「全部源」里真的重名时才在卡片下方
+        // 标一行服务器名；单源范围里每张卡都挂同一个名字，纯噪音。
+        var duplicated = AppServices.Instance.Settings.LastSourceId == MainWindow.ScopeAll
+            ? items.GroupBy(item => item.Title, StringComparer.Ordinal)
+                .Where(group => group.Count() > 1)
+                .SelectMany(group => group)
+                .Select(item => item.Library.Id)
+                .ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        return items.Select(item =>
+        {
+            var library = item.Library;
+            var card = new LibraryCardItem
             {
-                var library = item.Library;
-                var card = new LibraryCardItem
-                {
-                    Id = library.Id,
-                    SourceId = library.SourceId,
-                    Title = item.Title,
-                    Initial = Palette.InitialOf(item.Title),
-                    PosterPath = library.PosterPath,
-                };
-                card.UseGradient(library.Id + item.Title);
-                card.ShuffleVisibility = AppServices.Instance.Settings.LibraryShuffle
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-                return card;
-            })
-            .ToList();
+                Id = library.Id,
+                SourceId = library.SourceId,
+                Title = item.Title,
+                // 空串也占住这一行（xaml 里 MinHeight），同一行卡片底部才齐平。
+                SourceLabel = duplicated.Contains(library.Id) ? SourceNameFor(library.SourceId) : "",
+                Initial = Palette.InitialOf(item.Title),
+                PosterPath = library.PosterPath,
+            };
+            card.UseGradient(library.Id + item.Title);
+            card.ShuffleVisibility = AppServices.Instance.Settings.LibraryShuffle
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            return card;
+        }).ToList();
+    }
 
     private IReadOnlyList<LibrarySnapshot> _artworkPages = Array.Empty<LibrarySnapshot>();
     /// <summary>图片 / 拼贴缓存作用域：只跟核心实例与源 / 拼贴配置走，不含连接
@@ -886,7 +898,8 @@ public partial class LibrariesPage : Page
                             Math.Max(1, needs.Posters));
                         var backdrops = LibraryCollagePolicy.SelectBackdrops(candidates,
                             Math.Max(1, needs.Backdrops));
-                        var title = BaseLibraryTitle(card.Title, card.SourceId);
+                        // 封面只烙库名：核心已不再拼源名，别名优先。
+                        var title = card.Title;
                         var key = LibraryCollagePolicy.Fingerprint("wall-v3-600x300", fingerprint,
                             card.Id, title, options.Style,
                             System.Text.Json.JsonSerializer.Serialize(posters),
@@ -940,14 +953,6 @@ public partial class LibrariesPage : Page
             }
         }
         catch (OperationCanceledException) { }
-    }
-
-    private static string BaseLibraryTitle(string title, string? sourceId)
-    {
-        var sourceName = AppServices.Instance.Connections.FirstOrDefault(item => item.Id == sourceId)?.Name;
-        var suffix = " · " + sourceName;
-        return !string.IsNullOrWhiteSpace(sourceName) && title.EndsWith(suffix, StringComparison.Ordinal)
-            ? title[..^suffix.Length] : title;
     }
 
     private List<LibrarySection> BuildSections(
@@ -3995,6 +4000,8 @@ public partial class LibrariesPage : Page
         public string Id { get; init; } = "";
         public string? SourceId { get; init; }
         public string Title { get; init; } = "";
+        /// <summary>卡片下方的来源名：只在「全部源」里重名时才有字，空串也占位。</summary>
+        public string SourceLabel { get; init; } = "";
         public string Initial { get; init; } = "";
 
         /// <summary>库自己的封面（Emby 的库图、Plex 的 section art）；空时退回三张海报拼图。</summary>

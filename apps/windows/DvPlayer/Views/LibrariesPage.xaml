@@ -104,6 +104,9 @@
         <TextBlock Text="{Binding Title}" FontSize="12.5" Margin="2,7,0,1"
                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"
                    Visibility="{Binding TitleVisibility}" />
+        <!-- 来源副标题：只有重名的库才有字，空串也占住这一行高度。 -->
+        <TextBlock Text="{Binding SourceLabel}" FontSize="10.5" Margin="2,1,0,0" MinHeight="14"
+                   Foreground="{DynamicResource FaintBrush}" TextTrimming="CharacterEllipsis" />
       </StackPanel>
     </DataTemplate>
 
@@ -148,6 +151,9 @@
         <TextBlock Text="{Binding Title}" FontSize="12.5" Margin="2,7,0,1"
                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"
                    Visibility="{Binding TitleVisibility}" />
+        <!-- 来源副标题：只有重名的库才有字，空串也占住这一行高度。 -->
+        <TextBlock Text="{Binding SourceLabel}" FontSize="10.5" Margin="2,1,0,0" MinHeight="14"
+                   Foreground="{DynamicResource FaintBrush}" TextTrimming="CharacterEllipsis" />
       </StackPanel>
     </DataTemplate>
     <!-- 横向海报（每个库一行） -->

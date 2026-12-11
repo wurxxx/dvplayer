@@ -933,6 +933,21 @@ var tests = new (string Name, Action Run)[]
             Environment.SetEnvironmentVariable("DVPLAYER_DANDANPLAY_BASE", previous);
         }
     }),
+    ("add picker groups follow the entry", () =>
+    {
+        // 服务器页只开放 storage + media：直播组不进弹框，顺序仍按枚举。
+        var server = SourceKindCatalog.Groups(new[] { SourceKindGroup.Storage, SourceKindGroup.Media });
+        Require(server.Select(g => g.Group)
+            .SequenceEqual(new[] { SourceKindGroup.Storage, SourceKindGroup.Media }));
+        Require(server.All(g => g.Group != SourceKindGroup.Live));
+
+        var live = SourceKindCatalog.Groups(new[] { SourceKindGroup.Live });
+        Require(live.Count == 1 && live[0].Group == SourceKindGroup.Live);
+        Require(live[0].Entries.All(e => e.Id == "iptv"));
+
+        // 不传 allowed = 全表，注册表本身没有被过滤。
+        Require(SourceKindCatalog.Groups().Count == 3);
+    }),
 };
 
 foreach (var (name, run) in tests)

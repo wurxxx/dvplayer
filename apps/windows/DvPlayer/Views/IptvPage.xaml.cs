@@ -652,31 +652,10 @@ public partial class IptvPage : Page
         EditorOverlay.Visibility = Visibility.Visible;
     }
 
-    private void OnAddClick(object sender, RoutedEventArgs e)
-    {
-        if (Window.GetWindow(this) is not MainWindow window)
-        {
-            ShowAddForm();
-            return;
-        }
+    /// <summary>直播页的「添加」直接展开订阅表单，不再弹通用类型框。</summary>
+    private void OnAddClick(object sender, RoutedEventArgs e) => ShowAddForm();
 
-        var kind = AddSourceDialog.Pick(window);
-        if (kind is null)
-        {
-            return;
-        }
-
-        // 直播留在本页；服务器交给 MainWindow 切页并展开添加表单。
-        if (kind == "iptv")
-        {
-            ShowAddForm();
-            return;
-        }
-
-        window.OpenAddSource(kind);
-    }
-
-    /// <summary>展开新增订阅表单（弹框选直播 / 从服务器页切过来时都走这里）。</summary>
+    /// <summary>展开新增订阅表单。</summary>
     public void ShowAddForm() =>
         ShowEditor(new IptvSubscriptionDto
         {

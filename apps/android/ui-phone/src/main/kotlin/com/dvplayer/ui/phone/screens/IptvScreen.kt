@@ -526,7 +526,7 @@ private fun SubscriptionCard(
             .padding(top = 12.dp)
             .background(p.surface, RoundedCornerShape(14.dp))
             .border(
-                1.dp,
+                if (sub.active) 1.5.dp else 1.dp,
                 if (sub.active) IptvAccent else p.divider,
                 RoundedCornerShape(14.dp),
             )
@@ -562,7 +562,17 @@ private fun SubscriptionCard(
                 )
             }
             if (sub.active) {
-                Tag("使用中", accent = true)
+                // 「使用中」是状态：系统成功绿勾 + 小字，和服务器在线点同色。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DvGlyph(DvGlyph.CheckCircle, tint = p.success, sizeDp = 14)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "使用中",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.success,
+                    )
+                }
             } else {
                 TextButton(onClick = onUse) { Text("使用", style = DvType.Caption) }
             }
@@ -642,14 +652,14 @@ private fun IptvChip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Tag(text: String, accent: Boolean = false) {
+private fun Tag(text: String) {
     val p = DvTheme.palette
     Text(
         text,
         style = DvType.Micro,
-        color = if (accent) IptvOnAccent else p.muted,
+        color = p.muted,
         modifier = Modifier
-            .background(if (accent) IptvAccent else p.surfaceAlt, RoundedCornerShape(99.dp))
+            .background(p.surfaceAlt, RoundedCornerShape(99.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }

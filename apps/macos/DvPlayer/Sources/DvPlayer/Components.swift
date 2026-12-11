@@ -363,6 +363,9 @@ struct LibraryCard: View {
     let arts: [String?]
     /// 用户起的显示名；nil = 服务器原名。别名已经清洗过，这里不再过 clean。
     var displayTitle: String? = nil
+    /// 卡片下方的来源名：只在当前可见范围里真的重名时由调用方给值，
+    /// nil 时留空占位，保证同一行卡片底部对齐。
+    var sourceName: String? = nil
     /// 卡片尺寸；默认是首页一行的 300×150（和「继续观看」卡一致），
     /// 「我的媒体」整页清单传更小的 280×147。
     var width: CGFloat = 300
@@ -384,13 +387,9 @@ struct LibraryCard: View {
               state.connections.contains(where: { $0.id == library.sourceId && $0.ok })
         else { return nil }
         // 别名必须进封面生成链路：拼图卡上烙的库名和卡片文字层必须是同一个。
-        let title: String
-        if let displayTitle, !displayTitle.isEmpty {
-            title = displayTitle
-        } else {
-            title = LibraryCoverStore.baseTitle(MediaText.clean(library.title),
-                servers: state.settings.sources.map(\.name))
-        }
+        // 核心不再拼「· 源名」，封面只烙库名（别名优先，否则清洗过的原名）。
+        let title = displayTitle.flatMap { $0.isEmpty ? nil : $0 }
+            ?? MediaText.clean(library.title)
         return LibraryCoverStore.Key(sourceID: library.sourceId, libraryID: library.id,
             title: title, style: collage.style, connection: state.connectionSerial,
             refresh: state.homeRefreshSerial)
@@ -479,6 +478,13 @@ struct LibraryCard: View {
                 .lineLimit(1)
                 .frame(width: width, alignment: .leading)
                 .opacity(generatedCover == nil ? 1 : 0)
+
+            // 来源副标题：只有重名的库才有字，空串也占住这一行高度。
+            Text(sourceName ?? "")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.faint)
+                .lineLimit(1)
+                .frame(width: width, height: 14, alignment: .leading)
         }
         .task(id: collageKey) { await loadCollage() }
     }

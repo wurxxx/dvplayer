@@ -144,9 +144,8 @@ class DvRepository(context: Context) {
         return LibraryCoverKey(
             sourceId = library.sourceId,
             libraryId = library.id,
-            // 别名是用户起好的名字，原样烙进封面；原名才需要剥「 · 服务器名」后缀。
-            title = displayTitle?.takeIf { it.isNotBlank() }
-                ?: libraryCoverTitle(library.title, connections.values.map { it.name }),
+            // 封面只烙库名：别名原样使用，否则用核心给的库名（核心不再拼「· 源名」）。
+            title = displayTitle?.takeIf { it.isNotBlank() } ?: library.title,
             style = style,
             posters = collageArtPaths(posters, maxOf(1, style.posterCount)),
             backdrops = collageArtPaths(backdrops, maxOf(1, style.backdropCount)),

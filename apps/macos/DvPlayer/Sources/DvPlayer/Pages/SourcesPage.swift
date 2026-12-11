@@ -294,43 +294,36 @@ struct SourcesPage: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(Theme.faint)
                                 .padding(.leading, 2)
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 300), spacing: 16,
-                                                   alignment: .topLeading)],
-                                alignment: .leading,
-                                spacing: 16
-                            ) {
-                                ForEach(group.sources) { config in
-                                    // 拖到同组另一个源上就占它的位置；跨组拖动没有意义
-                                    // （组是按类型分的），直接忽略。
-                                    let isTarget = dropTargetId == config.id
-                                    sourceCard(config)
-                                        .scaleEffect(isTarget ? 1.015 : 1)
-                                        .animation(.easeOut(duration: 0.12), value: isTarget)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: Theme.radiusCard)
-                                                .stroke(Theme.accent, lineWidth: isTarget ? 1.5 : 0)
-                                        }
-                                        .onDrag {
-                                            draggingId = config.id
-                                            return NSItemProvider(object: config.id as NSString)
-                                        }
-                                        .onDrop(
-                                            of: [.text],
-                                            delegate: SourceDropDelegate(
-                                                targetId: config.id,
-                                                draggingId: $draggingId,
-                                                dropTargetId: $dropTargetId,
-                                                move: { id, target in
-                                                    guard let from = state.settings.sources.first(where: { $0.id == id }),
-                                                          let to = state.settings.sources.first(where: { $0.id == target }),
-                                                          Self.groupTitle(for: from.kind) == Self.groupTitle(for: to.kind)
-                                                    else { return }
-                                                    state.moveSource(id, to: target)
-                                                }
-                                            )
+                            EqualHeightGrid(group.sources, minItemWidth: 300, spacing: 16) { config in
+                                // 拖到同组另一个源上就占它的位置；跨组拖动没有意义
+                                // （组是按类型分的），直接忽略。
+                                let isTarget = dropTargetId == config.id
+                                sourceCard(config)
+                                    .scaleEffect(isTarget ? 1.015 : 1)
+                                    .animation(.easeOut(duration: 0.12), value: isTarget)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: Theme.radiusCard)
+                                            .stroke(Theme.accent, lineWidth: isTarget ? 1.5 : 0)
+                                    }
+                                    .onDrag {
+                                        draggingId = config.id
+                                        return NSItemProvider(object: config.id as NSString)
+                                    }
+                                    .onDrop(
+                                        of: [.text],
+                                        delegate: SourceDropDelegate(
+                                            targetId: config.id,
+                                            draggingId: $draggingId,
+                                            dropTargetId: $dropTargetId,
+                                            move: { id, target in
+                                                guard let from = state.settings.sources.first(where: { $0.id == id }),
+                                                      let to = state.settings.sources.first(where: { $0.id == target }),
+                                                      Self.groupTitle(for: from.kind) == Self.groupTitle(for: to.kind)
+                                                else { return }
+                                                state.moveSource(id, to: target)
+                                            }
                                         )
-                                }
+                                    )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -471,7 +464,8 @@ struct SourcesPage: View {
             .help("重新连接全部")
 
             if !isEditing {
-                Button("添加") { state.addPickerOpen = true }
+                // 服务器页只加网盘 / NAS 与媒体服务器；直播去直播页加。
+                Button("添加") { state.openAddPicker([.storage, .media]) }
                     .buttonStyle(PrimaryButtonStyle())
             }
         }
@@ -488,7 +482,7 @@ struct SourcesPage: View {
             Text("支持飞牛影视、Emby、Jellyfin、Plex 与 SMB / NFS / WebDAV")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.faint)
-            Button("添加") { state.addPickerOpen = true }
+            Button("添加") { state.openAddPicker([.storage, .media]) }
                 .buttonStyle(PrimaryButtonStyle())
                 .padding(.top, 6)
         }
@@ -522,7 +516,9 @@ struct SourcesPage: View {
                 .lineLimit(1)
                 .padding(.top, 12)
 
+            // 线路胶囊比纯文本高：统一最小高度，同一行卡片不受线路条数影响。
             cardSubtitle(config)
+                .frame(minHeight: 26, alignment: .leading)
                 .padding(.top, 5)
 
             if let text = counts?.displayText {
@@ -542,6 +538,9 @@ struct SourcesPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 6)
             }
+
+            // 行高由等高网格拉伸：多出来的空间留在这里，编辑 / 删除始终贴底。
+            Spacer(minLength: 0)
 
             HStack(spacing: 2) {
                 Spacer(minLength: 0)
@@ -594,7 +593,6 @@ struct SourcesPage: View {
             }
             .opacity(hoveredId == config.id ? 1 : 0)
             .animation(.easeOut(duration: 0.12), value: hoveredId)
-            .padding(.top, 10)
         }
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: 150, alignment: .leading)

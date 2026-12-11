@@ -46,6 +46,7 @@ import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.ui.phone.data.SourceKindCatalog
 import com.dvplayer.ui.phone.data.SourceKindEntry
 import com.dvplayer.design.SourceIcon
+import com.dvplayer.ui.phone.data.SourceKindGroup
 
 /// 直播页固定琥珀；和 IPTV 表单同一套。
 private val LiveAccent = Color(0xFFFFB020)
@@ -61,6 +62,8 @@ private val LiveAccent = Color(0xFFFFB020)
 fun AddSourceKindDialog(
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
+    /** 入口允许的分组；默认全表。服务器页传 storage + media，不显示「直播」。 */
+    allowedGroups: Set<SourceKindGroup> = SourceKindGroup.entries.toSet(),
 ) {
     val p = DvTheme.palette
     val shape = RoundedCornerShape(20.dp)
@@ -123,7 +126,7 @@ fun AddSourceKindDialog(
                     // BoxWithConstraints 是 Box 语义，多个组会叠在同一位置；
                     // 必须套一层 Column，组之间才会按顺序往下排。
                     Column {
-                        SourceKindCatalog.groups.forEach { (group, entries) ->
+                        SourceKindCatalog.groupsFor(allowedGroups).forEach { (group, entries) ->
                             Text(
                                 group.title,
                                 style = DvType.Micro,

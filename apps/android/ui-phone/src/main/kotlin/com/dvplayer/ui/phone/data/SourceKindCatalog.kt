@@ -43,6 +43,15 @@ object SourceKindCatalog {
             entries(group).takeIf { it.isNotEmpty() }?.let { group to it }
         }
 
+    /**
+     * 某个入口允许出现的分组：只保留传入的组、去掉空组，顺序仍按枚举。
+     *
+     * 注册表本身不动（[entries] 仍是唯一真源），过滤只作用在弹框展示上：
+     * 服务器页不显示「直播」，直播页不经过弹框。
+     */
+    fun groupsFor(allowed: Set<SourceKindGroup>): List<Pair<SourceKindGroup, List<SourceKindEntry>>> =
+        groups.filter { it.first in allowed }
+
     fun entry(kind: String): SourceKindEntry? {
         val normalized = if (kind.equals("feiniu", true)) "fnos" else kind.lowercase()
         return entries.firstOrNull { it.id == normalized }

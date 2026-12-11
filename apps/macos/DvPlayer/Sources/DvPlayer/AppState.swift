@@ -131,16 +131,29 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 「添加」弹框是否打开。服务器页和直播页的添加入口都走它。
+    /// 「添加」弹框是否打开。服务器页的添加入口走它；直播页直接展开自己的表单。
     @Published var addPickerOpen = false
+
+    /// 当前入口允许的类型分组。弹框只渲染这几组，注册表本身不动。
+    @Published var addPickerGroups: [SourceKindGroup] = SourceKindGroup.allCases
 
     /// 弹框选完类型后的待办：对应页面出现时直接展开自己的表单。
     @Published var addRequest: AddSourceRequest?
+
+    /// 打开统一「添加」弹框，只展示入口允许的分组。
+    func openAddPicker(_ groups: [SourceKindGroup] = SourceKindGroup.allCases) {
+        addPickerGroups = groups
+        addPickerOpen = true
+    }
 
     /// 在弹框里选了一个类型：先切到能承载它的页面，再让那个页面打开表单。
     func requestAdd(kind: String) {
         let normalized = SourceKindCatalog.normalize(kind)
         addPickerOpen = false
+        // 入口过滤：当前入口没开放的分组直接忽略，绕过弹框传来的类型也不生效。
+        guard let group = SourceKindCatalog.entry(normalized)?.group,
+              SourceKindCatalog.groups(for: addPickerGroups).contains(group)
+        else { return }
         addRequest = AddSourceRequest(kind: normalized)
         page = normalized == "iptv" ? .iptv : .sources
     }

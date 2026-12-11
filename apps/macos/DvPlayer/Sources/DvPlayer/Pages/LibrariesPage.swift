@@ -946,6 +946,18 @@ struct LibrariesPage: View {
 
     /// 库卡：首页一行和整页清单共用。默认是首页一行的 300×150，
     /// 清单传更小的 280×147。
+    /// 当前可见范围里真的重名的库 id；单源范围里来源都一样，标了也没信息。
+    private var duplicatedLibraryIds: Set<String> {
+        HomeLibraries.duplicatedIds(visibleLibraries)
+    }
+
+    /// 卡片下方的来源名：只在重名时给值，其余留空占位。
+    private func sourceLabel(for section: LibrarySection) -> String? {
+        guard isAll, duplicatedLibraryIds.contains(section.library.id) else { return nil }
+        let name = sourceName(for: section.library.sourceId)
+        return name.isEmpty ? nil : name
+    }
+
     private func libraryCard(_ section: LibrarySection,
                              width: CGFloat = 300,
                              height: CGFloat = 150) -> some View {
@@ -955,6 +967,7 @@ struct LibrariesPage: View {
                         .filter { !$0.isEmpty }
                         .map { Optional($0) },
                     displayTitle: section.title,
+                    sourceName: sourceLabel(for: section),
                     width: width,
                     height: height,
                     onShuffle: state.settings.libraryShuffle ? {
@@ -1158,9 +1171,10 @@ struct LibrariesPage: View {
                                         title: section.title,
                                         isLibrary: true))
             }
-            // 跨源首页里不同服务器可能有同名库，悬停标一下来源。
-            .help(isAll ? "\(section.library.title) · \(sourceName(for: section.library.sourceId))"
-                        : section.library.title)
+            // 跨源首页里不同服务器可能有同名库，悬停标一下来源（不重复拼库名）。
+            .help(isAll && duplicatedLibraryIds.contains(section.library.id)
+                  ? "\(section.title) · 来源：\(sourceName(for: section.library.sourceId))"
+                  : section.title)
 
             if section.items.isEmpty {
                 Caption(text: "这个库里还没有条目。", size: 12.5)

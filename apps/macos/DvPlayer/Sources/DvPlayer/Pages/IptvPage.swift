@@ -96,12 +96,6 @@ struct IptvPage: View {
             }
         }
         .task(id: reloadKey) { await loadChannels() }
-        // 弹框选了直播：页面切过来后直接展开订阅表单。
-        .task(id: state.addRequest?.id) {
-            guard let request = state.addRequest, request.kind == "iptv" else { return }
-            state.addRequest = nil
-            beginAdd()
-        }
         .sheet(item: $editing) { sub in
             IptvEditSheet(subscription: sub) { saved, refresh in
                 Task {
@@ -142,7 +136,7 @@ struct IptvPage: View {
                 globalEpgOpen = true
             }
             .buttonStyle(SecondaryButtonStyle())
-            Button("添加") { state.addPickerOpen = true }
+            Button("添加") { beginAdd() }
                 .buttonStyle(IptvAccentButtonStyle())
         }
     }
@@ -158,7 +152,7 @@ struct IptvPage: View {
             Text("支持 M3U / M3U8 与 TXT（分组用 ,#genre#）")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.faint)
-            Button("添加") { state.addPickerOpen = true }
+            Button("添加") { beginAdd() }
                 .buttonStyle(IptvAccentButtonStyle())
                 .padding(.top, 6)
         }
@@ -171,11 +165,9 @@ struct IptvPage: View {
     // MARK: - 订阅卡片
 
     private var subscriptionGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 16)],
-                  alignment: .leading, spacing: 16) {
-            ForEach(subscriptions) { sub in
-                subscriptionCard(sub)
-            }
+        // 和服务器卡片同一套等高网格：同一行底部齐平，卡片里的 Spacer 把操作行顶到底。
+        EqualHeightGrid(subscriptions, minItemWidth: 320, spacing: 16) { sub in
+            subscriptionCard(sub)
         }
     }
 
@@ -205,7 +197,15 @@ struct IptvPage: View {
                 }
                 Spacer(minLength: 4)
                 if sub.active {
-                    tag("使用中", accent: true)
+                    // 「使用中」是状态，不是品牌强调：系统成功绿和服务器在线点同色。
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("使用中")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(Theme.success)
+                    .help("当前使用中的订阅")
                 } else {
                     Button("使用") { activate(sub) }
                         .buttonStyle(SecondaryButtonStyle())
@@ -240,6 +240,9 @@ struct IptvPage: View {
                     .foregroundStyle(Theme.danger)
                     .lineLimit(1)
             }
+
+            // 行高由等高网格拉伸：多出来的空间留在这里，操作行始终贴底。
+            Spacer(minLength: 0)
 
             Divider().overlay(Theme.hairline)
 
@@ -292,7 +295,8 @@ struct IptvPage: View {
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusCard))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.radiusCard)
-                .stroke(sub.active ? IptvColors.accent : Theme.hairline, lineWidth: 1)
+                .stroke(sub.active ? IptvColors.accent : Theme.hairline,
+                        lineWidth: sub.active ? 1.5 : 1)
         )
         .contextMenu {
             Button("编辑") { editing = sub }

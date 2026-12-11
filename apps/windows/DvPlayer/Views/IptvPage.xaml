@@ -1,12 +1,15 @@
 <Page x:Class="DvPlayer.Views.IptvPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:controls="clr-namespace:DvPlayer.Controls"
       Background="Transparent">
 
   <Page.Resources>
     <!-- 直播页固定琥珀：不跟 App 主题色走（和第二阶段线路选择器同一套）。 -->
     <SolidColorBrush x:Key="IptvAccentBrush" Color="#FFB020" />
     <SolidColorBrush x:Key="IptvOnAccentBrush" Color="#1A1200" />
+    <!-- 图标块底色：和 macOS / Android 一样的淡琥珀（accent 14%）。 -->
+    <SolidColorBrush x:Key="IptvAccentSoftBrush" Color="#24FFB020" />
 
     <Style x:Key="IptvAccentButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
       <Setter Property="Background" Value="{StaticResource IptvAccentBrush}" />
@@ -72,13 +75,13 @@
         <ItemsControl x:Name="SubscriptionList" Margin="0,14,0,0">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
-              <WrapPanel />
+              <!-- 和服务器页同一套：列数按宽度算、行内等高，卡片不再写死 326。 -->
+              <controls:ServerGrid MinCardWidth="320" Gap="14" />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate>
-              <Border Width="326" Margin="0,0,14,14" Padding="15" CornerRadius="12"
-                      BorderThickness="1">
+              <Border Padding="15" CornerRadius="12" BorderThickness="1">
                 <Border.Style>
                   <Style TargetType="Border">
                     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
@@ -86,34 +89,52 @@
                     <Style.Triggers>
                       <DataTrigger Binding="{Binding Active}" Value="True">
                         <Setter Property="BorderBrush" Value="{StaticResource IptvAccentBrush}" />
+                        <Setter Property="BorderThickness" Value="1.5" />
                       </DataTrigger>
                     </Style.Triggers>
                   </Style>
                 </Border.Style>
-                <StackPanel>
+                <Grid>
+                  <!-- 行高由 ServerGrid 拉伸：内容在上，分隔线 + 操作行贴底。 -->
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+                  <StackPanel Grid.Row="0">
                   <Grid>
-                    <StackPanel Margin="0,0,76,0">
-                      <!-- 和服务器卡片同一套：左上类型图标（电视），名称与地址在右。 -->
-                      <Border Width="34" Height="34" CornerRadius="9" HorizontalAlignment="Left"
-                              Background="{DynamicResource SurfaceHoverBrush}">
-                        <TextBlock Text="&#xE7F4;" FontFamily="{StaticResource IconFont}"
-                                   FontSize="16" Foreground="{StaticResource IptvAccentBrush}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                      </Border>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <!-- 和服务器卡片 / mac / Android 同一套：图标在左，名称与地址在右。 -->
+                    <Border Grid.Column="0" Width="38" Height="38" CornerRadius="10"
+                            VerticalAlignment="Top"
+                            Background="{StaticResource IptvAccentSoftBrush}">
+                      <TextBlock Text="&#xE7F4;" FontFamily="{StaticResource IconFont}"
+                                 FontSize="18" Foreground="{StaticResource IptvAccentBrush}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="10,0,10,0" VerticalAlignment="Top">
                       <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold"
-                                 Foreground="{DynamicResource TextBrush}" Margin="0,9,0,0"
+                                 Foreground="{DynamicResource TextBrush}"
                                  TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding UrlMasked}" FontSize="12.5" Margin="0,4,0,0"
                                  Foreground="{DynamicResource MutedBrush}"
                                  TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <Grid HorizontalAlignment="Right" VerticalAlignment="Top">
-                      <Border x:Name="ActiveTag" CornerRadius="99" Padding="8,3"
-                              Background="{StaticResource IptvAccentBrush}"
-                              Visibility="{Binding ActiveVisibility}">
-                        <TextBlock Text="使用中" FontSize="11.5"
-                                   Foreground="{StaticResource IptvOnAccentBrush}" />
-                      </Border>
+                    <Grid Grid.Column="2" VerticalAlignment="Top">
+                      <!-- 「使用中」是状态：系统成功绿勾 + 小字，不再用琥珀胶囊。 -->
+                      <StackPanel x:Name="ActiveTag" Orientation="Horizontal"
+                                  Visibility="{Binding ActiveVisibility}"
+                                  ToolTip="当前使用中的订阅">
+                        <TextBlock Text="&#xE73E;" FontFamily="{StaticResource IconFont}"
+                                   FontSize="11" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SuccessBrush}" />
+                        <TextBlock Text="使用中" FontSize="12" Margin="4,0,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SuccessBrush}" />
+                      </StackPanel>
                       <Button x:Name="UseButton" Content="使用" Tag="{Binding Id}"
                               Click="OnActivateClick" Style="{StaticResource GhostButton}"
                               Padding="10,3" FontSize="12" Visibility="{Binding UseVisibility}" />
@@ -162,8 +183,10 @@
                              Foreground="{DynamicResource DangerBrush}"
                              TextTrimming="CharacterEllipsis"
                              Visibility="{Binding ErrorVisibility}" />
+                  </StackPanel>
 
-                  <Border Height="1" Background="{DynamicResource HairlineBrush}" Margin="0,10,0,10" />
+                  <StackPanel Grid.Row="1">
+                  <Border Height="1" Background="{DynamicResource HairlineBrush}" Margin="0,12,0,10" />
 
                   <StackPanel Orientation="Horizontal">
                     <Button Tag="{Binding Id}" Click="OnRefreshClick"
@@ -188,7 +211,8 @@
                       </StackPanel>
                     </Button>
                   </StackPanel>
-                </StackPanel>
+                  </StackPanel>
+                </Grid>
               </Border>
             </DataTemplate>
           </ItemsControl.ItemTemplate>

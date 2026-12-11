@@ -18,16 +18,20 @@ public partial class AddSourceDialog : Window
 {
     public string? SelectedKind { get; private set; }
 
-    public AddSourceDialog()
+    /// <summary>入口允许的分组；null = 全部。</summary>
+    private readonly IReadOnlyCollection<SourceKindGroup>? _allowed;
+
+    public AddSourceDialog(IReadOnlyCollection<SourceKindGroup>? allowed = null)
     {
+        _allowed = allowed;
         InitializeComponent();
         BuildGroups();
     }
 
-    /// <summary>选一个类型；取消返回 null。</summary>
-    public static string? Pick(Window? owner)
+    /// <summary>选一个类型；取消返回 null。allowed 只影响展示，注册表本身不动。</summary>
+    public static string? Pick(Window? owner, IReadOnlyCollection<SourceKindGroup>? allowed = null)
     {
-        var dialog = new AddSourceDialog();
+        var dialog = new AddSourceDialog(allowed);
         if (owner is not null && !ReferenceEquals(owner, dialog))
         {
             dialog.Owner = owner;
@@ -37,7 +41,7 @@ public partial class AddSourceDialog : Window
 
     private void BuildGroups()
     {
-        foreach (var (group, entries) in SourceKindCatalog.Groups())
+        foreach (var (group, entries) in SourceKindCatalog.Groups(_allowed))
         {
             GroupsHost.Children.Add(new TextBlock
             {

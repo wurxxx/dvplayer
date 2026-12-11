@@ -44,12 +44,18 @@ public static class SourceKindCatalog
         _ => string.Empty,
     };
 
-    /// <summary>有内容的组，按固定顺序返回。</summary>
-    public static IReadOnlyList<(SourceKindGroup Group, IReadOnlyList<SourceKindEntry> Entries)> Groups()
+    /// <summary>有内容的组，按固定顺序返回。传 allowed 时只返回入口开放的分组。</summary>
+    public static IReadOnlyList<(SourceKindGroup Group, IReadOnlyList<SourceKindEntry> Entries)> Groups(
+        IEnumerable<SourceKindGroup>? allowed = null)
     {
+        var open = allowed?.ToHashSet();
         var groups = new List<(SourceKindGroup, IReadOnlyList<SourceKindEntry>)>();
         foreach (var group in Enum.GetValues<SourceKindGroup>())
         {
+            if (open is not null && !open.Contains(group))
+            {
+                continue;
+            }
             var entries = Entries.Where(entry => entry.Group == group).ToList();
             if (entries.Count > 0)
             {

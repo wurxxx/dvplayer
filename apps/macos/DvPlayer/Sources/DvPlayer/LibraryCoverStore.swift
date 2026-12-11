@@ -119,15 +119,6 @@ actor LibraryCoverStore {
             title: key.title, style: key.style)
     }
 
-    static func baseTitle(_ title: String, servers: [String]) -> String {
-        guard let range = title.range(of: " · ", options: .backwards) else { return title }
-        let suffix = title[range.upperBound...].trimmingCharacters(in: .whitespaces)
-        guard !suffix.isEmpty,
-              servers.contains(where: { $0.compare(suffix, options: .caseInsensitive) == .orderedSame })
-        else { return title }
-        return String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-    }
-
     @MainActor static func registerFonts() { LibraryCollageRenderer.registerFonts() }
 
     /// 离线自检（`DVPLAYER_COVER_TEST`）：用几张本地海报渲一张封面写盘，

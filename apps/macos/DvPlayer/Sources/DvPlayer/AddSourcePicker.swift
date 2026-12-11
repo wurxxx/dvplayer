@@ -6,8 +6,18 @@ import DvCore
 /// 点一个类型就进入它自己的表单；这里不承载任何字段。注册表在
 /// `DvCore/SourceKindCatalog.swift`，三端保持同一份 id、顺序和文案。
 struct AddSourcePicker: View {
+    /// 入口允许的分组；服务器页传 `[.storage, .media]`，不显示「直播」。
+    let groups: [SourceKindGroup]
     let onPick: (String) -> Void
     let onCancel: () -> Void
+
+    init(groups: [SourceKindGroup] = SourceKindGroup.allCases,
+         onPick: @escaping (String) -> Void,
+         onCancel: @escaping () -> Void) {
+        self.groups = groups
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
 
     @State private var hovered: String?
     /// 选中类型时卡片先翻走，再由父视图翻出表单。
@@ -35,15 +45,15 @@ struct AddSourcePicker: View {
                         .foregroundStyle(Theme.faint)
                         .padding(.top, 4)
 
-                    ForEach(SourceKindGroup.allCases) { group in
-                        let entries = SourceKindCatalog.entries(in: group)
-                        if !entries.isEmpty {
-                            Text(group.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.faint)
-                                .padding(.leading, 2)
-                                .padding(.top, 18)
-                                .padding(.bottom, 8)
+                ForEach(SourceKindCatalog.groups(for: groups)) { group in
+                    let entries = SourceKindCatalog.entries(in: group)
+                    if !entries.isEmpty {
+                        Text(group.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.faint)
+                            .padding(.leading, 2)
+                            .padding(.top, 18)
+                            .padding(.bottom, 8)
 
                             LazyVGrid(columns: columns, spacing: 10) {
                                 ForEach(entries) { entry in

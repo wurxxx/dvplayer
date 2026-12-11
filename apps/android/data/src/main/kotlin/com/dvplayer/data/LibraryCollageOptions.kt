@@ -94,17 +94,6 @@ fun libraryFallbackArts(
 fun usePlexLibraryFallback(collageEnabled: Boolean, sourceKind: String?): Boolean =
     !collageEnabled && sourceKind.equals("plex", ignoreCase = true)
 
-internal fun libraryCoverTitle(title: String, serverNames: Collection<String>): String {
-    val index = title.lastIndexOf(" · ")
-    if (index <= 0) return title
-    val suffix = title.substring(index + 3).trim()
-    return if (suffix.isNotEmpty() && serverNames.any { it.equals(suffix, ignoreCase = true) }) {
-        title.substring(0, index).trim()
-    } else {
-        title
-    }
-}
-
 internal fun ellipsizeLibraryTitle(
     title: String,
     maxWidth: Float,

@@ -453,7 +453,10 @@ impl MediaHub {
 
     /// 所有源的媒体库；某个源失败就跳过它，全失败才报错。
     ///
-    /// 两个源都叫「影视」时，标题后追加源名，否则界面上分不清按下的是哪个。
+    /// 标题保持服务器原名。两个源都叫「影视」时也不再拼「· 源名」：
+    /// 名字来自核心、三端同时消费，拼进去会污染搜索与库内页标题，还会被
+    /// 烙进生成的海报墙封面。是否标来源由 UI 按当前可见范围决定（重名时
+    /// 卡片下方另起一行显示服务器名）。
     pub fn libraries(&self) -> Result<Vec<MediaLibrary>> {
         let mut list = self.collect(
             |entry| entry.source.libraries(),
@@ -464,19 +467,9 @@ impl MediaHub {
             },
         )?;
 
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for item in &list {
-            *counts.entry(item.library.title.clone()).or_default() += 1;
-        }
-
         Ok(list
             .drain(..)
-            .map(|QualifiedLibrary { entry_id, source_name, mut library }| {
-                let title = library.title.clone();
-                if counts.get(&title).copied().unwrap_or(0) > 1 {
-                    library.title = format!("{title} · {source_name}");
-                }
-
+            .map(|QualifiedLibrary { entry_id, mut library, .. }| {
                 library.id = qualify(&entry_id, &library.id);
                 // 聚合层的「源」是入口 id，与设置页的 Connections 对齐。
                 library.source_id = entry_id;
@@ -2411,11 +2404,14 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_library_titles_get_the_source_name() {
-        // 两个源都叫「影视」，标题必须能区分，否则胶囊按错了都不知道。
+    fn duplicate_library_titles_stay_clean() {
+        // 两个源都叫「影视」：核心不再拼源名（来源由 UI 决定要不要标），
+        // id 仍然带源前缀，按下哪张卡依然不会走错。
         let libs = two_sources().libraries().unwrap();
-        assert_eq!(libs[0].title, "影视 · a");
-        assert_eq!(libs[1].title, "影视 · b");
+        assert_eq!(libs[0].title, "影视");
+        assert_eq!(libs[1].title, "影视");
+        assert_eq!(libs[0].source_id, "a");
+        assert_eq!(libs[1].source_id, "b");
     }
 
     #[test]

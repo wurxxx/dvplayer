@@ -83,14 +83,6 @@ class LibraryCollageOptionsTest {
         assertEquals(listOf("p1", "p2", "p3"), filled)
     }
 
-    @Test
-    fun `only a known server suffix is removed from the library name`() {
-        assertEquals("电影", libraryCoverTitle("电影 · Living Room", listOf("living room")))
-        assertEquals("电影 · 导演版", libraryCoverTitle("电影 · 导演版", listOf("Living Room")))
-        assertEquals("电影", libraryCoverTitle("电影", emptyList()))
-    }
-
-    @Test
     fun `title fitting keeps surrogate pairs and combining characters intact`() {
         val measure: (String) -> Float = { it.codePointCount(0, it.length).toFloat() }
         assertEquals("电影", ellipsizeLibraryTitle("电影", 2f, measure))

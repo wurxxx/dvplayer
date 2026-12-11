@@ -1093,16 +1093,11 @@ public partial class SourcesPage : Page
             return;
         }
 
-        var kind = AddSourceDialog.Pick(window);
+        // 服务器页只加网盘 / NAS 与媒体服务器；直播去直播页加。
+        var kind = AddSourceDialog.Pick(window,
+            new[] { SourceKindGroup.Storage, SourceKindGroup.Media });
         if (kind is null)
         {
-            return;
-        }
-
-        // 直播的订阅表单在 IptvPage：那边会先切页，再展开编辑器。
-        if (kind == "iptv")
-        {
-            window.OpenAddIptv();
             return;
         }
 
