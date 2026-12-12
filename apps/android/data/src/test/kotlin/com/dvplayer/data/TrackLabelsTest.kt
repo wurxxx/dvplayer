@@ -112,4 +112,40 @@ class TrackLabelsTest {
         assertEquals(null, TrackLabels.channelsLabel(null))
         assertEquals(null, TrackLabels.channelsLabel(0))
     }
+
+    @Test
+    fun `音轨编码来源服务器表优先内核兜底`() {
+        // item 251（对齐桌面端）：服务器轨道表的规整名优先；服务器表缺失才退
+        // 内核的 ffmpeg 名。旧口径（内核优先）会让起播前后同一条音轨翻名。
+        assertEquals("DTS-HD MA", TrackLabels.audioCodec("DTS-HD MA", "dts"))
+        // 服务器表 codec 空串视同缺失，退内核。
+        assertEquals("dts", TrackLabels.audioCodec("", "dts"))
+        assertEquals("dts", TrackLabels.audioCodec("   ", "dts"))
+        assertEquals("dts", TrackLabels.audioCodec(null, "dts"))
+        // 两边都没有就不显示编码。
+        assertEquals(null, TrackLabels.audioCodec(null, null))
+        assertEquals(null, TrackLabels.audioCodec("", ""))
+    }
+
+    @Test
+    fun `同一条音轨起播前后detail一致`() {
+        // 起播前（工厂路径）：只有服务器表，没有内核来源。
+        val beforeStart = TrackLabels.audioDetail(
+            serverCodec = "DTS-HD MA", profile = "MHA",
+            channels = 6, layout = "L R C LFE Lb Rb",
+        )
+        // 起播后（内核轨路径）：内核给 ffmpeg 名 `dts`，服务器表给规整名。
+        val afterStart = TrackLabels.audioDetail(
+            serverCodec = "DTS-HD MA", kernelCodec = "dts", profile = "MHA",
+            channels = 6, layout = "L R C LFE Lb Rb",
+        )
+        // 同一条音轨起播前后 detail 必须一致，不能从「DTS-HD MA」翻成「dts」。
+        assertEquals(beforeStart, afterStart)
+        assertTrue(afterStart.startsWith("DTS-HD MA"))
+        // 服务器表缺失（本地源）时退内核名。
+        assertEquals("dts · 2.0", TrackLabels.audioDetail(serverCodec = null, kernelCodec = "dts", channels = 2))
+        // 外挂标记：内核轨路径传了才渲染；工厂路径不传、不渲染（三端现状，另案）。
+        assertEquals("DTS · 外挂", TrackLabels.audioDetail(serverCodec = "DTS", external = true))
+        assertEquals("DTS", TrackLabels.audioDetail(serverCodec = "DTS", external = false))
+    }
 }

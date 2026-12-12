@@ -311,6 +311,47 @@ object TrackLabels {
     }
 
     /**
+     * 音轨第二行说明里的编码来源（item 251）：**服务器轨道表的 codec 优先，
+     * 服务器表缺失时才退回内核轨的 codec**。
+     *
+     * 对齐桌面端：服务器表的音轨显示（详情页音轨卡 / 选轨菜单、播放器「媒体信息」
+     * 面板，mac 与 Windows 同口径）一律用服务器 codec（规整名如 `DTS-HD MA`）；
+     * 内核的 ffmpeg 名（`dts`）只出现在桌面端内核轨菜单，而桌面端没有「起播前」
+     * 阶段。Android 播放页只有一份轨道列表：起播前工厂路径只有服务器表 / 探测流，
+     * 起播后内核轨路径两边都有——若内核名优先，同一条音轨的 detail 会在起播前后
+     * 翻掉（`DTS-HD MA` → `dts`）。统一服务器表优先，两条路径才一致。
+     */
+    fun audioCodec(serverCodec: String?, kernelCodec: String?): String? =
+        serverCodec?.ifBlank { null } ?: kernelCodec?.ifBlank { null }
+
+    /**
+     * 音轨选项的第二行说明（item 224/251）：编码 · profile · 声道 · 声道布局 · [外挂]。
+     *
+     * 播放页两条映射路径（[com.dvplayer.ui.phone.player.PlayerUiModelFactory] 工厂
+     * 与播放会话的内核轨补全）共用这里，编码来源 / 格式才不会一边一个样。编码来源
+     * 优先级见 [audioCodec]（服务器表优先、内核兜底）。
+     *
+     * [external] 外挂标记：工厂路径不传（不渲染音轨外挂标记——桌面端服务器表选轨
+     * 菜单同样不显示），内核轨路径按轨 / 表如实传。字段缺哪个跳哪个；一个都没有就
+     * 返回空串，面板据此不画第二行（不留空行，也不写「未提供」占位）。轨名里已经
+     * 有语言 / 标题，detail 不再重复语言（与桌面端口径一致）。
+     */
+    fun audioDetail(
+        serverCodec: String?,
+        kernelCodec: String? = null,
+        profile: String? = null,
+        channels: Int? = null,
+        layout: String? = null,
+        external: Boolean = false,
+    ): String = listOfNotNull(
+        audioCodec(serverCodec, kernelCodec),
+        profile?.ifBlank { null },
+        channelsLabel(channels),
+        layout?.ifBlank { null },
+        if (external) "外挂" else null,
+    ).distinct().joinToString(" · ")
+
+    /**
      * 默认字幕：手动选过听手动，否则简体 → 繁体 → 任意中文 → 服务器默认 → 关闭。
      *
      * 和桌面版 `TrackPrefs.resolveSubtitle` 一致。返回 -1 表示关闭。

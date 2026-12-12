@@ -195,7 +195,15 @@ object PlayerUiModelFactory {
             return detailed.mapIndexed { index, track ->
                 PlayerTrack(
                     title = labels[index],
-                    detail = audioDetail(track.codec, track.profile, track.channels, track.layout),
+                    // 工厂路径跑在内核轨到达之前，没有内核来源：编码 / profile /
+                    // 声道 / 布局都取服务器表（item 251 口径与内核轨路径一致，
+                    // 见 TrackLabels.audioDetail）。
+                    detail = TrackLabels.audioDetail(
+                        serverCodec = track.codec,
+                        profile = track.profile,
+                        channels = track.channels,
+                        layout = track.layout,
+                    ),
                     selected = index == defaultIndex,
                 )
             }
@@ -210,7 +218,14 @@ object PlayerUiModelFactory {
         return streams.mapIndexed { index, track ->
             PlayerTrack(
                 title = labels[index],
-                detail = audioDetail(track.codec, track.profile, track.channels, null),
+                // 没有服务器表（本地源等）：编码 / profile / 声道取播放源的探测流。
+                // 起播后内核轨路径在同样没有服务器表时会退内核 codec（item 251），
+                // 两边都是「服务器侧来源优先、没有才退」的同一口径。
+                detail = TrackLabels.audioDetail(
+                    serverCodec = track.codec,
+                    profile = track.profile,
+                    channels = track.channels,
+                ),
                 selected = when {
                     chosen != null -> track.guid == chosen
                     else -> track.isDefault || index == 0
@@ -218,25 +233,6 @@ object PlayerUiModelFactory {
             )
         }
     }
-
-    /**
-     * 音轨选项的第二行说明（item 224）：编码 · profile · 声道 · 声道布局。
-     *
-     * 字段缺哪个跳哪个；一个都没有就返回空串，[com.dvplayer.ui.phone.player.TrackList]
-     * 据此不画第二行（不留空行，也不写「未提供」占位——那行字不是选轨信息）。
-     * 轨名里已经有语言 / 标题，detail 不再重复语言（与桌面端口径一致）。
-     */
-    private fun audioDetail(
-        codec: String?,
-        profile: String?,
-        channels: Int?,
-        layout: String?,
-    ): String = listOfNotNull(
-        codec?.ifBlank { null },
-        profile?.ifBlank { null },
-        TrackLabels.channelsLabel(channels),
-        layout?.ifBlank { null },
-    ).distinct().joinToString(" · ")
 
     private fun subtitleTracks(play: PlaySource, info: MediaInfo?): List<PlayerTrack> {
         val detailed = info?.subtitles.orEmpty()
@@ -279,8 +275,10 @@ object PlayerUiModelFactory {
     /**
      * 字幕选项的第二行说明（item 224）：格式 / 编码 · 图形 · 外挂。
      *
-     * 与 [audioDetail] 同一约定：没有字段就返回空串，面板不画第二行。
-     * 语言已在轨名里（`中文 · 简体`），这里不再重复。
+     * 与 [com.dvplayer.data.TrackLabels.audioDetail] 同一约定：没有字段就返回空串，
+     * 面板不画第二行。语言已在轨名里（`中文 · 简体`），这里不再重复。
+     * 编码来源服务器表优先（与音轨 item 251 口径一致）：format / codec 先取服务器
+     * 表的规整值，本地源没有服务器表才退内核的 ffmpeg 名。
      */
     private fun subtitleDetail(format: String?, codec: String?, bitmap: Boolean, external: Boolean): String =
         buildList {

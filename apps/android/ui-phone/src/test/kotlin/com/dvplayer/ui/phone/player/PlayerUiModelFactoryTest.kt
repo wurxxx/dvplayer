@@ -135,6 +135,22 @@ class PlayerUiModelFactoryTest {
     }
 
     @Test
+    fun `音轨编码照用服务器表规整名`() {
+        // item 251（对齐桌面端）：工厂路径的编码始终取服务器表（规整名如
+        // 「DTS-HD MA」，不编内核名）；起播后内核轨路径在
+        // TrackLabels.audioDetail 里同样服务器表优先、内核 ffmpeg 名兜底，
+        // 同一条音轨起播前后的 detail 才一致。
+        val model = modelOf(
+            MediaInfo(
+                audios = listOf(
+                    AudioInfo(language = "chi", title = "国语音轨", codec = "DTS-HD MA", channels = 6),
+                ),
+            ),
+        )
+        assertEquals("DTS-HD MA · 5.1", model.audios[0].detail)
+    }
+
+    @Test
     fun `音轨detail没有字段时为空不占位`() {
         val model = modelOf(
             MediaInfo(

@@ -1078,11 +1078,13 @@ class PlaybackSession(
      *
      * [label] 只在字幕里用：同名的按序号补 `中文 1` / `中文 2`。
      *
-     * 第二行说明（item 224）：内核轨只有 codec / external，服务器轨道表里还有
+     * 第二行说明（item 224/251）：内核轨只有 codec / external，服务器轨道表里还有
      * profile / 声道 / 布局 / 格式 / 图形等字段，按轨序补上（与
      * [withServerLabels] 补语言同一套对齐规则）：
-     * - 音轨：编码 · profile · 声道 · 声道布局 · 外挂；
-     * - 字幕：格式 / 编码 · 图形 · 外挂。
+     * - 音轨：编码 · profile · 声道 · 声道布局 · 外挂，组装与工厂路径共用
+     *   [TrackLabels.audioDetail]；编码来源服务器表优先、内核轨兜底（item 251，
+     *   对齐桌面端服务器表口径），起播前后同一条音轨的 detail 才一致；
+     * - 字幕：格式 / 编码 · 图形 · 外挂，编码来源本就服务器表优先（不动）。
      * 轨名里已经有语言 / 标题，detail 不再重复语言。一个字段都没有时为空串，
      * 面板据此不画第二行（不留空行）。
      */
@@ -1110,13 +1112,14 @@ class PlaybackSession(
                 if (external || serverSubtitle?.isExternal == true) "外挂" else null,
             ).distinct().joinToString(" · ")
         } else {
-            listOfNotNull(
-                codec?.ifBlank { null } ?: serverAudio?.codec?.ifBlank { null },
-                serverAudio?.profile?.ifBlank { null },
-                TrackLabels.channelsLabel(serverAudio?.channels),
-                serverAudio?.layout?.ifBlank { null },
-                if (external || serverAudio?.isExternal == true) "外挂" else null,
-            ).distinct().joinToString(" · ")
+            TrackLabels.audioDetail(
+                serverCodec = serverAudio?.codec,
+                kernelCodec = codec,
+                profile = serverAudio?.profile,
+                channels = serverAudio?.channels,
+                layout = serverAudio?.layout,
+                external = external || serverAudio?.isExternal == true,
+            )
         }
         return PlayerTrack(
             title = name.ifBlank { fallback },
