@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,7 +29,8 @@ import com.dvplayer.core.DanmakuFont
 import com.dvplayer.core.DanmakuSettings
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
-import com.dvplayer.design.clickableNoRipple
+import com.dvplayer.ui.phone.screens.SettingsChip
+import com.dvplayer.ui.phone.screens.settingsClickable
 
 /**
  * 弹幕「显示设置」：设置页与播放页面板共用同一份控件。
@@ -127,19 +131,10 @@ fun DanmakuSettingsEditor(
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DanmakuFont.entries.forEach { font ->
-                    val selected = settings.font == font
-                    Text(
-                        text = font.label,
-                        color = if (selected) p.accentInk else p.muted,
-                        fontSize = DvType.Micro.fontSize,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (selected) p.accent.copy(alpha = 0.18f)
-                                else Color.White.copy(alpha = 0.06f),
-                            )
-                            .clickableNoRipple { onChange(settings.copy(font = font)) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    SettingsChip(
+                        label = font.label,
+                        selected = settings.font == font,
+                        onClick = { onChange(settings.copy(font = font)) },
                     )
                 }
             }
@@ -173,10 +168,12 @@ fun DanmakuSettingsEditor(
                 Text(
                     text = "恢复显示默认",
                     color = p.accentInk,
-                    fontSize = DvType.Micro.fontSize,
+                    fontSize = 13.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickableNoRipple(onResetAll)
+                        .settingsClickable(onResetAll)
+                        // 视觉链接小，可点区扩到 ≥48dp、不改布局。
+                        .minimumInteractiveComponentSize()
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
             }
@@ -186,17 +183,7 @@ fun DanmakuSettingsEditor(
 
 @Composable
 private fun TypeChip(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    val p = DvTheme.palette
-    Text(
-        text = label,
-        color = if (on) p.accentInk else p.muted,
-        fontSize = DvType.Micro.fontSize,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (on) p.accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f))
-            .clickableNoRipple { onChange(!on) }
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-    )
+    SettingsChip(label = label, selected = on, onClick = { onChange(!on) })
 }
 
 /** 一行「名称 − 值 +」；值不为默认时右侧出现重置按钮。 */
@@ -213,35 +200,42 @@ private fun StepperRow(
 ) {
     val p = DvTheme.palette
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             label,
             color = p.text,
-            fontSize = DvType.Caption.fontSize,
-            modifier = Modifier.width(56.dp),
+            style = DvType.Body,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(72.dp),
         )
         Spacer(Modifier.weight(1f))
         StepButton("−", enabled = value > min) { onChange((value - step).coerceAtLeast(min)) }
         Text(
             text = valueText,
             color = p.muted,
-            fontSize = DvType.Micro.fontSize,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.width(58.dp),
+            fontSize = 14.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.width(64.dp),
         )
         StepButton("+", enabled = value < max) { onChange((value + step).coerceAtMost(max)) }
-        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            if (value != default) {
+        // 重置 ↺ 只在出现时占宽：避免 −/值/+ 组被预留槽顶得离卡内容右缘一截、
+        // 和贴右缘的 chips/其他 trailing 控件观感分叉（只动对齐，不动尺寸/触控/语义）。
+        if (value != default) {
+            Box(contentAlignment = Alignment.Center) {
                 Text(
                     text = "↺",
-                    color = p.faint,
-                    fontSize = 13.sp,
+                    color = p.muted,
+                    fontSize = 14.sp,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickableNoRipple { onChange(default) }
-                        .padding(3.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .settingsClickable { onChange(default) }
+                        .minimumInteractiveComponentSize()
+                        .padding(6.dp),
                 )
             }
         }
@@ -251,21 +245,28 @@ private fun StepperRow(
 @Composable
 private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val p = DvTheme.palette
-    val base = Modifier
-        .height(24.dp)
-        .width(24.dp)
-        .clip(RoundedCornerShape(6.dp))
-        .background(Color.White.copy(alpha = if (enabled) 0.08f else 0.03f))
-        .border(0.5.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+    // 外层 44dp 为触控目标（≥44dp 规格），内层 28dp 为视觉圆底。
     Box(
-        modifier = if (enabled) base.clickableNoRipple(onClick) else base,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .then(if (enabled) Modifier.settingsClickable(onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = if (enabled) p.text else p.faint,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (enabled) p.surfaceAlt else Color.Transparent)
+                .border(1.dp, if (enabled) p.divider else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) p.text else p.faint,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }

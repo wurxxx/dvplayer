@@ -52,7 +52,8 @@ fun DvSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp)
+            // 拖拽面 28dp 太小，抬到 44dp（设置页自定义色 / 投送页共用）。
+            .height(44.dp)
             .padding(horizontal = thumbSize / 2)
             .onSizeChanged { trackWidth = it.width }
             .pointerInput(trackWidth) {
