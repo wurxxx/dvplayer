@@ -338,7 +338,10 @@ public sealed class AppServices
         var user = string.IsNullOrEmpty(config.Username) ? "<空>" : "\"" + config.Username + "\"";
         var pass = string.IsNullOrEmpty(config.Password) ? "<空>" : $"set({config.Password.Length})";
         var proxy = string.IsNullOrEmpty(config.Proxy) ? "-" : config.Proxy;
-        return $"{config.Name} id={config.Id} kind={config.Kind} base={config.Base} " +
+        // 地址掩码：老配置可能还有「用户名:密码@」内联在地址里（新配置存盘时
+        // 已拆进账号密码字段），日志里密码段一律换 ***，用户名保留。
+        var baseUrl = NetMount.MaskInlineCredentials(config.Base);
+        return $"{config.Name} id={config.Id} kind={config.Kind} base={baseUrl} " +
                $"user={user} pass={pass} proxy={proxy}";
     }
 
@@ -445,7 +448,8 @@ public sealed class AppServices
             }
 
             settings.Sources[index] = current.WithActiveLine(dto.Base);
-            Trace.Write($"source {current.Name} 线路切到 {dto.Base}");
+            // 日志同 DescribeSource 的口径：地址里的 userinfo 密码段掩掉。
+            Trace.Write($"source {current.Name} 线路切到 {NetMount.MaskInlineCredentials(dto.Base)}");
         }
     }
 

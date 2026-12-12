@@ -173,8 +173,12 @@ fun SettingsScreen(
         // 媒体源
         item { GroupLabel("媒体源") }
         item {
+            // repo.configs 是用户拖出来的扁平顺序（repository 不再统一排序，
+            // 媒体库列表的自定义排序依赖它）；设置页这里没有排序控件，
+            // 照 #34 之前 repository 排序的口径按名称显示。
+            val sources = remember(repo.configs) { repo.configs.sortedBy { it.name } }
             CardBox {
-                repo.configs.forEachIndexed { index, cfg ->
+                sources.forEachIndexed { index, cfg ->
                     val conn = repo.connections[cfg.id]
                     SourceRow(
                         kind = cfg.kind,
@@ -185,10 +189,10 @@ fun SettingsScreen(
                         connecting = repo.connecting && conn == null,
                         onClick = { onReconnect(cfg.id) },
                         onRemove = { onRemoveSource(cfg) },
-                        showDivider = index != repo.configs.lastIndex,
+                        showDivider = index != sources.lastIndex,
                     )
                 }
-                if (repo.configs.isEmpty()) {
+                if (sources.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

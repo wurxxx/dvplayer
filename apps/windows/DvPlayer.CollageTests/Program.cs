@@ -989,6 +989,139 @@ var tests = new (string Name, Action Run)[]
         // 不传 allowed = 全表，注册表本身没有被过滤。
         Require(SourceKindCatalog.Groups().Count == 3);
     }),
+    ("only smb / cifs / webdav addresses may carry inline credentials", () =>
+    {
+        Require(NetMount.SupportsInlineCredentials("smb"));
+        Require(NetMount.SupportsInlineCredentials("cifs"));
+        Require(NetMount.SupportsInlineCredentials("webdav"));
+        Require(!NetMount.SupportsInlineCredentials("nfs"));
+        Require(!NetMount.SupportsInlineCredentials("emby"));
+        Require(!NetMount.SupportsInlineCredentials("local"));
+    }),
+    ("inline credentials are split out of the base address", () =>
+    {
+        var (address, user, pass) = NetMount.SplitInlineCredentials(
+            "smb://alice:s3cret@192.168.1.10/影视", "", "");
+        Require(address == "smb://192.168.1.10/影视");
+        Require(user == "alice");
+        Require(pass == "s3cret");
+
+        // 只有用户名没有密码：密码留空。
+        var (address2, user2, pass2) = NetMount.SplitInlineCredentials(
+            "smb://alice@host/share", "", "");
+        Require(address2 == "smb://host/share");
+        Require(user2 == "alice");
+        Require(pass2 == "");
+
+        // 没有凭据段的地址原样返回（共享名里的 @ 不算）。
+        foreach (var raw in new[]
+                 {
+                     "smb://host/share", "smb://host/share@home",
+                     "nfs://host:/vol", "https://host/dav",
+                 })
+        {
+            var (untouched, noneUser, nonePass) = NetMount.SplitInlineCredentials(raw, "", "");
+            Require(untouched == raw);
+            Require(noneUser == "" && nonePass == "");
+        }
+    }),
+    ("split keeps the same field-first priority as ParseSmb", () =>
+    {
+        // 字段已有值：地址里的内联凭据被忽略（ParseSmb 同口径），没有要收编的。
+        var (address, user, pass) = NetMount.SplitInlineCredentials(
+            "smb://alice:s3cret@host/share", "bob", "hunter2");
+        Require(address == "smb://host/share");
+        Require(user == "" && pass == "");
+
+        // 只有一项字段有值：另一项收编地址里的值。
+        var (address2, user2, pass2) = NetMount.SplitInlineCredentials(
+            "smb://alice:s3cret@host/share", "bob", "");
+        Require(address2 == "smb://host/share");
+        Require(user2 == "" && pass2 == "s3cret");
+
+        var (address3, user3, pass3) = NetMount.SplitInlineCredentials(
+            "smb://alice:s3cret@host/share", "", "other");
+        Require(address3 == "smb://host/share");
+        Require(user3 == "alice" && pass3 == "");
+    }),
+    ("split percent-decodes like ParseSmb", () =>
+    {
+        var (address, user, pass) = NetMount.SplitInlineCredentials(
+            "smb://ali%40ce:p%40ss@host/share", "", "");
+        Require(address == "smb://host/share");
+        Require(user == "ali@ce" && pass == "p@ss");
+
+        // 非法转义原样保留：UnescapeDataString 实测不抛，ParseSmb 与拆分同口径。
+        var (bad, badUser, badPass) = NetMount.SplitInlineCredentials(
+            "smb://alice:%zz@host/share", "", "");
+        Require(bad == "smb://host/share");
+        Require(badUser == "alice" && badPass == "%zz");
+    }),
+    ("strip-then-mount resolves the same target as mounting the inline url", () =>
+    {
+        // M2 的核心保证：存盘前把凭据拆进账号密码字段之后，挂载拿到的
+        // 根 / 子路径 / 凭据必须和带着内联凭据直接挂载完全一致。
+        var cases = new (string Raw, string User, string Pass)[]
+        {
+            ("smb://alice:s3cret@192.168.1.10/影视", "", ""),
+            ("smb://alice:s3cret@host/share/sub dir", "", ""),
+            ("smb://alice@host/share", "", ""),
+            ("smb://host/share", "alice", "s3cret"),
+            ("smb://host/share", "alice", ""),
+            ("smb://host/share", "", ""),
+            ("smb://alice:s3cret@host/share", "bob", "other"),
+            ("smb://alice:s3cret@host/share", "", "other"),
+            ("smb://ali%40ce:p%40ss@host/share", "", ""),
+            ("cifs://alice:s3cret@host/share", "", ""),
+            (@"smb://alice:s3cret@host\share", "", ""),
+            ("smb://alice:s3cret@host", "", ""), // 没写共享名：两条路都抛
+        };
+
+        foreach (var (raw, user, pass) in cases)
+        {
+            var (stripped, inlineUser, inlinePass) =
+                NetMount.SplitInlineCredentials(raw, user, pass);
+            var mergedUser = inlineUser.Length > 0 ? inlineUser : user;
+            var mergedPass = inlinePass.Length > 0 ? inlinePass : pass;
+
+            Exception? beforeError = null;
+            Exception? afterError = null;
+            var target1 = default(NetMount.SmbTarget);
+            var target2 = default(NetMount.SmbTarget);
+            try { target1 = NetMount.ParseSmb(raw, user, pass); }
+            catch (Exception ex) { beforeError = ex; }
+            try { target2 = NetMount.ParseSmb(stripped, mergedUser, mergedPass); }
+            catch (Exception ex) { afterError = ex; }
+
+            if (beforeError is not null || afterError is not null)
+            {
+                Require(beforeError is not null && afterError is not null);
+                continue;
+            }
+
+            Require(target1.Root == target2.Root);
+            Require(target1.Path == target2.Path);
+            Require(target1.User == target2.User);
+            Require(target1.Password == target2.Password);
+        }
+    }),
+    ("log masking keeps the user and hides the password", () =>
+    {
+        Require(NetMount.MaskInlineCredentials("smb://alice:s3cret@host/share")
+            == "smb://alice:***@host/share");
+        Require(NetMount.MaskInlineCredentials("https://user:{{SECRET_5ixuc7sy}}@host/dav")
+            == "https://user:***@host/dav");
+        // 只有用户名没有密码、或根本没有凭据段：没有可掩的，原样返回。
+        Require(NetMount.MaskInlineCredentials("smb://alice@host/share")
+            == "smb://alice@host/share");
+        Require(NetMount.MaskInlineCredentials("smb://host/share")
+            == "smb://host/share");
+        Require(NetMount.MaskInlineCredentials("smb://host/share@home")
+            == "smb://host/share@home");
+        // 口令段绝不进日志。
+        Require(!NetMount.MaskInlineCredentials("smb://alice:s3cret@host/share")
+            .Contains("s3cret", StringComparison.Ordinal));
+    }),
 };
 
 foreach (var (name, run) in tests)

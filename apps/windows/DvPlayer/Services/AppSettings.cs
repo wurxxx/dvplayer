@@ -282,6 +282,11 @@ public sealed class AppSettings
                 var settings =
                     JsonSerializer.Deserialize<AppSettings>(text, Json) ?? new AppSettings();
                 settings.Unseal();
+                // 老配置可能把凭据写在地址里（smb://用户名:pass@host）：
+                // 读进来就迁移进账号密码字段，之后挂载走字段，存盘也不再带密码落盘。
+                settings.Sources = settings.Sources
+                    .Select(StripInlineCredentials)
+                    .ToList();
                 settings.SubtitleStyle = settings.SubtitleStyle?.Normalized();
                 settings.Danmaku = settings.Danmaku?.Normalized();
                 settings.LibraryCollages ??= new();
@@ -361,10 +366,16 @@ public sealed class AppSettings
         copy.DanmakuFontScalePercent = danmaku.FontPercent;
         copy.DanmakuSpeedPercent = danmaku.SpeedPercent;
         copy.Sources = (Sources ?? new List<SourceConfig>())
-            .Select(source => source with
+            .Select(source =>
             {
-                Password = Seal(source.Password),
-                Credential = Seal(source.Credential),
+                // 先把地址里内联的凭据拆进账号密码字段再密封：
+                // 落盘的地址不带密码，口令走既有 DPAPI 路径。
+                var stripped = StripInlineCredentials(source);
+                return stripped with
+                {
+                    Password = Seal(stripped.Password),
+                    Credential = Seal(stripped.Credential),
+                };
             })
             .ToList();
         copy.OpenSubtitlesPassword = Seal(OpenSubtitlesPassword);
@@ -377,6 +388,29 @@ public sealed class AppSettings
         copy.SyncPassphrase = Seal(SyncPassphrase);
         copy.MoviePilotToken = Seal(MoviePilotToken);
         return copy;
+    }
+
+    /// <summary>
+    /// 把地址里内联的「用户名:密码@」拆进账号密码字段，地址只留无凭据部分。
+    /// 老配置加载迁移与存盘前剥离共用；不支持内联凭据的类型原样返回。
+    /// 字段与地址同时有值时字段优先（与 NetMount.ParseSmb 口径一致），
+    /// 拆出来的密码随后走既有 Seal 路径，不落明文。
+    /// </summary>
+    private static SourceConfig StripInlineCredentials(SourceConfig source)
+    {
+        if (!NetMount.SupportsInlineCredentials(source.Kind))
+        {
+            return source;
+        }
+
+        var (address, inlineUser, inlinePass) = NetMount.SplitInlineCredentials(
+            source.Base, source.Username, source.Password);
+        return source with
+        {
+            Base = address,
+            Username = inlineUser.Length > 0 ? inlineUser : source.Username,
+            Password = inlinePass.Length > 0 ? inlinePass : source.Password,
+        };
     }
 
     /// <summary>读到内存的副本：旧版明文原样保留，下次保存时自动转成密文。</summary>

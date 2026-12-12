@@ -27,6 +27,15 @@ internal static class NetMount
     public static bool IsMount(string kind) =>
         kind is "smb" or "cifs" or "nfs" or "webdav";
 
+    /// <summary>
+    /// 地址里可能内联「用户名:密码@」的源类型：SMB / CIFS 由
+    /// <see cref="ParseSmb"/> 解析，WebDAV 的 URL 直接交给
+    /// <c>WNetAddConnection2</c>（拆进账号密码字段走参数更稳）。NFS 匿名，不拆。
+    /// 存盘前剥离（AppSettings）与日志掩码（AppServices）都按这个口径。
+    /// </summary>
+    public static bool SupportsInlineCredentials(string kind) =>
+        kind is "smb" or "cifs" or "webdav";
+
     /// <summary>把文件协议配置换成核心能用的本地目录；其它类型原样返回。</summary>
     public static SourceConfig Prepare(SourceConfig config)
     {
@@ -189,7 +198,13 @@ internal static class NetMount
         return (target.Root, target.Path);
     }
 
-    private static SmbTarget ParseSmb(string raw, string username, string password)
+    /// <summary>
+    /// 拆 SMB 地址：返回挂载根 / 子路径与生效的账号密码。凭据可以来自
+    /// 账号密码字段，也可以内联在地址里（「用户名:密码@」，见
+    /// <see cref="SplitInlineCredentials"/>，两者取值优先级一致）。
+    /// internal：测试工程要钉「先剥离再挂」与「直接挂」结果一致。
+    /// </summary>
+    internal static SmbTarget ParseSmb(string raw, string username, string password)
     {
         var text = raw.Trim();
         foreach (var prefix in new[] { "smb://", "cifs://" })
@@ -211,6 +226,8 @@ internal static class NetMount
         var pass = password;
 
         // 地址里也可能带「用户名:密码@」，账号密码两项直接写在 @ 前面。
+        // 存盘前 AppSettings 会把这一段拆进账号密码字段（SplitInlineCredentials），
+        // 两边的判定与取值优先级保持一致。
         var at = text.IndexOf('@');
         if (at > 0 && !text[..at].Contains('/'))
         {
@@ -238,6 +255,122 @@ internal static class NetMount
         var sub = pieces.Skip(2).ToArray();
         var path = sub.Length == 0 ? root : root + @"\" + string.Join('\\', sub);
         return new SmbTarget(root, path, user, pass);
+    }
+
+    /// <summary>
+    /// 把地址里内联的「用户名:密码@」拆出来：返回去掉凭据段的地址，以及
+    /// 解析出的用户名与密码（percent 解码口径与 <see cref="ParseSmb"/> 相同）。
+    ///
+    /// 账号密码字段已有值时字段优先、拆出的对应项为空——和 ParseSmb 的取值
+    /// 优先级一致，所以「先拆进字段再挂」与「带着内联凭据直接挂」结果相同。
+    /// 地址没有凭据段时原样返回；percent 解码口径与 ParseSmb 相同
+    /// （UnescapeDataString 对非法转义原样保留，实测不抛）。
+    /// </summary>
+    public static (string Address, string User, string Password) SplitInlineCredentials(
+        string raw, string username, string password)
+    {
+        var text = raw.Trim();
+
+        // 凭据段只可能在 authority 里：scheme（xxx://）之后、第一个 / 或 \ 之前。
+        var start = 0;
+        var scheme = text.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+        {
+            start = scheme + "://".Length;
+        }
+
+        while (start < text.Length && (text[start] == '/' || text[start] == '\\'))
+        {
+            start++;
+        }
+
+        var end = start;
+        while (end < text.Length && text[end] != '/' && text[end] != '\\')
+        {
+            end++;
+        }
+
+        var authority = text.AsSpan(start, end - start);
+        var at = authority.IndexOf('@');
+        // 与 ParseSmb 的 at > 0 一致：@ 前没有内容不算凭据段。
+        if (at <= 0)
+        {
+            return (text, string.Empty, string.Empty);
+        }
+
+        var credentials = authority[..at];
+        var colon = credentials.IndexOf(':');
+        string inlineUser;
+        string inlinePass;
+        try
+        {
+            inlineUser = Uri.UnescapeDataString(
+                colon >= 0 ? credentials[..colon].ToString() : credentials.ToString());
+            inlinePass = colon >= 0
+                ? Uri.UnescapeDataString(credentials[(colon + 1)..].ToString())
+                : string.Empty;
+        }
+        catch (Exception)
+        {
+            // 实测 UnescapeDataString 对非法转义是原样保留的；这里只作存盘
+            // 链路的兜底——真出了意外异常就整段不拆，别让保存失败。
+            return (text, string.Empty, string.Empty);
+        }
+
+        // 字段优先（ParseSmb 同口径）：字段为空才收编地址里的值。
+        var user = username.Length > 0 ? string.Empty : inlineUser;
+        var pass = password.Length > 0 ? string.Empty : inlinePass;
+
+        // 只剪掉「凭据@」这一小段，scheme、大小写、斜杠方向都原样保留。
+        var stripped = string.Concat(text.AsSpan(0, start), text.AsSpan(start + at + 1));
+        return (stripped, user, pass);
+    }
+
+    /// <summary>
+    /// 日志 / 展示用的地址掩码：authority 里的「用户名:密码@」只留用户名，
+    /// 密码换成 <c>***</c>（用户名不算机密，日志里本来就单独记；密码绝不落）。
+    /// 没有凭据段、或只有用户名没有密码时原样返回。口径与
+    /// <see cref="SplitInlineCredentials"/> 一致。
+    /// </summary>
+    public static string MaskInlineCredentials(string raw)
+    {
+        var text = raw.Trim();
+
+        var start = 0;
+        var scheme = text.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+        {
+            start = scheme + "://".Length;
+        }
+
+        while (start < text.Length && (text[start] == '/' || text[start] == '\\'))
+        {
+            start++;
+        }
+
+        var end = start;
+        while (end < text.Length && text[end] != '/' && text[end] != '\\')
+        {
+            end++;
+        }
+
+        var authority = text.AsSpan(start, end - start);
+        var at = authority.IndexOf('@');
+        if (at <= 0)
+        {
+            return text;
+        }
+
+        var colon = authority[..at].IndexOf(':');
+        if (colon < 0)
+        {
+            // 「用户名@」没有密码，没有可掩的机密。
+            return text;
+        }
+
+        var user = authority[..colon];
+        return string.Concat(
+            text.AsSpan(0, start), user, ":***", text.AsSpan(start + at));
     }
 
     // ——— NFS / WebDAV（走系统命令，报错要说清楚缺什么） ———
@@ -453,7 +586,8 @@ internal static class NetMount
         return (process.ExitCode == 0, output);
     }
 
-    private readonly record struct SmbTarget(
+    /// <summary>internal：测试工程要直接比对 ParseSmb 的结果。</summary>
+    internal readonly record struct SmbTarget(
         string Root, string Path, string User, string Password);
 }
 

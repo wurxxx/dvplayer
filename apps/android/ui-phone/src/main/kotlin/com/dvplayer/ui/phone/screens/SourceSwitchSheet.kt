@@ -221,6 +221,11 @@ fun SourceSwitchSheet(
                     )
                 }
 
+                // repo.configs 是用户拖出来的扁平顺序（repository 不再统一排序，
+                // 媒体库列表的自定义排序依赖它）；面板没有排序控件，
+                // 照 #34 之前 repository 排序的口径按名称显示。
+                val orderedConfigs = remember(configs) { configs.sortedBy { it.name } }
+
                 LazyColumn(
                     modifier = Modifier
                         // fill = false：源少时面板跟着收，不留一大块空白。
@@ -282,7 +287,7 @@ fun SourceSwitchSheet(
                         }
                     }
 
-                    items(configs, key = { it.id }) { config ->
+                    items(orderedConfigs, key = { it.id }) { config ->
                         val conn = connections[config.id]
                         val state = sourceState(conn, busy(config.id))
                         val current = config.id == currentId

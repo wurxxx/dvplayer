@@ -14,6 +14,9 @@
     <Compile Include="../DvPlayer/Services/HeroResumeMatch.cs" Link="HeroResumeMatch.cs" />
     <Compile Include="../DvPlayer/Services/SourceTypeLock.cs" Link="SourceTypeLock.cs" />
     <Compile Include="../DvPlayer/Services/MediaCore.cs" Link="MediaCore.cs" />
+    <!-- NetMount 的凭据拆分 / 掩码是纯函数（P/Invoke 声明测试不碰），
+         链进来钉 M2：剥离后挂载与直接挂载结果一致、日志掩码不漏口令。 -->
+    <Compile Include="../DvPlayer/Services/NetMount.cs" Link="NetMount.cs" />
     <Compile Include="../DvPlayer/Views/SourceKindCatalog.cs" Link="SourceKindCatalog.cs" />
   </ItemGroup>
 </Project>
