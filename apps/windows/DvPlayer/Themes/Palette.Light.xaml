@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
 
   <!--
     浅色色板：和 Palette.Dark.xaml 同一套 key，只换值。
@@ -150,6 +151,13 @@
        （20% 页面底色，Owner 三次复看逐步调透 55% → 40% → 20%，
        要看出沉浸式 feeling），底边硬边。 -->
   <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#33F2F1EC" />
+
+  <!-- 顶栏磨玻璃模糊半径（item 261，DIP）：磨玻璃 = 顶栏正下方内容的低清截图
+       （1/4 降采样）+ 本半径高斯模糊 + TopBarBackgroundBrush tint 三层叠
+       （MainWindow.CaptureTopBarGlass）。半径调大更「糊」，Owner 真机定最终值；
+       深浅两本同 key 各调各的。tint 不另立键——沿用上面这本 Owner 三轮调透的
+       TopBarBackgroundBrush（20% 页面底色），玻璃下透出的是模糊后的内容。 -->
+  <sys:Double x:Key="TopBarGlassBlurRadius">28</sys:Double>
 
   <!-- 窗口按钮（最小化 / 最大化 / 关闭）的键盘焦点底（item 207）：
        浅色用 15% 黑压暗——焦点态绝不能是白块（Owner 报「太白」），

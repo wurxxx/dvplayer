@@ -8,6 +8,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Navigation;
 using System.Windows.Shell;
 using System.Windows.Threading;
@@ -85,6 +87,12 @@ public partial class MainWindow : FluentWindow
         ThemeService.Changed += () => Dispatcher.BeginInvoke(() =>
             RailMirror.Opacity = ThemeService.IsLight ? 0.14 : 0.22);
         RailMirror.Opacity = ThemeService.IsLight ? 0.14 : 0.22;
+
+        // 顶栏磨玻璃（item 261）：模糊半径读色板键 TopBarGlassBlurRadius——
+        // 换外观时整本色板被换掉，挂 ThemeService.Changed 重取。
+        TopBarGlassCapture.Effect = new BlurEffect();
+        ApplyTopBarGlassBlurRadius();
+        ThemeService.Changed += ApplyTopBarGlassBlurRadius;
 
         Loaded += OnLoaded;
 
@@ -4081,6 +4089,8 @@ public partial class MainWindow : FluentWindow
             : ContentFrame.Content is LibrariesPage;
         SourcePillButton.Visibility = onHome ? Visibility.Visible : Visibility.Collapsed;
         UpdateSourcePill();
+        // 磨玻璃（item 261）：正文边距变了（侧栏推挤），截图带跟着对齐重截。
+        RequestTopBarGlassCapture();
     }
 
     private void ReleaseInsetAnimations()
@@ -4109,19 +4119,159 @@ public partial class MainWindow : FluentWindow
         if (!animate || Math.Abs(current - target) < 0.01)
         {
             TopBarBackground.Opacity = target;
-            return;
+        }
+        else
+        {
+            TopBarBackground.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(180))
+                {
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                });
         }
 
-        TopBarBackground.BeginAnimation(UIElement.OpacityProperty,
-            new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(180))
-            {
-                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-            });
+        // 磨玻璃（item 261）跟着底色的显隐走：显示且沉浸页才开截图定时器，
+        // 其余立即停（淡出动画期间玻璃不必再刷）。
+        UpdateTopBarGlassState(visible);
     }
 
     /// <summary>hero 滚动越过阈值（页面事件）：淡入 / 淡出顶栏底色。</summary>
     private void OnTopBarAwareVisibilityChanged(bool visible) =>
         SetTopBarBackgroundVisible(visible, animate: true);
+
+    // —— 顶栏磨玻璃（item 261） ——
+    //
+    // 顶栏底色（TopBarBackground）从均匀半透明实底改磨玻璃：顶栏正下方内容的
+    // 低清截图 + 高斯模糊 + 原 tint（TopBarBackgroundBrush）。滚动感知的显隐
+    // 契约（item 222）不动，只换材质。路线沿用项目既有的窗内「截图/镜像 +
+    // BlurEffect + tint」定稿（docs/UI-DESIGN.md §6.5-2 / §8.2）：WPF-UI 4.3
+    // 没有窗口内 Acrylic 画刷；DWM backdrop 只管整窗、且整窗垫底已决定不再
+    // 赌系统 backdrop（§8.6），都不适用；截图 + 模糊是无新依赖的真磨砂路线。
+
+    /// <summary>磨玻璃截图降采样倍数：1/4 分辨率对模糊层已够，把每帧渲染
+    /// 成本压到最低（测试机 150% 缩放下 52 DIP 的带子只约 20 像素高）。</summary>
+    private const int TopBarGlassDownsample = 4;
+
+    /// <summary>磨玻璃刷新间隔：顶栏底色显示期间按此周期重截——滚动时玻璃
+    /// 跟住内容，静止时也接得住 Hero 轮播换帧和图片异步加载。</summary>
+    private static readonly TimeSpan TopBarGlassInterval = TimeSpan.FromMilliseconds(120);
+
+    private DispatcherTimer? _topBarGlassTimer;
+    private bool _topBarGlassCaptureQueued;
+
+    /// <summary>当前页是否沉浸式（正文从窗口顶起排、顶栏底下有真内容可糊）：
+    /// 与 ApplyShellLayout 的 immersiveTop 同口径。</summary>
+    private bool IsImmersiveTopPage() =>
+        ContentFrame?.Content is LibrariesPage or SeriesPage or DailyDetailPage;
+
+    /// <summary>
+    /// 按「底色显示 × 页面沉浸」启停磨玻璃刷新：任一不满足立即停（淡出动画
+    /// 期间玻璃不必再刷）。启动后先补截一帧，淡入首帧就是新玻璃。
+    /// </summary>
+    private void UpdateTopBarGlassState(bool barVisible)
+    {
+        if (!(barVisible && IsImmersiveTopPage()))
+        {
+            _topBarGlassTimer?.Stop();
+            return;
+        }
+
+        if (_topBarGlassTimer is null)
+        {
+            _topBarGlassTimer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TopBarGlassInterval,
+            };
+            _topBarGlassTimer.Tick += (_, _) => CaptureTopBarGlass();
+        }
+
+        _topBarGlassTimer.Start();
+        RequestTopBarGlassCapture();
+    }
+
+    /// <summary>排一帧磨玻璃截图（合并重复请求，布局完成后执行）。切页、
+    /// 侧栏开合、窗口最大化 / 还原都会改变顶栏底下的内容，都从这里走。</summary>
+    private void RequestTopBarGlassCapture()
+    {
+        if (_topBarGlassCaptureQueued)
+        {
+            return;
+        }
+
+        _topBarGlassCaptureQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            _topBarGlassCaptureQueued = false;
+            CaptureTopBarGlass();
+        });
+    }
+
+    /// <summary>
+    /// 截一帧「顶栏正下方内容」铺到磨玻璃层下：RenderTargetBitmap 按 1/4
+    /// 分辨率渲染正文 Frame 的视觉树（与 UiCapture.Save 同一路径，Image 内容
+    /// 渲染正常；§8.4 毙掉的是手动 DrawingContext.DrawImage 预合成，不适用
+    /// 这里），Image 拉回全尺寸再叠高斯模糊（半径 = TopBarGlassBlurRadius，
+    /// 深浅两本）。截图带对齐正文左上角：侧栏展开时正文推挤到 224，玻璃带
+    /// 跟着走（左段本就被导航面板盖住）；模糊外溢由 XAML 的 ClipToBounds 裁掉。
+    /// 只截正文 Frame：顶栏底下的 BgBrush / 氛围 wash 是平色 / 平滑渐变，
+    /// 模糊前后无差，截不到的透明处直接透出真底即可。
+    /// </summary>
+    private void CaptureTopBarGlass()
+    {
+        var bar = TopBarBackground;
+        var capture = TopBarGlassCapture;
+        if (bar is null || capture is null)
+        {
+            return;
+        }
+
+        if (!IsVisible || WindowState == WindowState.Minimized || !IsImmersiveTopPage())
+        {
+            return;
+        }
+
+        var frame = ContentFrame;
+        if (frame is null || frame.ActualWidth <= 0 || bar.ActualHeight <= 0)
+        {
+            return;
+        }
+
+        // 截图带对齐正文（侧栏展开时正文左边距 224）。
+        capture.Margin = frame.Margin;
+
+        var dpi = VisualTreeHelper.GetDpi(frame);
+        var scale = dpi.DpiScaleX / TopBarGlassDownsample;
+        var width = (int)Math.Ceiling(frame.ActualWidth * scale);
+        var height = (int)Math.Ceiling(bar.ActualHeight * scale);
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var bitmap = new RenderTargetBitmap(width, height, 96 * scale, 96 * scale,
+                PixelFormats.Pbgra32);
+            bitmap.Render(frame);
+            capture.Source = bitmap;
+        }
+        catch (Exception ex)
+        {
+            // 磨玻璃是装饰层：截图失败留上一帧和 tint，不影响主流程。
+            Trace.Write("top bar glass capture failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>磨玻璃模糊半径：读色板键 TopBarGlassBlurRadius（深浅两本各一
+    /// 档，换外观整本被换掉时由 ThemeService.Changed 重取）。键缺失兜底 28。</summary>
+    private void ApplyTopBarGlassBlurRadius()
+    {
+        if (TopBarGlassCapture?.Effect is BlurEffect effect)
+        {
+            effect.Radius = Application.Current.TryFindResource("TopBarGlassBlurRadius") is double r
+                ? r
+                : 28;
+        }
+    }
 
     private bool _railExpanded;
 
@@ -4164,6 +4314,9 @@ public partial class MainWindow : FluentWindow
             outAnim.Duration = new Duration(TimeSpan.FromMilliseconds(220));
             outAnim.Completed += (_, _) => RailPanel.Visibility = Visibility.Collapsed;
             RailPanelShift.BeginAnimation(TranslateTransform.XProperty, outAnim);
+            // 磨玻璃（item 261）：正文推挤回 0，截图带重新对齐（动画中由
+            // 截图定时器自愈，这里补一帧即时的）。
+            RequestTopBarGlassCapture();
             return;
         }
 
@@ -4173,6 +4326,8 @@ public partial class MainWindow : FluentWindow
         inAnim.KeyFrames.Add(new LinearDoubleKeyFrame(8, KeyTime.FromPercent(0.72)));
         inAnim.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1)));
         RailPanelShift.BeginAnimation(TranslateTransform.XProperty, inAnim);
+        // 磨玻璃（item 261）：正文推挤到 224，截图带重新对齐。
+        RequestTopBarGlassCapture();
     }
 
     /// <summary>推挤正文 / 顶栏左边距：和面板同一条三点曲线（过冲 8px 回稳）。</summary>
@@ -4681,6 +4836,9 @@ public partial class MainWindow : FluentWindow
 
         UpdateMaximizeVisual();
         UpdateMaximizedPadding();
+        // 磨玻璃（item 261）：最大化 / 还原改了正文宽度，重截一帧
+        // （显示中由截图定时器自愈，这里补即时的）。
+        RequestTopBarGlassCapture();
     }
 
     /// <summary>
