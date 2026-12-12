@@ -520,10 +520,15 @@ enum DanmakuImport {
             } else {
                 mode = 1
             }
-            let color = firstMatch(colorPattern, in: rawText).flatMap { Int($0, radix: 16) }
-                .map { bgr in
-                    ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF)
-                } ?? 0xFFFFFF
+            // 拆步：链式 flatMap+map+?? 的单表达式在新版 Swift 编译器下
+            // type-check 超时（CI mac 打包 error: unable to type-check ...）。
+            let colorHex = firstMatch(colorPattern, in: rawText).flatMap { Int($0, radix: 16) }
+            let color: Int
+            if let bgr = colorHex {
+                color = ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF)
+            } else {
+                color = 0xFFFFFF
+            }
             let size = firstMatch(sizePattern, in: rawText).flatMap { Int($0) } ?? 0
             out.append(DanmakuComment(time: start, mode: mode, size: min(200, max(0, size)),
                                       color: color, text: body))

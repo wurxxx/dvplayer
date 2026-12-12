@@ -78,7 +78,10 @@ private struct ScrollFade<Content: View>: View {
 
     var body: some View {
         let offset = max(0, min(scroll.offset, span))
-        content.opacity(1 - min(1, offset / (span * 0.55)))
+        // 显式 CGFloat：嵌套 min 里的字面量 1 在新版 Swift 编译器下会歧义
+        // （CI mac 打包 error: ambiguous use of operator '-'）。
+        let fade = min(CGFloat(1), offset / (span * 0.55))
+        content.opacity(CGFloat(1) - fade)
     }
 }
 
