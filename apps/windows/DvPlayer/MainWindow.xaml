@@ -61,14 +61,26 @@
          （docs §6.5 / §8.2 / §8.6）。Owner 复看截图后定：不要顶栏下方那截
          渐变尾，底边即硬边。层级在正文之上、顶栏（Z20）之下；命中透传，
          窗口拖动区仍是 CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，
-         行为不变）。 -->
+         行为不变）。
+         item 277（Owner「非沉浸页按没改以前的」）：玻璃只归沉浸页。非沉浸页
+         （源列表 / 设置等）顶栏只显旧版均匀半透明实底 TopBarSolidFill，玻璃
+         层整条收起不挂 slab；沉浸页玻璃路径与显隐节奏原样不动。两层互斥，
+         由 UpdateTopBarGlassState 按 IsImmersiveTopPage 同款口径切（与带的
+         显隐同一 dispatcher 批次摆值，无中间帧）；初值按非沉浸默认：实底显、
+         玻璃收。 -->
     <Border x:Name="TopBarBackground" Height="52" VerticalAlignment="Top"
             IsHitTestVisible="False" Panel.ZIndex="19" Background="Transparent">
-      <!-- 液态玻璃控件：Margin 由代码对齐正文左上角（侧栏展开随正文推挤）；
-           非沉浸页 / 未捕获时 GlassBitmap 为 null，只剩 tint，观感同旧版实底。
-           滚动感知淡入淡出摆整条 Opacity，控件跟着一起动（item 222 契约不动）。 -->
-      <controls:LiquidGlass x:Name="TopBarGlass"
-                            TintBrush="{DynamicResource TopBarBackgroundBrush}" />
+      <Grid>
+        <!-- 旧版均匀半透明实底（item 277）：仅非沉浸页显示，观感即磨玻璃
+             改造前（基线 46dc42b）的顶栏带；整条铺满、不随正文推挤（同基线）。 -->
+        <Border x:Name="TopBarSolidFill" Background="{DynamicResource TopBarBackgroundBrush}" />
+        <!-- 液态玻璃控件：Margin 由代码对齐正文左上角（侧栏展开随正文推挤）；
+           仅沉浸页显示（item 277 门控，见 UpdateTopBarGlassState）——非沉浸页
+           整条 Collapsed，陈旧截图位图不再透出。滚动感知淡入淡出摆整条
+           Opacity，两层跟着一起动（item 222 契约不动）。 -->
+        <controls:LiquidGlass x:Name="TopBarGlass" Visibility="Collapsed"
+                              TintBrush="{DynamicResource TopBarBackgroundBrush}" />
+      </Grid>
     </Border>
 
     <!-- 顶栏 52 浮层：返回（仅详情页）+ 源胶囊 + 刷新，右对齐全局搜索。

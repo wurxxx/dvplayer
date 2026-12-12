@@ -4219,6 +4219,10 @@ public partial class MainWindow : FluentWindow
 
     // —— 顶栏液态玻璃（item 261） ——
     //
+    // item 277 起玻璃只归沉浸页（首页 / 媒体详情）：非沉浸页顶栏退回磨玻璃
+    // 改造前的均匀半透明实底（TopBarSolidFill，见 UpdateTopBarGlassState 切层），
+    // 本节的截图 / 玻璃机制只在沉浸页生效。
+    //
     // 顶栏底色（TopBarBackground）从均匀半透明实底改窗内液态玻璃：顶栏正下方
     // 内容的低清截图喂 LiquidGlass 控件（Controls/LiquidGlass.cs），控件内磨砂
     // 模糊 + HLSL 边缘折射 / 高光 / 暗角 + tint sibling 层。滚动感知的显隐
@@ -4243,12 +4247,23 @@ public partial class MainWindow : FluentWindow
         ContentFrame?.Content is LibrariesPage or SeriesPage or DailyDetailPage;
 
     /// <summary>
-    /// 按「底色显示 × 页面沉浸」启停磨玻璃刷新：任一不满足立即停（淡出动画
-    /// 期间玻璃不必再刷）。启动后先补截一帧，淡入首帧就是新玻璃。
+    /// 顶栏带两层按页切（item 277）+ 按「底色显示 × 页面沉浸」启停磨玻璃刷新。
+    /// 切层：沉浸页（首页 / 媒体详情，与 IsImmersiveTopPage 同口径、与
+    /// ITopBarScrollAware 实现集合一致）显玻璃收旧实底；非沉浸页反过来——
+    /// 只显磨玻璃改造前的均匀半透明实底，玻璃整条 Collapsed（陈旧截图位图
+    /// 不再透出，定时器也不启，无泄漏）。本方法只在 SetTopBarBackgroundVisible
+    /// 里被调，每次导航必达（OnContentNavigated 无条件走），切层与带的显隐
+    /// 同一批摆值，同一帧生效不闪。
+    /// 刷玻璃：任一不满足立即停（淡出动画期间玻璃不必再刷）。启动后先补截
+    /// 一帧，淡入首帧就是新玻璃。
     /// </summary>
     private void UpdateTopBarGlassState(bool barVisible)
     {
-        if (!(barVisible && IsImmersiveTopPage()))
+        var immersive = IsImmersiveTopPage();
+        TopBarSolidFill.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
+        TopBarGlass.Visibility = immersive ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!(barVisible && immersive))
         {
             _topBarGlassTimer?.Stop();
             return;
