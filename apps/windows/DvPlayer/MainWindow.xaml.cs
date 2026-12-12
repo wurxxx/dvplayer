@@ -2485,6 +2485,15 @@ public partial class MainWindow : FluentWindow
                     await Task.Delay(600);
                 }
 
+                // --scroll-burst <dir>：滚动穿越顶栏阈值时连拍逐帧（item 261
+                // 白线排查 / 修后复验的自检路径，见 BurstScrollShootAsync）。
+                if (ArgumentAfter("--scroll-burst") is { Length: > 0 } burstDir &&
+                    ContentFrame.Content is SeriesPage burstPage)
+                {
+                    await BurstScrollShootAsync(
+                        burstPage.ScrollForShot(), burstPage.HeroHeightForShot(), burstDir);
+                }
+
                 if (Environment.GetCommandLineArgs().Contains("--arrow-click") &&
                     ContentFrame.Content is SeriesPage arrowShot)
                 {
@@ -2946,6 +2955,17 @@ public partial class MainWindow : FluentWindow
             if (focusTarget is { Length: > 0 })
             {
                 await FocusTopBarForShotAsync(focusTarget, dir);
+            }
+
+            // --scroll-burst <dir>：首页也连拍一段阈值穿越（首页沉浸 hero 与
+            // 详情页同一条顶栏带、同一块玻璃控件；子目录 home/ 隔开，别覆盖
+            // 同一次运行里详情页那批帧）。
+            if (tag == "libraries" && ArgumentAfter("--scroll-burst") is { Length: > 0 } burstHomeDir &&
+                ContentFrame.Content is LibrariesPage burstHome)
+            {
+                await BurstScrollShootAsync(
+                    burstHome.ScrollForShot(), burstHome.HeroHeightForShot(),
+                    Path.Combine(burstHomeDir, "home"));
             }
 
             UiCapture.Save(this, Path.Combine(dir, tag + ".png"));
@@ -4259,6 +4279,60 @@ public partial class MainWindow : FluentWindow
         {
             // 磨玻璃是装饰层：截图失败留上一帧和 tint，不影响主流程。
             Trace.Write("top bar glass capture failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// --scroll-burst &lt;dir&gt; 自检（item 261 白线排查 / 修后复验同一条路径）：
+    /// 先滚回顶（顶栏带淡出、磨玻璃停刷），再向下滚穿越阈值（带淡入、磨玻璃
+    /// 开始刷）；每步整窗 RTB 截一帧，并把滚动偏移 / 带透明度 / DPI / 磨玻璃
+    /// 位图尺寸追加进 burst.log，帧与几何可对照定位（白线在第几行、带底缘
+    /// 在 capture 的哪一行、淡入中途长什么样）。
+    /// </summary>
+    private async Task BurstScrollShootAsync(ScrollViewer scroll, double hero, string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var log = Path.Combine(dir, "burst.log");
+        File.WriteAllText(log, string.Empty);
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        File.AppendAllText(log,
+            $"dpi={dpi.DpiScaleX:F2} window={ActualWidth:F1}x{ActualHeight:F1} " +
+            $"barH={TopBarBackground.ActualHeight:F1} heroH={hero:F1} " +
+            $"threshold={hero * TopBarScrollBand.ThresholdRatio:F1}" +
+            Environment.NewLine);
+
+        var frame = 0;
+        async Task ShootAsync(string phase, double offset)
+        {
+            scroll.ScrollToVerticalOffset(offset);
+            await Task.Delay(70);
+            var name = $"{phase}-{frame:D4}.png";
+            UiCapture.Save(this, Path.Combine(dir, name));
+            // 真机视角一帧：桌面 BitBlt（含 DWM 合成与物理像素缩放），Owner
+            // 看到的白线若在合成层，RTB logical 截图看不到，靠这帧抓。
+            UiCapture.SaveScreen(this, Path.Combine(dir, $"screen-{name}"));
+            File.AppendAllText(log,
+                $"{name} phase={phase} offset={scroll.VerticalOffset:F1} " +
+                $"opacity={TopBarBackground.Opacity:F3} " +
+                $"bitmap={(TopBarGlass.GlassBitmap is BitmapSource b
+                    ? b.PixelWidth + "x" + b.PixelHeight
+                    : "null")}" +
+                Environment.NewLine);
+            frame++;
+        }
+
+        // 滚回顶：带淡出（玻璃停刷），连拍淡出过程。
+        for (var o = scroll.VerticalOffset; o > 0; o -= 120)
+        {
+            await ShootAsync("up", Math.Max(0, o));
+        }
+
+        // 向下滚穿越阈值：带淡入 + 磨玻璃开始刷，连拍淡入过程与带显后多位置。
+        var down = hero + 600;
+        for (var o = 0.0; o <= down; o += 90)
+        {
+            await ShootAsync("down", o);
         }
     }
 

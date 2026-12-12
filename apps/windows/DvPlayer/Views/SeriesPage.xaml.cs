@@ -261,6 +261,12 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// <summary>截图巡检用：往下滚一段，把集行露出来。</summary>
     public void ScrollByForShot(double offset) => PageScroll.ScrollToVerticalOffset(offset);
 
+    /// <summary>滚动容器 / hero 高度（自检钩子用）：--scroll-burst 连拍阈值
+    /// 穿越帧、按几何定位顶栏带用（item 261 白线排查）。</summary>
+    public ScrollViewer ScrollForShot() => PageScroll;
+
+    public double HeroHeightForShot() => HeroRoot.ActualHeight;
+
     /// <summary>截图巡检用：点「1-30 / 31-60 …」里某一段，验证会滚到那一段。</summary>
     public Task ClickRangeForShotAsync(int from) =>
         _rangeChips.FirstOrDefault(c => c.From == from) is { } chip

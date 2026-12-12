@@ -132,6 +132,14 @@ float4 main(float2 uv : TEXCOORD) : COLOR
     float verticalFactor = smoothstep(-8.0, 8.0, sideDiff);
     float dirFactor = lerp(0.1, 1.0, verticalFactor);
 
+    // 底缘压亮线（item 261 续，Owner 真机反馈「滚动时顶栏下面一条白线」）：
+    // 顶光模型物理上只该照亮顶缘；底缘那条内侧亮线在 52 DIP 薄带上读作顶栏
+    // 下方的白缝（真机连拍定性：亮线物理行 = 带末行，峰值 +60~120 亮度，
+    // 顶栏隐藏时无、显隐淡入淡出全程随 Opacity 缩放）。按「距底缘像素」把
+    // 亮线压掉（1px 内全压、5px 恢复），顶缘 / 侧缘高光与暗角不受影响。
+    float distToBottom = halfSize.y - px.y;
+    dirFactor *= smoothstep(1.0, 5.0, distToBottom);
+
     // 高光/阴影带宽随斜面区(BezelWidth)推导：斜面越宽 → 轮廓带越宽（更大弧面 = 更厚观感）。
     // 缩放系数使默认 BezelWidth=30 → 高光 w=3（窄带亮线）/ 阴影 w=20（宽带暗角），
     // 带宽比 1:6.7 保持不变 → "亮-暗-亮"暗谷伪影不会重现。

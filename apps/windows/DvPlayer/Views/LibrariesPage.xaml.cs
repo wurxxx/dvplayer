@@ -2052,6 +2052,12 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>截图巡检用：滚到指定位置，看横幅下面几块。</summary>
     public void ScrollOverview(double offset) => OverviewRoot.ScrollToVerticalOffset(offset);
 
+    /// <summary>滚动容器 / hero 高度（自检钩子用）：--scroll-burst 首页连拍
+    /// 阈值穿越帧用（item 261 白线排查 / 复验）。</summary>
+    public ScrollViewer ScrollForShot() => OverviewRoot;
+
+    public double HeroHeightForShot() => HeroShell.Height;
+
     /// <summary>截图巡检用：把库内网格往下滚，触发自动加载。</summary>
     public void ScrollBrowse(double offset) => BrowseScroll.ScrollToVerticalOffset(offset);
 
