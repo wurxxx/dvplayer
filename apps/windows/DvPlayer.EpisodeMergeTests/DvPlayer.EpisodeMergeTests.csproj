@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 被测的是纯函数，直接链源文件（和 DvPlayer.HomeLibraryTests 同一套路），
+         不引 WPF 外壳工程。MediaCore 只提供 MediaItemDto 等 DTO 与
+         DllImport 声明，测试只碰数据类，不会调原生入口。 -->
+    <Compile Include="../DvPlayer/Services/EpisodeMerge.cs" Link="EpisodeMerge.cs" />
+    <Compile Include="../DvPlayer/Services/MediaCore.cs" Link="MediaCore.cs" />
+    <!-- MediaCore.Records() 的返回类型，不链会 CS0246。 -->
+    <Compile Include="../DvPlayer/Services/PlayRecordDto.cs" Link="PlayRecordDto.cs" />
+  </ItemGroup>
+
+</Project>

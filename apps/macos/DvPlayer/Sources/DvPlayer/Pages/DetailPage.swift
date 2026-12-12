@@ -1709,7 +1709,10 @@ struct DetailPage: View {
                   !paged.items.isEmpty else { return }
             guard seasonId == season else { return }
 
-            let rows = makeRows(paged.items, used: Set(episodes.map(\.number)))
+            // 分批合并去重（与 Windows _episodeItems / tiles 同口径）：分页不稳时
+            // 同一份条目可能跨页重复返回，先按条目 Id 过滤再合并，否则出现重复集卡。
+            let fresh = DetailPage.episodesWithoutSeen(paged.items, seenRows: episodes)
+            let rows = makeRows(fresh, used: Set(episodes.map(\.number)))
             episodes.append(contentsOf: rows)
             episodes.sort { $0.number < $1.number }
             episodeTotal = max(episodeTotal, paged.total)
@@ -2006,6 +2009,14 @@ struct DetailPage: View {
                 if menu == "subtitle" { showingSubtitle = true }
             }
         }
+    }
+
+    /// 分批合并去重（纯函数，单测钉住）：把 Id 已出现过的条目滤掉（同批内部
+    /// 重复也滤），与 Windows `_episodeItems` / tiles 同口径。服务器分页不稳
+    /// （同集多版本排序键相同）时同一集可能跨页重复返回，不过滤会出现重复集卡。
+    static func episodesWithoutSeen(_ items: [MediaItem], seenRows: [EpisodeRow]) -> [MediaItem] {
+        var seen = Set(seenRows.map(\.id))
+        return items.filter { seen.insert($0.id).inserted }
     }
 
     private func makeRows(_ items: [MediaItem], used: Set<Int> = []) -> [EpisodeRow] {

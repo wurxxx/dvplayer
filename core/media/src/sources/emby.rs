@@ -395,7 +395,10 @@ impl EmbySource {
             Some("release") => "PremiereDate",
             Some("rating") => "CommunityRating",
             // 整部剧的集按季、集号排，跨季连续列表靠它。
-            Some("episode") => "ParentIndexNumber,IndexNumber",
+            // 追加 DateCreated 作次级唯一键：同一集有多个版本（1080p/4K）时前两个键
+            // 完全相同，Emby 对相同排序键的跨页顺序无保证，分页会重复/遗漏；
+            // DateCreated 不可变且基本唯一，分页因此稳定（UI 层的分批合并去重是兜底）。
+            Some("episode") => "ParentIndexNumber,IndexNumber,DateCreated",
             _ => "SortName",
         };
 
@@ -1962,7 +1965,12 @@ mod tests {
         assert_eq!(param(&query, "ParentId"), Some("series-1"));
         assert_eq!(param(&query, "Recursive"), Some("true"));
         assert_eq!(param(&query, "IncludeItemTypes"), Some("Episode"));
-        assert_eq!(param(&query, "SortBy"), Some("ParentIndexNumber,IndexNumber"));
+        // DateCreated 次级唯一键：同集多版本（排序键相同）时分页才稳定，
+        // 不再跨页重复/遗漏（见 list_query 的注释）。
+        assert_eq!(
+            param(&query, "SortBy"),
+            Some("ParentIndexNumber,IndexNumber,DateCreated")
+        );
         assert_eq!(param(&query, "EnableUserData"), Some("true"));
     }
 

@@ -72,6 +72,9 @@ enum PlaylistLoader {
 
     private static func fetchAll(_ core: Core, _ id: String) async -> [MediaItem] {
         var all: [MediaItem] = []
+        // 分批合并去重（与详情页 / Windows 播放窗同口径）：分页不稳时同一份条目
+        // 可能跨页重复返回，按条目 Id 过滤再合并，否则选集里同一集会重复。
+        var seenIds = Set<String>()
 
         for page in 1...30 {
             guard let result = try? await core.children(id, page: page, pageSize: pageSize) else {
@@ -79,7 +82,9 @@ enum PlaylistLoader {
                 break
             }
             if result.items.isEmpty { break }
-            all.append(contentsOf: result.items)
+            for item in result.items where seenIds.insert(item.id).inserted {
+                all.append(item)
+            }
             if result.items.count < pageSize || (result.total > 0 && all.count >= result.total) {
                 break
             }

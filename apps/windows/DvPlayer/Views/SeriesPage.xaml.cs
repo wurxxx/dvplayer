@@ -1133,10 +1133,18 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// <summary>后台补的一页：只加新卡片，不整表重建。</summary>
     private async Task AppendEpisodesAsync(List<MediaItemDto> items)
     {
-        _episodeItems.AddRange(items);
+        // 分批合并去重（与 tiles 同口径）：分页不稳时同一份条目可能跨页重复返回，
+        // 先按 Id 过滤再合并，否则 _episodeItems 虚高（「共 N 集」偏大、多翻页）。
+        // _episodeIds 取快照：AddEpisodeTiles 会把这一页的 Id 写进去，
+        // 过滤只和「合并前」的状态比，不能互相干扰。
+        var seen = new HashSet<string>(_episodeIds);
+        var freshItems = new List<MediaItemDto>();
+        EpisodeMerge.MergeById(freshItems, items, seen);
+
+        _episodeItems.AddRange(freshItems);
         _episodeTotal = Math.Max(_episodeTotal, _episodeItems.Count);
 
-        var fresh = AddEpisodeTiles(items);
+        var fresh = AddEpisodeTiles(freshItems);
         EpisodeCountText.Text = _crossSeason
             ? $"共 {_episodeTotal} 集"
             : $"{_episodeTotal} 集";

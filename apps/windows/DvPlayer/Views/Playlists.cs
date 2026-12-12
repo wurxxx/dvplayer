@@ -116,6 +116,7 @@ internal static class Playlists
         MediaCore core, string id, ListQuery? query = null)
     {
         var all = new List<MediaItemDto>();
+        var seenIds = new HashSet<string>();
         var complete = true;
 
         for (var page = 1; page <= ChildrenMaxPages; page++)
@@ -140,7 +141,9 @@ internal static class Playlists
                 break;
             }
 
-            all.AddRange(items);
+            // 分批合并去重（与详情页同口径）：分页不稳时同一份条目可能跨页重复
+            // 返回，按 Id 过滤再合并，否则选集列表重复、缺集号的兜底编号错位。
+            EpisodeMerge.MergeById(all, items, seenIds);
 
             var total = result.Data?.Total ?? 0;
             if (items.Count < ChildrenPageSize || (total > 0 && all.Count >= total))

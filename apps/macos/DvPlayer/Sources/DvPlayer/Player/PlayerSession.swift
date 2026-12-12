@@ -44,13 +44,18 @@ struct PlayerEpisode: Identifiable, Hashable {
     }
 
     /// 把一个容器的子项排成播放列表：集号升序，服务器漏号时用未被占用的最小号补。
-    /// 规则和详情页的 `makeRows` 一致，两边显示同一个号。
+    /// 补号规则和详情页的 `makeRows` 一致，两边显示同一个号。
+    /// 分页不稳（同集多版本排序键相同）时同一份条目可能跨页重复返回：按条目 Id
+    /// 去重，重复条目直接丢弃、不再补成新集号——否则同一集会在播放列表里出现
+    /// 两次且号不同（item 260）。
     static func list(from items: [MediaItem], season: Int?) -> [PlayerEpisode] {
         var numbered: [(item: MediaItem, number: Int)] = []
         var missing: [MediaItem] = []
         var used = Set<Int>()
+        var seenIds = Set<String>()
 
         for item in items {
+            guard seenIds.insert(item.id).inserted else { continue }
             if let number = item.episodeNumber, number > 0, !used.contains(number) {
                 used.insert(number)
                 numbered.append((item, number))

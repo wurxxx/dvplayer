@@ -49,6 +49,7 @@ import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.PlayerTitles
+import com.dvplayer.data.childrenAll
 import com.dvplayer.design.DvTheme
 import com.dvplayer.player.DolbyVisionProbe
 import com.dvplayer.player.EngineId
@@ -387,7 +388,8 @@ private fun ReadyPlayback(
     LaunchedEffect(activeSeason, load) {
         val season = load.seasons.getOrNull(activeSeason) ?: return@LaunchedEffect
         if (season.id == loadedSeasonId) return@LaunchedEffect
-        val eps = runCatchingNoCancellation { repo.children(season.id, pageSize = 500).items }
+        // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+        val eps = runCatchingNoCancellation { repo.childrenAll(season.id) }
             .getOrDefault(emptyList())
         loadedSeasonId = season.id
         seasonEpisodes = eps
@@ -642,13 +644,15 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
             .filter { it.kind == "season" }
         if (seasons.isNotEmpty()) {
             val idx = seasons.indexOfFirst { it.id == seasonId }.takeIf { it >= 0 } ?: 0
-            val eps = runCatchingNoCancellation { repo.children(seasons[idx].id, pageSize = 500).items }
+            // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+            val eps = runCatchingNoCancellation { repo.childrenAll(seasons[idx].id) }
                 .getOrDefault(emptyList())
             return EpisodeBox(seasons, eps, idx)
         }
     }
     val containerId = seasonId ?: detail?.singleChildId ?: detail?.id ?: return EpisodeBox()
-    val eps = runCatchingNoCancellation { repo.children(containerId, pageSize = 500).items }
+    // 分批取全（合并按 Id 去重）：单层目录可能超一页，以前一次取 500 会截断丢集。
+    val eps = runCatchingNoCancellation { repo.childrenAll(containerId) }
         .getOrDefault(emptyList())
     return EpisodeBox(episodes = eps)
 }

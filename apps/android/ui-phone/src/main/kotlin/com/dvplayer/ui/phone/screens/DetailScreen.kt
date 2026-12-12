@@ -82,6 +82,7 @@ import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TrackLabels
 import com.dvplayer.data.TrackPrefs
+import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.PickerSheet
 import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
@@ -215,7 +216,8 @@ private fun DetailBody(
                 pendingSeasonId = null
                 didAutoJumpEpisode = false
                 episodes = chosen?.let { id ->
-                    runCatchingNoCancellation { repo.children(id, pageSize = 500) }.getOrNull()?.items.orEmpty()
+                    // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+                    runCatchingNoCancellation { repo.childrenAll(id) }.getOrDefault(emptyList())
                 } ?: emptyList()
             } else {
                 seasons = emptyList()

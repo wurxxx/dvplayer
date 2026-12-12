@@ -59,6 +59,7 @@ import com.dvplayer.player.TrackKind
 import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.PlaybackPrefs
+import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.cast.CastController
 import com.dvplayer.ui.phone.cast.CastSheet
@@ -1098,7 +1099,7 @@ class PlaybackActivity : ComponentActivity() {
         }
     }
 
-    private fun load(itemId: String): Load {
+    private suspend fun load(itemId: String): Load {
         val hub = MediaHub.open() ?: return Load.Failed("核心不可用：MediaHub.open 返回 null")
         return try {
             hub.use { media ->
@@ -1244,7 +1245,7 @@ class PlaybackActivity : ComponentActivity() {
      * 选集：剧集先拿季、再拿这一季的集；电影返回空表。
      * 和详情页走同一条路（DetailScreen 里的加载逻辑）。
      */
-    private fun loadEpisodes(
+    private suspend fun loadEpisodes(
         media: MediaHub,
         seriesId: String?,
         detail: MediaDetail?,
@@ -1261,7 +1262,8 @@ class PlaybackActivity : ComponentActivity() {
         val containerKind = firstDetail?.kind
         val kids = media.children(first, pageSize = 200).items
         val list = if (kids.any { it.kind == "season" }) {
-            media.children(kids.first().id, pageSize = 500).items
+            // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+            media.childrenAll(kids.first().id)
         } else {
             kids
         }
