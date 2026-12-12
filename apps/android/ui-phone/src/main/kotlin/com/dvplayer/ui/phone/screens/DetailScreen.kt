@@ -89,6 +89,9 @@ import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
 import com.dvplayer.ui.phone.ui.HeroBackdrop
 import com.dvplayer.ui.phone.ui.runtimeLabel
 import com.dvplayer.ui.phone.ui.cleanTitle
+import com.dvplayer.ui.phone.ui.WatchedBadge
+import com.dvplayer.ui.phone.ui.isItemWatched
+import com.dvplayer.ui.phone.ui.showsEpisodeProgress
 import kotlinx.coroutines.launch
 import com.dvplayer.data.runCatchingNoCancellation
 
@@ -1132,7 +1135,12 @@ private fun EpisodeCard(ep: MediaItem, active: Boolean = false, onClick: () -> U
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
-            if (ep.progress > 0.01) {
+            if (isItemWatched(ep)) {
+                // 「已看」角标：与库列表 PosterCard、播放器选集同一形态（口径 b，三端视觉一致）。
+                // 看完的集不再画满格进度条，由角标表达；判定钉在 WatchedBadgeTest。
+                WatchedBadge(Modifier.align(Alignment.TopEnd))
+            }
+            if (showsEpisodeProgress(ep.progress)) {
                 Box(
                     Modifier
                         .align(Alignment.BottomStart)

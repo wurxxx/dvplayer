@@ -334,6 +334,70 @@ fun ProgressLine(
     }
 }
 
+// ------------------------------------------------------------------ 已看判定
+
+/**
+ * 「已看」的进度阈值（口径 b，Owner 12-11 拍板，macOS / Windows 详情页同一条）：
+ * 进度 ≥ 99.5% 算已看。时长缺失时 core 给 progress=0，不算已看。
+ */
+internal const val WatchedProgressThreshold = 0.995
+
+/** 进度条起画阈值：≤1% 算还没开始看，不画条（macOS / Windows 详情页同口径）。 */
+internal const val EpisodeProgressMinFraction = 0.01
+
+/**
+ * 「已看」判定（口径 b）：服务器标记已看（Emby `UserData.Played` / 飞牛 `watched`），
+ * 或进度 ≥ [WatchedProgressThreshold]。详情页选集卡、库列表海报卡、播放器选集
+ * （[com.dvplayer.ui.phone.player.PlayerEpisode.watched]）共用；单测钉在
+ * screens/WatchedBadgeTest。播放器映射在 app-phone 模块，故为 public。
+ */
+fun isItemWatched(item: MediaItem): Boolean =
+    item.isWatched == true || item.progress >= WatchedProgressThreshold
+
+/**
+ * 选集卡细进度条画不画：没开始（≤1%）和已看完（≥99.5%）都不画——满格条会
+ * 让人以为没看完，看完了的交给角标表达（macOS DetailPage / Windows
+ * ProgressVisibility 同口径）。
+ */
+internal fun showsEpisodeProgress(progress: Double): Boolean =
+    progress > EpisodeProgressMinFraction && progress < WatchedProgressThreshold
+
+/**
+ * 「已看」角标（口径 b 的唯一形态）：绿勾 + 「已看」、深色半透明底，压在看图
+ * TopEnd。库列表海报卡、详情页选集卡、播放器选集（竖排列表 / 横排卡片条）
+ * 共用这一个 composable，三端视觉一致。
+ *
+ * 底色沿用角标系的深色半透明。前景不用 palette.success（浅色是 #22A55B）
+ * 而用固定的 DvColors.Success（#4ADE80）：角标永远压在深色半透明底上，且
+ * macOS / Windows 两端深浅主题都是 #4ADE80，固定同值才能三端一致、两主题下
+ * 都够亮（方案 §4.5-2 / §4.6 的备选取色）。
+ */
+@Composable
+fun WatchedBadge(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .padding(3.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color.Black.copy(alpha = 0.62f))
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        DvGlyph(
+            glyph = DvGlyph.Check,
+            tint = DvColors.Success,
+            sizeDp = 10,
+        )
+        Text(
+            text = "已看",
+            style = DvType.Micro,
+            fontSize = DvType.Badge.fontSize,
+            fontWeight = FontWeight.Bold,
+            color = DvColors.Success,
+        )
+    }
+}
+
 // ------------------------------------------------------------------ 卡片
 
 /**
@@ -380,33 +444,7 @@ fun PosterCard(
             if (watchedBadge) {
                 // 「已看」角标：与集数 / 分辨率角标同一右上角位，同一时刻只显示一个
                 // （D5）——已看时顶掉原角标（包装层已把 badge 置空，这里再兜一层）。
-                // 底色沿用现有角标的深色半透明。前景不用 palette.success（浅色是
-                // #22A55B）而用固定的 DvColors.Success（#4ADE80）：角标永远压在深色
-                // 半透明底上，且 macOS / Windows 两端深浅主题都是 #4ADE80，固定同值
-                // 才能三端一致、两主题下都够亮（方案 §4.5-2 / §4.6 的备选取色）。
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(3.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    DvGlyph(
-                        glyph = DvGlyph.Check,
-                        tint = DvColors.Success,
-                        sizeDp = 10,
-                    )
-                    Text(
-                        text = "已看",
-                        style = DvType.Micro,
-                        fontSize = DvType.Badge.fontSize,
-                        fontWeight = FontWeight.Bold,
-                        color = DvColors.Success,
-                    )
-                }
+                WatchedBadge(Modifier.align(Alignment.TopEnd))
             } else if (badge != null) {
                 Text(
                     text = badge,
@@ -465,11 +503,12 @@ fun PosterCard(
     fillWidth: Boolean = false,
     /**
      * 是否显示「已看」角标：只有首页每库行与库内 Grid 传 true（方案 D6），
-     * 搜索页 / 观看记录页不传。条目 `isWatched` 非 true 时一律不显示。
+     * 搜索页 / 观看记录页不传。口径 b（与详情页选集卡同一条）：
+     * `isWatched` 为 true 或进度 ≥ [WatchedProgressThreshold] 才显示。
      */
     showsWatchedBadge: Boolean = false,
 ) {
-    val watched = showsWatchedBadge && item.isWatched == true
+    val watched = showsWatchedBadge && isItemWatched(item)
     // D5：「已看」与集数 / 分辨率共用右上角同一角标位，已看时顶掉原角标。
     val badge = if (watched) null
     else item.episodeCount?.takeIf { it > 1 }?.toString() ?: item.resolution
