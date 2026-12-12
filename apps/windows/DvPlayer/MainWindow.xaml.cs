@@ -4289,9 +4289,27 @@ public partial class MainWindow : FluentWindow
     /// 位图尺寸追加进 burst.log，帧与几何可对照定位（白线在第几行、带底缘
     /// 在 capture 的哪一行、淡入中途长什么样）。
     /// </summary>
+    /// <summary>连拍前把主窗口抢回前台（item 214 同款模式）：screen-* 是窗口
+    /// 矩形的桌面 BitBlt，别的窗口（Explorer 等）盖在上面就抓成遮挡者；前台锁
+    /// 首试常失败，重试几次（同 FocusPathForShotAsync 的处理）。</summary>
+    private async Task EnsureForegroundForShotAsync()
+    {
+        Activate();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var foreground = SetForegroundWindow(hwnd);
+        for (var retry = 0; !foreground && retry < 5; retry++)
+        {
+            await Task.Delay(200);
+            foreground = SetForegroundWindow(hwnd);
+        }
+
+        Trace.Write($"burst foreground={foreground} active={IsActive}");
+    }
+
     private async Task BurstScrollShootAsync(ScrollViewer scroll, double hero, string dir)
     {
         Directory.CreateDirectory(dir);
+        await EnsureForegroundForShotAsync();
         var log = Path.Combine(dir, "burst.log");
         File.WriteAllText(log, string.Empty);
 

@@ -140,6 +140,14 @@ float4 main(float2 uv : TEXCOORD) : COLOR
     float distToBottom = halfSize.y - px.y;
     dirFactor *= smoothstep(1.0, 5.0, distToBottom);
 
+    // 顶缘压亮线（item 261 续四，Owner「顶部也同样处理」）：顶光模型的 highlight
+    // 在顶缘 distToTop≈0-1 处≈1，与底缘白线同源（同一条 exp 高亮线、同乘
+    // dirFactor），同法压掉，顶边也成硬边。域与底缘门控一致：距顶缘 1px 内
+    // 全压、5px 恢复；侧缘中段、折射、磨砂、tint、暗角不动。
+    // 坐标注意：px 相对玻璃中心（GlassCenter = 控件中心），距顶缘 = px.y + halfSize.y。
+    float distToTop = px.y + halfSize.y;
+    dirFactor *= smoothstep(1.0, 5.0, distToTop);
+
     // 高光/阴影带宽随斜面区(BezelWidth)推导：斜面越宽 → 轮廓带越宽（更大弧面 = 更厚观感）。
     // 缩放系数使默认 BezelWidth=30 → 高光 w=3（窄带亮线）/ 阴影 w=20（宽带暗角），
     // 带宽比 1:6.7 保持不变 → "亮-暗-亮"暗谷伪影不会重现。
