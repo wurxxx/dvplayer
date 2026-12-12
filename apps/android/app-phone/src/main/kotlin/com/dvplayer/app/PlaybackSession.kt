@@ -1081,8 +1081,8 @@ class PlaybackSession(
      * 第二行说明（item 224）：内核轨只有 codec / external，服务器轨道表里还有
      * profile / 声道 / 布局 / 格式 / 图形等字段，按轨序补上（与
      * [withServerLabels] 补语言同一套对齐规则）：
-     * - 音轨：编码 · profile · 声道 · 声道布局 · 外部；
-     * - 字幕：格式 / 编码 · 图形 · 外部。
+     * - 音轨：编码 · profile · 声道 · 声道布局 · 外挂；
+     * - 字幕：格式 / 编码 · 图形 · 外挂。
      * 轨名里已经有语言 / 标题，detail 不再重复语言。一个字段都没有时为空串，
      * 面板据此不画第二行（不留空行）。
      */
@@ -1107,7 +1107,7 @@ class PlaybackSession(
                     ?: serverSubtitle?.codec?.ifBlank { null }
                     ?: codec?.ifBlank { null },
                 if (serverSubtitle?.isBitmap == true) "图形" else null,
-                if (external || serverSubtitle?.isExternal == true) "外部" else null,
+                if (external || serverSubtitle?.isExternal == true) "外挂" else null,
             ).distinct().joinToString(" · ")
         } else {
             listOfNotNull(
@@ -1115,7 +1115,7 @@ class PlaybackSession(
                 serverAudio?.profile?.ifBlank { null },
                 TrackLabels.channelsLabel(serverAudio?.channels),
                 serverAudio?.layout?.ifBlank { null },
-                if (external || serverAudio?.isExternal == true) "外部" else null,
+                if (external || serverAudio?.isExternal == true) "外挂" else null,
             ).distinct().joinToString(" · ")
         }
         return PlayerTrack(
