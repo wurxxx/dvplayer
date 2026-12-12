@@ -58,6 +58,7 @@ import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
 import com.dvplayer.design.DvOnImage
 import com.dvplayer.ui.phone.ui.LocalStillLoader
+import com.dvplayer.ui.phone.ui.WatchedBadge
 
 /** 播放页的固定尺寸（UI-DESIGN §5：顶栏 40dp / 底栏 48dp）。 */
 object PlayerDimens {
@@ -658,6 +659,9 @@ private fun EpisodeCard(
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
+            if (episode.watched) {
+                WatchedBadge(Modifier.align(Alignment.TopEnd))
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -685,8 +689,9 @@ private fun EpisodeCard(
  * 当前集（前面留一集，和横排卡片条同一约定），内部滚动。
  *
  * 每集的播放进度与「观看」页继续观看同源（核心 `records()`，见
- * [withEpisodeRecords]）：剧照底部一条细进度条，已看完（≥ 98%）显示
- * 「已看完」；阈值与详情页选集卡、观看页同一条规则。
+ * [withEpisodeRecords]）：剧照底部一条细进度条；「已看」（口径 b：条目
+ * 服务器标记或进度 ≥ 99.5%）在剧照右上角画 [WatchedBadge]，仅 records
+ * 判定已看完（≥ 98%）且无角标时退化为灰字「已看完」。
  *
  * 集数少（≤ [EAGER_ROW_LIMIT]）时用 Column + verticalScroll：面板跟着
  * 内容收，三五个集的短剧不会撑出一大截空玻璃；集数多才用 LazyColumn
@@ -805,6 +810,9 @@ private fun EpisodeRecordRow(
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
+            if (episode.watched) {
+                WatchedBadge(Modifier.align(Alignment.TopEnd))
+            }
             // 细进度条：压在看图底部（详情页选集卡同一位置）。当前集的
             // 高亮是白框，进度条用强调色不会和它连成一条。
             if (record != null && record.showsBar) {
@@ -836,7 +844,8 @@ private fun EpisodeRecordRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.weight(1f))
-                if (record?.finished == true) {
+                // 角标（口径 b）优先；仅 records 判定已看完且无角标时退化为灰字。
+                if (record?.finished == true && !episode.watched) {
                     Text(
                         text = "已看完",
                         color = white55,

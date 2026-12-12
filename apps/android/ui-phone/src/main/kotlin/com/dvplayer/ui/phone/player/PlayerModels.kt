@@ -137,6 +137,12 @@ data class PlayerEpisode(
      * null = 没看过 / 记录没取到；选集面板据此画细进度条和「已看完」。
      */
     val record: PlayerEpisodeRecord? = null,
+    /**
+     * 这一集「已看」（口径 b：服务器已看标记或进度 ≥ 99.5%），调用方用
+     * [com.dvplayer.ui.phone.ui.isItemWatched] 从条目上算好传入；选集据此
+     * 画右上角「已看」角标。预览数据默认 false。
+     */
+    val watched: Boolean = false,
 )
 
 data class PlayerUiModel(

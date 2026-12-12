@@ -77,6 +77,7 @@ import com.dvplayer.ui.phone.player.SkipMarkerStore
 import com.dvplayer.ui.phone.player.recordSeriesTitleFor
 import com.dvplayer.ui.phone.player.skipMarkerKey
 import com.dvplayer.ui.phone.player.withEpisodeRecords
+import com.dvplayer.ui.phone.ui.isItemWatched
 import com.dvplayer.ui.phone.ui.LocalStillLoader
 import com.dvplayer.ui.phone.ui.runtimeLabel
 import com.dvplayer.ui.phone.player.PlayerUiModel
@@ -1276,6 +1277,7 @@ class PlaybackActivity : ComponentActivity() {
                 title = "第 ${ep.episodeNumber ?: index + 1} 集",
                 duration = runtimeLabel(ep.runtimeSeconds).orEmpty(),
                 current = ep.id == itemId,
+                watched = isItemWatched(ep),
                 stillPath = ep.backdropPath ?: ep.posterPath,
                 // 去掉重复的剧名前缀；剩不下东西就不显示（卡片上退化成时长）。
                 subtitle = ep.title.trim()
