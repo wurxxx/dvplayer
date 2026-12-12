@@ -827,10 +827,11 @@ private fun SourceGridCard(
     val shape = RoundedCornerShape(20.dp)
     val interaction = remember { MutableInteractionSource() }
 
+    // 高度由内容决定：12dp 内衬 + 图标/名称行 + 副标题行 + 计数行，不再设固定高。
+    // 两列网格卡宽约 160–200dp，自然高度落在 ~96–112dp，横扁比例。
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp)
             .graphicsLayer {
                 val scale = if (dragging) 1.04f else 1f
                 scaleX = scale
@@ -842,8 +843,10 @@ private fun SourceGridCard(
             .then(dragModifier)
             .padding(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.Top) {
-            SourceIcon(config.kind, 30.dp)
+        // 图标、名称、状态点、⋯ 同一行且垂直居中：点与标题文字的视觉中心
+        // 落在同一水平线上（图标槽 32dp 是行高的基准）。
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SourceIcon(config.kind, 32.dp)
             Spacer(Modifier.width(7.dp))
             Text(
                 config.name,
@@ -852,7 +855,7 @@ private fun SourceGridCard(
                 color = p.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(top = 4.dp),
+                modifier = Modifier.weight(1f),
             )
             CardOnlineDot(connected)
             SourceMenu(
@@ -868,7 +871,7 @@ private fun SourceGridCard(
             )
         }
 
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(8.dp))
 
         val subtitle = lineName ?: shortAddress(config.base)
         if (hasLines) {
@@ -889,7 +892,7 @@ private fun SourceGridCard(
             )
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(6.dp))
 
         CountsLine(stats, fontSize = 9.5.sp)
         if (state == SourceState.Failed) {
@@ -1008,13 +1011,14 @@ private fun SourceListRow(
     }
 }
 
-/** 右上角在线点：绿 = 已连接，灰 = 未连接 / 连接中；不画红色警示。 */
+/** 在线点：绿 = 已连接，灰 = 未连接 / 连接中；不画红色警示。
+ *  垂直落位由调用方经 [modifier] 决定：网格卡与列表卡都不传偏移，
+ *  两视图都靠行内 CenterVertically 与标题 / 计数 / ⋯ 同光心线。 */
 @Composable
 private fun CardOnlineDot(connected: Boolean, modifier: Modifier = Modifier) {
     val p = DvTheme.palette
     Box(
         modifier
-            .padding(top = 6.dp)
             .size(6.dp)
             .clip(CircleShape)
             .background(if (connected) p.success else p.faint),
