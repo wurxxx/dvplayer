@@ -2,6 +2,7 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:controls="clr-namespace:DvPlayer.Controls"
                  Title="DV Player"
                  Width="1440" Height="900"
                  MinWidth="1080" MinHeight="680"
@@ -47,28 +48,27 @@
          滚过一大半（高度 × 0.55）才淡入、滚回顶部淡出融进大图，由代码按
          页面滚动感知摆整条 Opacity（见 MainWindow.SetTopBarBackgroundVisible）；
          非沉浸页照旧常显。
-         材质从均匀半透明实底改磨玻璃（Owner：「背景颜色改成磨玻璃的效果」）：
-         TopBarGlassCapture = 顶栏正下方内容的低清截图（1/4 降采样，代码节流
-         刷新，见 MainWindow.CaptureTopBarGlass）+ 高斯模糊（半径 = 色板键
-         TopBarGlassBlurRadius，深浅两本）；tint 仍是 TopBarBackgroundBrush
-         （Owner 三轮调透的那本，不另立键）。截图只取正文 Frame——顶栏底下
-         的 BgBrush / 氛围 wash 本就是平色 / 平滑渐变，模糊前后无差，透明处
-         直接透出真底即可。WPF-UI 4.3 没有窗口内 Acrylic 画刷、DWM backdrop
-         又只管整窗（docs §6.5 / §8.2 / §8.6），窗内截图 + 模糊是既有定稿
-         思路（RailMirror 同款）。Owner 复看截图后定：不要顶栏下方那截渐变尾，
-         底边即硬边。层级在正文之上、顶栏（Z20）之下；命中透传，窗口拖动区
-         仍是 CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，行为不变）。 -->
+         材质从均匀半透明实底改窗内液态玻璃（item 261 续：Owner 真机反馈
+         「磨玻璃不够糊」、加颗粒版仍「效果不行」后，按 Ack-Hunter-Lee/
+         wpf-liquid-glass 重做并抽成可复用控件 Controls/LiquidGlass.cs）：
+         磨砂材质 = 顶栏正下方内容的低清截图（1/4 降采样，代码节流刷新，见
+         MainWindow.CaptureTopBarGlass）在控件内模糊（半径 = 色板键
+         TopBarGlassBlurRadius，深浅两本）；HLSL 做边缘折射 / 顶光高光 / 宽缓
+         暗角；tint 仍是 TopBarBackgroundBrush（Owner 三轮调透的那本，不另立
+         键，走控件 TintBrush sibling 层）。截图只取正文 Frame——顶栏底下的
+         BgBrush / 氛围 wash 本就是平色 / 平滑渐变，透明处直接透出真底即可。
+         WPF-UI 4.3 没有窗口内 Acrylic 画刷、DWM backdrop 又只管整窗
+         （docs §6.5 / §8.2 / §8.6）。Owner 复看截图后定：不要顶栏下方那截
+         渐变尾，底边即硬边。层级在正文之上、顶栏（Z20）之下；命中透传，
+         窗口拖动区仍是 CaptionDragHeight 52 那条（带内非按钮区域拖动移窗，
+         行为不变）。 -->
     <Border x:Name="TopBarBackground" Height="52" VerticalAlignment="Top"
             IsHitTestVisible="False" Panel.ZIndex="19" Background="Transparent">
-      <!-- ClipToBounds 裁掉模糊外溢：BlurEffect 会画出元素边界外，不裁的话
-           顶栏上缘出窗口、下缘糊到正文上（同 §8.4 卡片铺底负边距裁外溢一个道理）。 -->
-      <Grid ClipToBounds="True">
-        <!-- 磨玻璃捕获层：Source 由代码摆（对齐正文左上角，侧栏展开时随正文
-             推挤）；非沉浸页 / 未捕获时为 null，只剩 tint，观感同旧版实底。 -->
-        <Image x:Name="TopBarGlassCapture" Stretch="Fill" />
-        <!-- tint 层：滚动感知淡入淡出摆整条 Opacity，这层跟着一起动。 -->
-        <Rectangle Fill="{DynamicResource TopBarBackgroundBrush}" />
-      </Grid>
+      <!-- 液态玻璃控件：Margin 由代码对齐正文左上角（侧栏展开随正文推挤）；
+           非沉浸页 / 未捕获时 GlassBitmap 为 null，只剩 tint，观感同旧版实底。
+           滚动感知淡入淡出摆整条 Opacity，控件跟着一起动（item 222 契约不动）。 -->
+      <controls:LiquidGlass x:Name="TopBarGlass"
+                            TintBrush="{DynamicResource TopBarBackgroundBrush}" />
     </Border>
 
     <!-- 顶栏 52 浮层：返回（仅详情页）+ 源胶囊 + 刷新，右对齐全局搜索。

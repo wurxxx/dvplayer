@@ -171,10 +171,13 @@
        底边硬边。深浅两本同 key。 -->
   <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#1A000000" />
 
-  <!-- 顶栏磨玻璃模糊半径（item 261，DIP）：与浅色同 key 同机制（低清截图 +
-       高斯模糊 + TopBarBackgroundBrush tint），深浅各调各的；最终值 Owner
-       真机定。tint 沿用上面这本 10% 黑，不另立键。 -->
-  <sys:Double x:Key="TopBarGlassBlurRadius">28</sys:Double>
+  <!-- 顶栏液态玻璃磨砂半径（item 261，DIP）：与浅色同 key 同机制（低清截图
+       在 LiquidGlass 控件内模糊 + HLSL 折射 / 高光 / 暗角 + tint sibling 层），
+       深浅各调各的；最终值 Owner 真机定。tint 沿用上面这本 10% 黑，不另立键。
+       2026-12-12 item 261 续：Owner 真机反馈「毛玻璃不够糊」，28 → 40；
+       其后按 wpf-liquid-glass 整体重做抽控件 Controls/LiquidGlass.cs，
+       颗粒层随重做移除。 -->
+  <sys:Double x:Key="TopBarGlassBlurRadius">40</sys:Double>
 
   <!-- 窗口按钮的键盘焦点底（item 207，与浅色同 key）：深色用 15% 白
        提亮，焦点块在深色顶栏带上读得出来、又不至于白得发烫。 -->

@@ -88,11 +88,11 @@ public partial class MainWindow : FluentWindow
             RailMirror.Opacity = ThemeService.IsLight ? 0.14 : 0.22);
         RailMirror.Opacity = ThemeService.IsLight ? 0.14 : 0.22;
 
-        // 顶栏磨玻璃（item 261）：模糊半径读色板键 TopBarGlassBlurRadius——
-        // 换外观时整本色板被换掉，挂 ThemeService.Changed 重取。
-        TopBarGlassCapture.Effect = new BlurEffect();
-        ApplyTopBarGlassBlurRadius();
-        ThemeService.Changed += ApplyTopBarGlassBlurRadius;
+        // 顶栏液态玻璃（item 261 续）：磨砂半径读色板键 TopBarGlassBlurRadius——
+        // 换外观时整本色板被换掉，挂 ThemeService.Changed 重取；折射 / 高光 /
+        // 暗角由控件内 HLSL 承担，tint 走控件 TintBrush（XAML DynamicResource）。
+        ApplyTopBarGlassFrostRadius();
+        ThemeService.Changed += ApplyTopBarGlassFrostRadius;
 
         Loaded += OnLoaded;
 
@@ -4138,14 +4138,14 @@ public partial class MainWindow : FluentWindow
     private void OnTopBarAwareVisibilityChanged(bool visible) =>
         SetTopBarBackgroundVisible(visible, animate: true);
 
-    // —— 顶栏磨玻璃（item 261） ——
+    // —— 顶栏液态玻璃（item 261） ——
     //
-    // 顶栏底色（TopBarBackground）从均匀半透明实底改磨玻璃：顶栏正下方内容的
-    // 低清截图 + 高斯模糊 + 原 tint（TopBarBackgroundBrush）。滚动感知的显隐
-    // 契约（item 222）不动，只换材质。路线沿用项目既有的窗内「截图/镜像 +
-    // BlurEffect + tint」定稿（docs/UI-DESIGN.md §6.5-2 / §8.2）：WPF-UI 4.3
-    // 没有窗口内 Acrylic 画刷；DWM backdrop 只管整窗、且整窗垫底已决定不再
-    // 赌系统 backdrop（§8.6），都不适用；截图 + 模糊是无新依赖的真磨砂路线。
+    // 顶栏底色（TopBarBackground）从均匀半透明实底改窗内液态玻璃：顶栏正下方
+    // 内容的低清截图喂 LiquidGlass 控件（Controls/LiquidGlass.cs），控件内磨砂
+    // 模糊 + HLSL 边缘折射 / 高光 / 暗角 + tint sibling 层。滚动感知的显隐
+    // 契约（item 222）不动，只换材质。截图路线沿用项目既有的窗内捕获
+    // （docs/UI-DESIGN.md §6.5-2 / §8.2）：WPF-UI 4.3 没有窗口内 Acrylic 画刷；
+    // DWM backdrop 只管整窗、且整窗垫底已决定不再赌系统 backdrop（§8.6）。
 
     /// <summary>磨玻璃截图降采样倍数：1/4 分辨率对模糊层已够，把每帧渲染
     /// 成本压到最低（测试机 150% 缩放下 52 DIP 的带子只约 20 像素高）。</summary>
@@ -4209,17 +4209,18 @@ public partial class MainWindow : FluentWindow
     /// 截一帧「顶栏正下方内容」铺到磨玻璃层下：RenderTargetBitmap 按 1/4
     /// 分辨率渲染正文 Frame 的视觉树（与 UiCapture.Save 同一路径，Image 内容
     /// 渲染正常；§8.4 毙掉的是手动 DrawingContext.DrawImage 预合成，不适用
-    /// 这里），Image 拉回全尺寸再叠高斯模糊（半径 = TopBarGlassBlurRadius，
-    /// 深浅两本）。截图带对齐正文左上角：侧栏展开时正文推挤到 224，玻璃带
-    /// 跟着走（左段本就被导航面板盖住）；模糊外溢由 XAML 的 ClipToBounds 裁掉。
+    /// 这里），位图喂 LiquidGlass 控件、控件内做磨砂模糊（半径 = 色板键
+    /// TopBarGlassBlurRadius，深浅两本）。截图带对齐正文左上角：侧栏展开时正文
+    /// 推挤到 224，玻璃带跟着走（左段本就被导航面板盖住）；控件自带
+    /// ClipToBounds，折射 / 模糊不外溢。
     /// 只截正文 Frame：顶栏底下的 BgBrush / 氛围 wash 是平色 / 平滑渐变，
     /// 模糊前后无差，截不到的透明处直接透出真底即可。
     /// </summary>
     private void CaptureTopBarGlass()
     {
         var bar = TopBarBackground;
-        var capture = TopBarGlassCapture;
-        if (bar is null || capture is null)
+        var glass = TopBarGlass;
+        if (bar is null || glass is null)
         {
             return;
         }
@@ -4236,7 +4237,7 @@ public partial class MainWindow : FluentWindow
         }
 
         // 截图带对齐正文（侧栏展开时正文左边距 224）。
-        capture.Margin = frame.Margin;
+        glass.Margin = frame.Margin;
 
         var dpi = VisualTreeHelper.GetDpi(frame);
         var scale = dpi.DpiScaleX / TopBarGlassDownsample;
@@ -4252,7 +4253,7 @@ public partial class MainWindow : FluentWindow
             var bitmap = new RenderTargetBitmap(width, height, 96 * scale, 96 * scale,
                 PixelFormats.Pbgra32);
             bitmap.Render(frame);
-            capture.Source = bitmap;
+            glass.GlassBitmap = bitmap;
         }
         catch (Exception ex)
         {
@@ -4261,16 +4262,13 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    /// <summary>磨玻璃模糊半径：读色板键 TopBarGlassBlurRadius（深浅两本各一
-    /// 档，换外观整本被换掉时由 ThemeService.Changed 重取）。键缺失兜底 28。</summary>
-    private void ApplyTopBarGlassBlurRadius()
+    /// <summary>磨砂半径：读色板键 TopBarGlassBlurRadius（深浅两本各一档，
+    /// 换外观整本被换掉时由 ThemeService.Changed 重取）。键缺失兜底 40。</summary>
+    private void ApplyTopBarGlassFrostRadius()
     {
-        if (TopBarGlassCapture?.Effect is BlurEffect effect)
-        {
-            effect.Radius = Application.Current.TryFindResource("TopBarGlassBlurRadius") is double r
-                ? r
-                : 28;
-        }
+        TopBarGlass.FrostRadius = Application.Current.TryFindResource("TopBarGlassBlurRadius") is double r
+            ? r
+            : 40;
     }
 
     private bool _railExpanded;

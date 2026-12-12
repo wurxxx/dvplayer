@@ -77,6 +77,12 @@
     <Resource Include="Assets\DvPlayer-256.png" />
   </ItemGroup>
 
+  <!-- 液态玻璃 shader 编译产物（vendored，MIT，见 Shaders/GlassyEffect.cs 头注释
+       与仓库根 THIRD-PARTY-NOTICES.txt）：WPF ShaderEffect 从资源里按 pack URI 读。 -->
+  <ItemGroup>
+    <Resource Include="Shaders\GlassyEffect.ps" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="Assets\Fonts\DouyinSansBold.ttf" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />

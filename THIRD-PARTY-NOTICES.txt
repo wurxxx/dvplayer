@@ -45,6 +45,40 @@ SOFTWARE.
   - Windows：`apps/windows/DvPlayer/Assets/Fonts/SmileySans-Oblique.otf`、
     `apps/windows/DvPlayer/Assets/Fonts/SmileySans-OFL.txt`
 
+## wpf-liquid-glass
+
+- 仓库：<https://github.com/Ack-Hunter-Lee/wpf-liquid-glass>
+- 许可证：MIT（Copyright © 2026 XAML Templates contributors）
+- 使用方式：窗内液态玻璃（磨砂 + HLSL 边缘折射 / 顶光高光 / 宽缓暗角）效果
+  vendored 为 Windows 端可复用控件：`apps/windows/DvPlayer/Controls/LiquidGlass.cs`
+  （HLSL 源码 `Shaders/GlassyEffect.hlsl` 与编译产物 `Shaders/GlassyEffect.ps`
+  同目录，包装类 `Shaders/GlassyEffect.cs`），顶栏磨玻璃为首个使用方。原始
+  MIT 文本如下。
+
+```text
+MIT License
+
+Copyright (c) 2026 XAML Templates contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 仅参考、未复制代码的项目
 
 以下项目只用于研究构图、参数和视觉效果，没有把源码并入本仓库：

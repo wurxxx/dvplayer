@@ -152,12 +152,16 @@
        要看出沉浸式 feeling），底边硬边。 -->
   <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#33F2F1EC" />
 
-  <!-- 顶栏磨玻璃模糊半径（item 261，DIP）：磨玻璃 = 顶栏正下方内容的低清截图
-       （1/4 降采样）+ 本半径高斯模糊 + TopBarBackgroundBrush tint 三层叠
-       （MainWindow.CaptureTopBarGlass）。半径调大更「糊」，Owner 真机定最终值；
-       深浅两本同 key 各调各的。tint 不另立键——沿用上面这本 Owner 三轮调透的
-       TopBarBackgroundBrush（20% 页面底色），玻璃下透出的是模糊后的内容。 -->
-  <sys:Double x:Key="TopBarGlassBlurRadius">28</sys:Double>
+  <!-- 顶栏液态玻璃磨砂半径（item 261，DIP）：磨玻璃 = 顶栏正下方内容的低清
+       截图（1/4 降采样）在 LiquidGlass 控件内模糊 + HLSL 边缘折射 / 高光 /
+       暗角 + TopBarBackgroundBrush tint sibling 层（MainWindow.CaptureTopBarGlass）。
+       半径调大更「糊」，Owner 真机定最终值；深浅两本同 key 各调各的。tint
+       不另立键——沿用上面这本 Owner 三轮调透的 TopBarBackgroundBrush（20%
+       页面底色），玻璃下透出的是模糊后的内容。
+       2026-12-12 item 261 续：Owner 真机反馈「毛玻璃不够糊」，28 → 40；
+       其后按 wpf-liquid-glass 整体重做并抽控件 Controls/LiquidGlass.cs，
+       颗粒层随重做移除（磨砂感由本半径 + shader 材质承担）。 -->
+  <sys:Double x:Key="TopBarGlassBlurRadius">40</sys:Double>
 
   <!-- 窗口按钮（最小化 / 最大化 / 关闭）的键盘焦点底（item 207）：
        浅色用 15% 黑压暗——焦点态绝不能是白块（Owner 报「太白」），
