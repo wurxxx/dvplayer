@@ -99,4 +99,17 @@ class TrackLabelsTest {
         assertEquals("中文 · 繁体", TrackLabels.subtitleLabel("chi", "繁体中文"))
         assertEquals("英语", TrackLabels.subtitleLabel("eng", null))
     }
+
+    @Test
+    fun `声道数转习惯叫法`() {
+        // 音轨选项第二行说明（item 224）：播放页两条映射路径共用这份格式。
+        assertEquals("5.1", TrackLabels.channelsLabel(6))
+        assertEquals("7.1", TrackLabels.channelsLabel(8))
+        assertEquals("2.0", TrackLabels.channelsLabel(2))
+        assertEquals("1.0", TrackLabels.channelsLabel(1))
+        assertEquals("4ch", TrackLabels.channelsLabel(4))
+        // null / 0 = 源没给，不显示。
+        assertEquals(null, TrackLabels.channelsLabel(null))
+        assertEquals(null, TrackLabels.channelsLabel(0))
+    }
 }

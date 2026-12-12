@@ -60,6 +60,11 @@ enum class PlayerAspect(val label: String, val hint: String) {
 /** 一条音轨 / 字幕。 */
 data class PlayerTrack(
     val title: String,
+    /**
+     * 选项的第二行说明（item 224）：编码 / 声道 / 图形 / 外挂这类详情组合
+     * （`DTS · 5.1`、`PGS · 图形`）。轨名里已含语言 / 标题，这里不重复。
+     * 空串 = 没有详情字段，[TrackList] / PickRow 不画第二行。
+     */
     val detail: String,
     val selected: Boolean = false,
     /** 内核轨道 id（mpv 的 aid / Media3 的轨道 id）；空表示只有展示数据。 */
@@ -202,11 +207,11 @@ object PlayerDemo {
             engine = "mpv（DV 整形）",
         ),
         audios = listOf(
-            PlayerTrack("国语", "DTS-HD MA 5.1", selected = true),
-            PlayerTrack("英语", "AAC 2.0"),
+            PlayerTrack("国语", "DTS-HD MA · 5.1", selected = true),
+            PlayerTrack("英语", "AAC · 2.0"),
         ),
         subtitles = listOf(
-            PlayerTrack("简体中文", "PGS（图形）", selected = true),
+            PlayerTrack("简体中文", "PGS · 图形", selected = true),
             PlayerTrack("英语", "SRT · 外挂"),
         ),
         source = SourceSheet(
@@ -258,7 +263,7 @@ object PlayerDemo {
             warning = "源未提供「色彩范围」，动态范围取实际输出",
         ),
         audios = listOf(
-            PlayerTrack("国语", "AAC 2.0", selected = true),
+            PlayerTrack("国语", "AAC · 2.0", selected = true),
         ),
         subtitles = listOf(
             PlayerTrack("简体中文", "SRT", selected = true),

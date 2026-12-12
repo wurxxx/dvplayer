@@ -195,12 +195,7 @@ object PlayerUiModelFactory {
             return detailed.mapIndexed { index, track ->
                 PlayerTrack(
                     title = labels[index],
-                    detail = listOfNotNull(
-                        track.codec,
-                        track.profile,
-                        channelsLabel(track.channels),
-                        track.layout,
-                    ).distinct().joinToString(" ").ifBlank { "未提供" },
+                    detail = audioDetail(track.codec, track.profile, track.channels, track.layout),
                     selected = index == defaultIndex,
                 )
             }
@@ -215,11 +210,7 @@ object PlayerUiModelFactory {
         return streams.mapIndexed { index, track ->
             PlayerTrack(
                 title = labels[index],
-                detail = listOfNotNull(
-                    track.codec,
-                    track.profile,
-                    channelsLabel(track.channels),
-                ).distinct().joinToString(" ").ifBlank { "未提供" },
+                detail = audioDetail(track.codec, track.profile, track.channels, null),
                 selected = when {
                     chosen != null -> track.guid == chosen
                     else -> track.isDefault || index == 0
@@ -227,6 +218,25 @@ object PlayerUiModelFactory {
             )
         }
     }
+
+    /**
+     * 音轨选项的第二行说明（item 224）：编码 · profile · 声道 · 声道布局。
+     *
+     * 字段缺哪个跳哪个；一个都没有就返回空串，[com.dvplayer.ui.phone.player.TrackList]
+     * 据此不画第二行（不留空行，也不写「未提供」占位——那行字不是选轨信息）。
+     * 轨名里已经有语言 / 标题，detail 不再重复语言（与桌面端口径一致）。
+     */
+    private fun audioDetail(
+        codec: String?,
+        profile: String?,
+        channels: Int?,
+        layout: String?,
+    ): String = listOfNotNull(
+        codec?.ifBlank { null },
+        profile?.ifBlank { null },
+        TrackLabels.channelsLabel(channels),
+        layout?.ifBlank { null },
+    ).distinct().joinToString(" · ")
 
     private fun subtitleTracks(play: PlaySource, info: MediaInfo?): List<PlayerTrack> {
         val detailed = info?.subtitles.orEmpty()
@@ -266,20 +276,17 @@ object PlayerUiModelFactory {
         ) + tracks
     }
 
+    /**
+     * 字幕选项的第二行说明（item 224）：格式 / 编码 · 图形 · 外挂。
+     *
+     * 与 [audioDetail] 同一约定：没有字段就返回空串，面板不画第二行。
+     * 语言已在轨名里（`中文 · 简体`），这里不再重复。
+     */
     private fun subtitleDetail(format: String?, codec: String?, bitmap: Boolean, external: Boolean): String =
         buildList {
-            add(format?.ifBlank { codec } ?: codec ?: "未提供")
+            (format?.ifBlank { null } ?: codec?.ifBlank { null })?.let { add(it) }
             if (bitmap) add("图形")
             if (external) add("外挂")
         }.joinToString(" · ")
-
-    private fun channelsLabel(channels: Int?): String? = when (channels) {
-        null, 0 -> null
-        1 -> "1.0"
-        2 -> "2.0"
-        6 -> "5.1"
-        8 -> "7.1"
-        else -> "${channels}ch"
-    }
 
 }

@@ -295,6 +295,22 @@ object TrackLabels {
     }
 
     /**
+     * 声道数 → 习惯叫法（`6` → `5.1`、`2` → `2.0`、`8` → `7.1`）。
+     *
+     * 音轨选项第二行说明用（item 224）：播放页的两条映射路径
+     * （[com.dvplayer.ui.phone.player.PlayerUiModelFactory] 与播放会话的内核轨
+     * 补全）共用这里，格式才不会一边 `5.1` 一边 `6ch`。null / 0 = 源没给。
+     */
+    fun channelsLabel(channels: Int?): String? = when (channels) {
+        null, 0 -> null
+        1 -> "1.0"
+        2 -> "2.0"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> "${channels}ch"
+    }
+
+    /**
      * 默认字幕：手动选过听手动，否则简体 → 繁体 → 任意中文 → 服务器默认 → 关闭。
      *
      * 和桌面版 `TrackPrefs.resolveSubtitle` 一致。返回 -1 表示关闭。

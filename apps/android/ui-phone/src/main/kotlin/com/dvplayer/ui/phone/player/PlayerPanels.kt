@@ -697,7 +697,10 @@ private fun TrackList(tracks: List<PlayerTrack>, onPick: (Int) -> Unit, maxHeigh
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(track.title, color = text, fontSize = DvType.CardTitle.fontSize)
-                    Text(track.detail, color = muted, fontSize = DvType.Micro.fontSize)
+                    // 第二行说明（item 224）：有详情字段才画，没有就不占位。
+                    if (track.detail.isNotBlank()) {
+                        Text(track.detail, color = muted, fontSize = DvType.Micro.fontSize)
+                    }
                 }
                 if (track.selected) {
                     DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 16)

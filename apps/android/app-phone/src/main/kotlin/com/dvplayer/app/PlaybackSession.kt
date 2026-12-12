@@ -923,12 +923,19 @@ class PlaybackSession(
                     subtitles.map { it.language to it.title },
                 )
                 _state.value = _state.value.copy(
-                    audios = audios.map { it.toUi("音轨 ${it.id}", TrackKind.AUDIO) },
+                    audios = audios.mapIndexed { index, track ->
+                        track.toUi(
+                            fallback = "音轨 ${track.id}",
+                            kind = TrackKind.AUDIO,
+                            serverAudio = serverAudios.getOrNull(index),
+                        )
+                    },
                     subtitles = subtitles.mapIndexed { index, track ->
                         track.toUi(
                             fallback = "字幕 ${index + 1}",
                             kind = TrackKind.SUB,
                             label = subLabels.getOrNull(index),
+                            serverSubtitle = serverSubs.getOrNull(index),
                         )
                     },
                     videoCodec = video?.codec ?: _state.value.videoCodec,
@@ -1069,12 +1076,22 @@ class PlaybackSession(
      * 和桌面版一致。以前一律 `语言名 ?: 标题`，奥德赛那 4 条 `chi` + `HDMV
      * PGS_SUBTITLE` 就全显示成「中文」，根本分不出哪条是哪条。
      *
-     * [ordinal] 只在字幕里用：同名的按序号补 `中文 1` / `中文 2`。
+     * [label] 只在字幕里用：同名的按序号补 `中文 1` / `中文 2`。
+     *
+     * 第二行说明（item 224）：内核轨只有 codec / external，服务器轨道表里还有
+     * profile / 声道 / 布局 / 格式 / 图形等字段，按轨序补上（与
+     * [withServerLabels] 补语言同一套对齐规则）：
+     * - 音轨：编码 · profile · 声道 · 声道布局 · 外部；
+     * - 字幕：格式 / 编码 · 图形 · 外部。
+     * 轨名里已经有语言 / 标题，detail 不再重复语言。一个字段都没有时为空串，
+     * 面板据此不画第二行（不留空行）。
      */
     private fun TrackInfo.toUi(
         fallback: String,
         kind: TrackKind,
         label: String? = null,
+        serverAudio: com.dvplayer.core.AudioInfo? = null,
+        serverSubtitle: com.dvplayer.core.SubtitleInfo? = null,
     ): PlayerTrack {
         val name = label
             ?: if (kind == TrackKind.SUB) {
@@ -1082,18 +1099,24 @@ class PlaybackSession(
             } else {
                 TrackLabels.audioName(language, title, codec)
             }
-        // 副标题照桌面端：
-        // - 字幕名里已经写了「语言 · 标题」，再补 `hdmv_pgs_subtitle` 只是噪音，
-        //   只标「外部」；
-        // - 音轨写「语言 · 编码」，编码（DTS-HD MA / AAC）是选音轨的关键信息。
         val detail = if (kind == TrackKind.SUB) {
-            if (external) "外部" else ""
+            listOfNotNull(
+                // 服务器的格式 / 编码是规整过的（`PGS`）；本地源没有服务器表，
+                // 退回内核的 ffmpeg 编码名（`subrip`）。
+                serverSubtitle?.format?.ifBlank { null }
+                    ?: serverSubtitle?.codec?.ifBlank { null }
+                    ?: codec?.ifBlank { null },
+                if (serverSubtitle?.isBitmap == true) "图形" else null,
+                if (external || serverSubtitle?.isExternal == true) "外部" else null,
+            ).distinct().joinToString(" · ")
         } else {
-            // 音轨标题已经是语言名（`英语`），副标题再写一遍语言就是重复，
-            // 这里只留编码 + 外部标记。
-            listOfNotNull(codec, if (external) "外部" else null)
-                .distinct()
-                .joinToString(" · ")
+            listOfNotNull(
+                codec?.ifBlank { null } ?: serverAudio?.codec?.ifBlank { null },
+                serverAudio?.profile?.ifBlank { null },
+                TrackLabels.channelsLabel(serverAudio?.channels),
+                serverAudio?.layout?.ifBlank { null },
+                if (external || serverAudio?.isExternal == true) "外部" else null,
+            ).distinct().joinToString(" · ")
         }
         return PlayerTrack(
             title = name.ifBlank { fallback },

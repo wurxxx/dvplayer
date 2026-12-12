@@ -1,7 +1,11 @@
 package com.dvplayer.ui.phone.player
 
+import com.dvplayer.core.AudioInfo
+import com.dvplayer.core.AudioTrack
 import com.dvplayer.core.MediaDetail
+import com.dvplayer.core.MediaInfo
 import com.dvplayer.core.PlaySource
+import com.dvplayer.core.SubtitleInfo
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -102,5 +106,72 @@ class PlayerUiModelFactoryTest {
         assertEquals("CCTV-1", titleOf("CCTV-1"))
         // 直播标题为空时也有兜底。
         assertEquals("正在播放", titleOf(""))
+    }
+
+    // —— 选项第二行说明（item 224）——
+
+    private fun modelOf(info: MediaInfo?, streams: PlaySource = play("片名")) =
+        PlayerUiModelFactory.from(
+            detail = null,
+            play = streams,
+            info = info,
+            sourceName = "测试源",
+            sourceKind = "fnos",
+        )
+
+    @Test
+    fun `音轨detail组合编码与声道`() {
+        val model = modelOf(
+            MediaInfo(
+                audios = listOf(
+                    AudioInfo(language = "chi", title = "国语音轨", codec = "DTS", channels = 6),
+                    AudioInfo(language = "eng", codec = "AAC", channels = 2),
+                ),
+            ),
+        )
+        // 语言在轨名里，detail 只放编码 / 声道这类详情。
+        assertEquals("DTS · 5.1", model.audios[0].detail)
+        assertEquals("AAC · 2.0", model.audios[1].detail)
+    }
+
+    @Test
+    fun `音轨detail没有字段时为空不占位`() {
+        val model = modelOf(
+            MediaInfo(
+                audios = listOf(AudioInfo(language = "chi", title = "国语音轨")),
+            ),
+        )
+        // 不写「未提供」占位；detail 为空时面板不画第二行。
+        assertEquals("", model.audios[0].detail)
+    }
+
+    @Test
+    fun `无服务器表时按播放源流信息拼detail`() {
+        val model = modelOf(
+            null,
+            streams = play("片名").copy(
+                audioStreams = listOf(
+                    AudioTrack(guid = "a1", language = "chi", codec = "AC3", profile = "Dolby", channels = 6),
+                ),
+            ),
+        )
+        assertEquals("AC3 · Dolby · 5.1", model.audios[0].detail)
+    }
+
+    @Test
+    fun `字幕detail组合格式与标记`() {
+        val model = modelOf(
+            MediaInfo(
+                subtitles = listOf(
+                    SubtitleInfo(language = "chi", title = "简体中文", codec = "PGS", isBitmap = true),
+                    SubtitleInfo(language = "eng", format = "SRT", isExternal = true),
+                    SubtitleInfo(language = "jpn", title = "日语"),
+                ),
+            ),
+        )
+        // subtitles 第 0 项是「关闭字幕」，真实字幕从第 1 项起。
+        assertEquals("PGS · 图形", model.subtitles[1].detail)
+        assertEquals("SRT · 外挂", model.subtitles[2].detail)
+        assertEquals("", model.subtitles[3].detail)
     }
 }
