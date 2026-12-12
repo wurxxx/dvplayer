@@ -2818,7 +2818,10 @@ public partial class PlayWindow : Window
                 Int(track, "demux-channel-count"),
                 track.TryGetProperty("selected", out var selected) &&
                 selected.ValueKind == JsonValueKind.True,
-                external);
+                external,
+                // 内核轨的外挂标记（mpv `external`）：与 macOS / Android 同一信息源。
+                track.TryGetProperty("external", out var externalFlag) &&
+                externalFlag.ValueKind == JsonValueKind.True);
 
             // 外挂字幕的语言写在我们找到的那条记录里（mpv 只会从文件名猜，
             // `Movie.chs.srt` 这种它认不出）。认不出语言时标题写「外挂」，
@@ -2831,7 +2834,8 @@ public partial class PlayWindow : Window
                 {
                     item = new MpvTrack(item.Id, item.Type, sidecar.Language,
                         sidecar.Title ?? (sidecar.Language is null ? "外挂" : ""),
-                        item.Codec, item.Channels, item.Selected, item.ExternalFilename);
+                        item.Codec, item.Channels, item.Selected, item.ExternalFilename,
+                        item.IsExternal);
                 }
             }
 
@@ -4220,7 +4224,10 @@ public partial class PlayWindow : Window
 
         var choices = _audioTracks
             .Select(track => (
-                Label: track.Describe(),
+                // 「语言 · 标题 · 编码 · 声道」；外挂轨末尾补「外挂」，与详情页字幕菜单
+                // 同一惯例，对齐 Android / macOS 内核轨菜单的外挂标记。
+                Label: string.Join("  ", new[] { track.Describe(), track.IsExternal ? "外挂" : null }
+                    .Where(part => !string.IsNullOrWhiteSpace(part))),
                 Selected: track.Selected,
                 Action: (Action)(() => SelectAudio(track.Id))))
             .ToList();
@@ -9331,7 +9338,7 @@ public partial class PlayWindow : Window
     private sealed class MpvTrack
     {
         public MpvTrack(int id, string type, string? language, string? title, string? codec,
-            int? channels, bool selected, string? externalFilename = null)
+            int? channels, bool selected, string? externalFilename = null, bool isExternal = false)
         {
             Id = id;
             Type = type;
@@ -9341,6 +9348,7 @@ public partial class PlayWindow : Window
             Channels = channels;
             Selected = selected;
             ExternalFilename = externalFilename;
+            IsExternal = isExternal;
         }
 
         public int Id { get; }
@@ -9352,6 +9360,8 @@ public partial class PlayWindow : Window
         public bool Selected { get; }
         /// <summary>外挂字幕文件路径；弹幕 ASS 靠它识别并排除。</summary>
         public string? ExternalFilename { get; }
+        /// <summary>来自外挂文件（mpv `track-list` 的 `external`）；音轨菜单据此补「外挂」。</summary>
+        public bool IsExternal { get; }
 
         /// <summary>菜单文案：语言 / 标题 / 编码 / 声道，缺的跳掉。</summary>
         public string Describe()
