@@ -1192,7 +1192,7 @@ final class PlayerSession: ObservableObject {
                                             title: title,
                                             codec: raw.codec.isEmpty ? nil : raw.codec)
             let detail = [language, raw.codec.isEmpty ? nil : raw.codec,
-                          raw.isExternal ? "外部" : nil]
+                          raw.isExternal ? "外挂" : nil]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
@@ -1211,8 +1211,8 @@ final class PlayerSession: ObservableObject {
             let language = raw.language.isEmpty ? nil : raw.language
             let title = raw.title.isEmpty ? nil : raw.title
             let name = subtitleLabels[index]
-            // 名字里已经有语言 / 标题了，这里只补「外部」。
-            let detail = raw.isExternal ? "外部" : ""
+            // 名字里已经有语言 / 标题了，这里只补「外挂」。
+            let detail = raw.isExternal ? "外挂" : ""
             return PlayerTrack(id: raw.id, name: name, detail: detail,
                                language: language, title: title, isDefault: raw.isDefault)
         }
