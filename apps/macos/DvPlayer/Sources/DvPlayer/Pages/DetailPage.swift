@@ -1118,19 +1118,42 @@ struct DetailPage: View {
 
     /// 起播。选集用当前季这行集，和 Windows 的 `BuildPlaylist()` 一致。
     private func play(_ target: String, startSeconds: Double?) {
-        let list = episodes.map { row in
-            PlayerEpisode(item: row.item, number: row.number, season: currentSeasonNumber)
-        }
-
         PlayerLauncher.shared.play(
             itemId: target,
             startSeconds: startSeconds,
-            playlist: list,
+            playlist: playerPlaylist,
             seriesTitle: detail.map { MediaText.clean($0.title) },
             seriesYear: detailYear,
             seriesTmdbId: detail?.tmdbId,
             seriesImdbId: detail?.imdbId,
             hintTitle: detail.map { MediaText.clean($0.title) })
+
+        // 补页没完成就起播：播放窗拿到的只是部分列表，记下待补全，
+        // 补页结束（fillEpisodes 收尾）时把全量补进去。
+        playerPlaylistPending = episodes.count < episodeTotal
+    }
+
+    /// 播放窗的选集列表：和 Windows 的 `BuildPlaylist()` 同一口径。
+    private var playerPlaylist: [PlayerEpisode] {
+        episodes.map { row in
+            PlayerEpisode(item: row.item, number: row.number, season: currentSeasonNumber)
+        }
+    }
+
+    /// 补页收尾后给播放窗补全量选集（与 Windows item 269 W5 同缺口）：
+    /// 播放窗开着、且正在播的就是本页起的集（正在播的集在本页集列表里）才补；
+    /// 从别处打开的播放窗、或中途切了季，都不动它。定位不用管——PlayerView
+    /// 的 onAppear / onChange 会在列表变化时自己滚到当前集。
+    private func refreshPlayerPlaylistIfPending() {
+        guard playerPlaylistPending else { return }
+        guard let session = PlayerLauncher.shared.current,
+              !episodes.isEmpty,
+              episodes.contains(where: { $0.id == session.itemId }) else { return }
+
+        playerPlaylistPending = false
+        let list = playerPlaylist
+        session.setPlaylist(list, seriesTitle: detail.map { MediaText.clean($0.title) })
+        NSLog("[Detail] 补页完成，播放窗选集已补全 n=%d", list.count)
     }
 
     /// 「重头看」：播按钮指向的那一集从 0 起播。Windows 的 OnRestartClick 是
@@ -1462,6 +1485,11 @@ struct DetailPage: View {
     /// 进来后已经自动滚到续播集：只做一次，别把用户手动滚的位置拽回去。
     @State private var didAutoJumpResume = false
 
+    /// 起播时选集还没补全（只把第一页传给了播放窗）：补页结束后把全量列表
+    /// 补进播放窗（与 Windows item 269 W5 同缺口；macOS 的定位 PlayerView
+    /// 已用 onAppear / onChange 兜住，这里只补「列表更新」一半）。
+    @State private var playerPlaylistPending = false
+
     /// 详情加载的世代号：`.task(id:)` 取消的是 Swift 任务，
     /// `core.detail` 这类 continuation 不响应取消；旧请求晚到要主动丢掉，
     /// 否则会覆盖新片详情，并用新 id 把旧片写进 `DetailCache`。
@@ -1508,6 +1536,7 @@ struct DetailPage: View {
             jumpToken += 1
             didAutoJumpResume = false
             rangeShotDone = false
+            playerPlaylistPending = false
         }
 
         // 同一部片两分钟内回来，直接用上次的结果，不再等 /item/list。
@@ -1686,6 +1715,12 @@ struct DetailPage: View {
         filling = true
         await fetchEpisodes(season: season, through: nil, from: page)
         filling = false
+
+        // 全量补页结束（短页 / 失败兜底 / 到 total）：起播时选集没补全的话，
+        // 把全量列表补进播放窗。中途切了季就不动（播放窗里的列表属于旧季）。
+        if seasonId == season {
+            refreshPlayerPlaylistIfPending()
+        }
 
         if let pending = fillPending {
             fillPending = nil

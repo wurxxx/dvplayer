@@ -93,6 +93,23 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     private string? _currentSeasonId;
     private bool _episodesAreFlat;
 
+    /// <summary>
+    /// 集列表是否加载完成（item 269 W2）：补页循环自然退出（短页 / 空页 / 失败兜底 /
+    /// 本页无新条目）或「首页即全量、补页未启动」时置位。段按钮只在完成后构建，
+    /// 长剧加载期间不出段按钮、段边界也不随批次变；任何整页重渲染都重置回未完成。
+    /// EnsureEpisodesAsync 是完成后的补充取数，不会把标志重置回去。
+    /// </summary>
+    private bool _episodesLoadComplete;
+
+    /// <summary>
+    /// 等补全选集的播放窗（item 269 W5）：补页未完成时起播，窗口拿到的只是部分列表；
+    /// 补页完成（<see cref="OnEpisodesLoadComplete"/>）后把全量列表补进去。
+    /// </summary>
+    private PlayWindow? _playlistPlayer;
+
+    /// <summary>起播时传给播放窗的选集属于哪个加载周期（_episodesParentId）；切了季 / 条目就不再补，免得把别的列表塞进窗口。</summary>
+    private string? _playlistParentId;
+
     /// <summary>季选择用的列表（按钮弹出菜单，不再是一排胶囊）。</summary>
     private List<SeasonChip> _seasons = new();
 
@@ -627,6 +644,11 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 {
                     _ = FillEpisodesAsync(_itemId, 2);
                 }
+                else
+                {
+                    // 首页即全量、补页未启动：加载完成（item 269 W2）。
+                    OnEpisodesLoadComplete();
+                }
 
                 return;
             }
@@ -648,6 +670,11 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         if (kids.Count < childTotal)
         {
             _ = FillEpisodesAsync(_itemId, 2);
+        }
+        else
+        {
+            // 首页即全量、补页未启动：加载完成（item 269 W2）。
+            OnEpisodesLoadComplete();
         }
     }
 
@@ -754,6 +781,11 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             _ = FillEpisodesAsync(_episodesParentId ?? _itemId,
                 Math.Max(2, snapshot.Episodes.Count / EpisodePageSize + 1));
         }
+        else
+        {
+            // 缓存里就是全量、补页未启动：加载完成（item 269 W2）。
+            OnEpisodesLoadComplete();
+        }
     }
 
     private async Task LoadSeasonAsync(string seasonId)
@@ -813,6 +845,12 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         {
             _ = FillEpisodesAsync(parentId, 2);
         }
+        else
+        {
+            // 首页即全量，或取数失败（错误已显示在状态行）：加载完成，
+            // 段按钮按已有数据兜底出现（item 269 W2）。
+            OnEpisodesLoadComplete();
+        }
     }
 
     /// <summary>后台按页把剩下的集补进来；切了季就停。</summary>
@@ -825,8 +863,16 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             {
                 if (!await LoadEpisodePageAsync(parentId, next).ConfigureAwait(true))
                 {
-                    return;
+                    break;
                 }
+            }
+
+            // item 269 W2：补页循环自然退出（短页 / 空页 / 失败 / 本页无新条目）——
+            // 加载完成，段按钮 / 续播定位 / 播放窗补选集都在这里一次性收尾。
+            // 中途切了季的话新季有自己的加载周期，别碰标志。
+            if (_episodesParentId == parentId)
+            {
+                OnEpisodesLoadComplete();
             }
         }
         finally
@@ -861,8 +907,16 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             _episodeTotal = data.Total;
         }
 
-        await AppendEpisodesAsync(items).ConfigureAwait(true);
+        var added = await AppendEpisodesAsync(items).ConfigureAwait(true);
         SaveCache();
+
+        // item 269 W1 止损守卫：服务器分页不稳、重复返回同一满页时（合并去重后
+        // 没有新条目），沿用 JumpToRangeAsync 的既有口径——本页没有新东西就停，
+        // 别原地空转：每转一圈重建一次分段、重写一次缓存，循环永不停止。
+        if (!added)
+        {
+            return false;
+        }
 
         return items.Count >= EpisodePageSize && _episodeItems.Count < _episodeTotal;
     }
@@ -906,6 +960,10 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
     private async Task RenderEpisodesCoreAsync(List<MediaItemDto> items, int total)
     {
+        // item 269 W2：任何整页重渲染（首载 / 缓存命中 / 切季 / 播放回来刷新）
+        // 都回到「未完成」——段按钮等补页收尾（OnEpisodesLoadComplete）再建。
+        _episodesLoadComplete = false;
+
         // 集列表一到，剧集区的「正在读取…」就该让位给内容。
         LoadingText.Visibility = Visibility.Collapsed;
         _episodeItems = items.ToList();
@@ -964,7 +1022,10 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             EpisodeCountText.Text = _crossSeason
                 ? $"共 {_episodeTotal} 集"
                 : $"{_episodeTotal} 集";
-            BuildRangeChips();
+
+            // item 269 W2：整页渲染不建段——加载期间段按钮不出现（先把上一季 /
+            // 上一次的旧段收掉，免得切季时残留），补页收尾时一次性建全量段。
+            HideRangeChips();
 
             // 未刮削目录没有季，按钮就退化成一行静态标题。
             if (_seasons.Count == 0)
@@ -977,7 +1038,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             UpdatePlayButton();
             // 时长口径跟选中集：集列表到了就按选中集自己的片长刷 meta 行。
             UpdateMetaLine();
-            AutoScrollToResume();
+            // item 269 W4：续播定位（滚动）不在这儿做——延到补页收尾
+            // （OnEpisodesLoadComplete）只滚一次，加载期间视口不被拽走。
+            // 选中态（上面的 MarkActiveEpisode / 播放按钮 / meta 行）保持即时。
         }
         else
         {
@@ -1136,8 +1199,11 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         return bySeason != 0 ? bySeason : left.EpisodeNumber.CompareTo(right.EpisodeNumber);
     }
 
-    /// <summary>后台补的一页：只加新卡片，不整表重建。</summary>
-    private async Task AppendEpisodesAsync(List<MediaItemDto> items)
+    /// <summary>
+    /// 后台补的一页：只加新卡片，不整表重建。
+    /// 返回值 = 这一页有没有带来新集（item 269 W1 止损守卫靠它决定还补不补）。
+    /// </summary>
+    private async Task<bool> AppendEpisodesAsync(List<MediaItemDto> items)
     {
         // 分批合并去重（与 tiles 同口径）：分页不稳时同一份条目可能跨页重复返回，
         // 先按 Id 过滤再合并，否则 _episodeItems 虚高（「共 N 集」偏大、多翻页）。
@@ -1154,7 +1220,12 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         EpisodeCountText.Text = _crossSeason
             ? $"共 {_episodeTotal} 集"
             : $"{_episodeTotal} 集";
-        BuildRangeChips();
+        // item 269 W2：加载期间不重建段按钮（补页收尾时一次性建全量）；
+        // 完成后的补充取数（EnsureEpisodesAsync）照旧随批重建。
+        if (_episodesLoadComplete)
+        {
+            BuildRangeChips();
+        }
         Trace.Write($"episodes append n={fresh.Count} rows={_episodeTiles.Count}/{_episodeTotal}");
 
         // 首页 / 记录带来的那一集可能正好落在后面这页里，找到就优先。
@@ -1191,17 +1262,34 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             {
                 SetActiveSeason(_activeSeason);
             }
-            BuildRangeChips();
-            UpdatePlayButton();
-            // 入口点名的那一集晚到：即使首屏已经按别的续播点滚过一次，也要滚到它。
-            if (foundRequested)
+            // item 269 W2：同上，加载期间不重建段按钮。
+            if (_episodesLoadComplete)
             {
-                _didAutoScrollResume = false;
+                BuildRangeChips();
             }
-            AutoScrollToResume();
+            // item 269 W4：这里只改选中态（播哪一集：播放按钮 / 高亮 / meta 行，
+            // 保持即时）；滚动定位延到补页收尾（OnEpisodesLoadComplete）只滚一次，
+            // 加载期间视口不被续播集拽走。
+            UpdatePlayButton();
+
+            // item 269 续修（Owner 验收：加载完后有时不滚到待播集）：完成事件
+            // 已经跑过、续播集才晚到（补页循环提前退出 / 完成后补充取数）——旧代码
+            // 的 append 也在这里滚；滚动收敛到收尾唯一调用后，晚到的集错过那一次
+            // 机会，视口停在顶部。只在已完成时补滚；加载期间仍延到收尾（W4 不变）。
+            if (_episodesLoadComplete)
+            {
+                // 入口点名的那一集晚到：即使已按别的续播点滚过一次，也要滚到它
+                // （基线语义）。
+                if (foundRequested)
+                {
+                    _didAutoScrollResume = false;
+                }
+                AutoScrollToResume();
+            }
         }
 
         await Task.WhenAll(fresh.Select(t => t.ApplyPosterAsync(t.PosterPath)));
+        return fresh.Count > 0;
     }
 
     // —— 快捷选集：不足 20 集不分段；够长时每季按集数动态切 3–10 段，不跨季累加 ——
@@ -1229,6 +1317,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         RangeRow.Visibility = _rangeChips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RangeRow.ItemsSource = null;
         RangeRow.ItemsSource = _rangeChips;
+    }
+
+    /// <summary>收掉段按钮行：整页重渲染时先清掉旧段（item 269 W2），完成后才重建。</summary>
+    private void HideRangeChips()
+    {
+        _rangeChips.Clear();
+        RangeRow.ItemsSource = null;
+        RangeRow.Visibility = Visibility.Collapsed;
     }
 
     private bool IsActiveRange(int seasonNumber, int from, int to)
@@ -1319,6 +1415,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// <summary>
     /// 进来后自动把续播集滚到选集行最左边，只做一次：
     /// 之后用户自己滚到别处，不能被补页 / 刷新拽回来。
+    /// 调用点：补页收尾（<see cref="OnEpisodesLoadComplete"/>）+ 完成后晚到
+    /// 续播集补滚（<see cref="AppendEpisodesAsync"/>）。
     /// </summary>
     private void AutoScrollToResume()
     {
@@ -1327,12 +1425,74 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return;
         }
 
+        // Number 是排序后的行号，补页 / 重渲染会重排：加载早期缓存的行号可能
+        // 已过期（NAS 分页首批只回抽样集时，续播集的行号会偏小）。滚动时按
+        // 稳定的集 id 重新定位行号，找不到才退回缓存值。
+        var number = _resumeNumber;
+        if (_resumeTargetId is { Length: > 0 } resumeId)
+        {
+            var target = _episodeTiles.FirstOrDefault(t => t.Id == resumeId);
+            if (target is not null)
+            {
+                number = target.Number;
+            }
+        }
+
         _didAutoScrollResume = true;
         Dispatcher.InvokeAsync(() =>
         {
-            ScrollEpisodeRowTo(_resumeNumber);
-            Trace.Write($"auto scroll resume #{_resumeNumber} S{_resumeSeason}E{_resumeEpisode}");
+            ScrollEpisodeRowTo(number);
+            Trace.Write($"auto scroll resume #{number} S{_resumeSeason}E{_resumeEpisode}");
         }, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 集列表加载完成（item 269 W2/W4/W5 的唯一收尾点）：补页循环所有正常出口
+    /// （短页 / 空页 / 失败兜底 / 本页无新条目）与「首页即全量、补页未启动」
+    /// 分支都到这里。段按钮在这一次性建全量，续播定位只滚一次，播放窗补选集。
+    /// 完成判定以「补页循环自然退出」为事件源；count vs total 只作日志——
+    /// total 不可全信（缺省退化为集数、也可能偏大）。
+    /// </summary>
+    private void OnEpisodesLoadComplete()
+    {
+        if (_episodesLoadComplete)
+        {
+            return;
+        }
+
+        _episodesLoadComplete = true;
+        Trace.Write($"episodes load complete rows={_episodeTiles.Count}/{_episodeTotal}");
+        BuildRangeChips();
+        AutoScrollToResume();
+        SupplyPlayerPlaylist();
+    }
+
+    /// <summary>
+    /// 给播放窗补选集（item 269 W5）：补页未完成时起播，窗口拿到的只是部分列表；
+    /// 加载完成后把全量列表补进去。起播后切了季 / 换了条目（加载周期变了）就不动
+    /// 窗口的列表，免得把不相干的集塞进去。
+    /// </summary>
+    private void SupplyPlayerPlaylist()
+    {
+        var player = _playlistPlayer;
+        var parentId = _playlistParentId;
+        _playlistPlayer = null;
+        _playlistParentId = null;
+
+        if (player is not { IsAlive: true } || string.IsNullOrEmpty(parentId))
+        {
+            return;
+        }
+
+        if (_episodesParentId != parentId)
+        {
+            Trace.Write("playlist refresh skipped: 播放期间切了季 / 条目");
+            return;
+        }
+
+        var playlist = BuildPlaylist();
+        player.UpdatePlaylist(playlist);
+        Trace.Write($"playlist refreshed from detail n={playlist.Count}");
     }
 
     /// <summary>把某一集滚到横向选集行的最左边。</summary>
@@ -2247,6 +2407,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
         if (player is not null)
         {
+            // item 269 W5：补页未完成时起播，窗口拿到的只是部分列表——记下来，
+            // 补页完成（OnEpisodesLoadComplete）时把全量选集补进去。
+            if (!_episodesLoadComplete && !string.IsNullOrEmpty(_episodesParentId))
+            {
+                _playlistPlayer = player;
+                _playlistParentId = _episodesParentId;
+            }
+
             // 截图巡检用：播几秒自动关窗，走完「关窗 → 回写 → 回详情刷新」。
             if (closeAfterSeconds is > 0)
             {
@@ -2257,6 +2425,13 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
             await player.WaitForCloseAsync().ConfigureAwait(true);
             Trace.Write($"series play closed item={itemId}");
+
+            // 窗口已关：没补出去的选集不用再等。
+            if (ReferenceEquals(_playlistPlayer, player))
+            {
+                _playlistPlayer = null;
+                _playlistParentId = null;
+            }
         }
 
         await RefreshAfterPlaybackAsync(itemId).ConfigureAwait(true);

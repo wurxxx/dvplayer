@@ -10,6 +10,9 @@ enum PlaylistLoader {
     struct Result {
         let episodes: [PlayerEpisode]
         let title: String?
+        /// 是否取全了（与 Windows `FetchAllChildrenAsync` 的 Complete 同口径）：
+        /// 中途失败 / 30 页触顶 = false，短页 / 到 total = true。
+        let complete: Bool
     }
 
     private static let pageSize = 100
@@ -35,14 +38,14 @@ enum PlaylistLoader {
     private static func loadContainer(_ core: Core,
                                       id: String,
                                       record: PlayRecord) async -> Result? {
-        var items = await fetchAll(core, id)
+        var (items, complete) = await fetchAll(core, id)
 
         // 直接子项是「季」：再下一层才是集。
         if let first = items.first, first.isSeason {
             let season = items.first { record.seasonNumber != nil && $0.seasonNumber == record.seasonNumber }
                 ?? items.first { ($0.seasonNumber ?? 0) > 0 }
                 ?? first
-            items = await fetchAll(core, season.id)
+            (items, complete) = await fetchAll(core, season.id)
         }
 
         items = items.filter { !$0.id.isEmpty }
@@ -66,19 +69,24 @@ enum PlaylistLoader {
             }
         }
 
-        NSLog("[Play] playlist \(record.itemId) in \(id) episodes=\(episodes.count)")
-        return Result(episodes: episodes, title: title)
+        NSLog("[Play] playlist \(record.itemId) in \(id) episodes=\(episodes.count) complete=\(complete)")
+        return Result(episodes: episodes, title: title, complete: complete)
     }
 
-    private static func fetchAll(_ core: Core, _ id: String) async -> [MediaItem] {
+    /// 一页一百条地取全；连同 Complete 标志一起返回（中途失败 / 30 页触顶 = 没取全，
+    /// 与 Windows `FetchAllChildrenAsync` 同口径）。
+    private static func fetchAll(_ core: Core, _ id: String) async -> ([MediaItem], Bool) {
         var all: [MediaItem] = []
         // 分批合并去重（与详情页 / Windows 播放窗同口径）：分页不稳时同一份条目
         // 可能跨页重复返回，按条目 Id 过滤再合并，否则选集里同一集会重复。
         var seenIds = Set<String>()
+        var complete = true
 
         for page in 1...30 {
             guard let result = try? await core.children(id, page: page, pageSize: pageSize) else {
+                // 中途失败：已拿到的几页照用，但要标出没取全。
                 NSLog("[Play] children failed id=\(id) page=\(page)")
+                complete = false
                 break
             }
             if result.items.isEmpty { break }
@@ -88,9 +96,14 @@ enum PlaylistLoader {
             if result.items.count < pageSize || (result.total > 0 && all.count >= result.total) {
                 break
             }
+            if page == 30 {
+                // 服务端 Total 异常时别无限翻页，但让调用方知道没取全。
+                complete = false
+                NSLog("[Play] page cap id=\(id) pages=30 loaded=\(all.count)")
+            }
         }
 
-        return all
+        return (all, complete)
     }
 
     /// 记录里的 guid 是裸的，要补 `<sourceId>:` 前缀核心才认。
