@@ -189,7 +189,16 @@ jobs:
           # harfbuzz / lcms2 / libjpeg-turbo）用。
           # 不再从 Homebrew 拿运行库：依赖全部由 build-deps-macos.sh 编进
           # prefix，版本和部署目标都由脚本钉死。
-          brew install meson ninja cmake nasm pkg-config
+          # intel runner 预装 python 的 framework 符号链接会和 meson 依赖的
+          # python@3.15 冲突，brew link 失败让 brew 整体 exit 1（12-12 连踩两
+          # 次），但 meson/ninja/cmake/nasm 本体其实都已装好。容忍这一次失败，
+          # 改为逐个校验工具真能用，缺了才报错。
+          brew install meson ninja cmake nasm pkg-config || true
+          meson --version
+          ninja --version
+          cmake --version
+          nasm -v
+          pkg-config --version
 
           # Rust 工具链：编 core（共享媒体库）
           if ! command -v cargo >/dev/null 2>&1; then
