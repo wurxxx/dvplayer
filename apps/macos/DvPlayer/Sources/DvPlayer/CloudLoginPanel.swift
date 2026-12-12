@@ -131,7 +131,8 @@ struct CloudLoginPanel: View {
                 .font(.system(size: 12, design: .monospaced))
                 .textFieldStyle(.plain)
                 .foregroundStyle(Theme.text)
-                .frame(height: 22)
+                // 20 + 上下内边距 7×2 = 34，与表单输入框紧凑档同高（item 274）。
+                .frame(height: 20)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(Theme.surfaceHover, in: RoundedRectangle(cornerRadius: 8))

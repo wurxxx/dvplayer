@@ -38,8 +38,8 @@
 
     <StackPanel x:Name="CookiePanel" Visibility="Collapsed" Margin="0,8,0,0">
       <!-- Cookie 是凭据：PasswordBox 掩码输入（和密码框同一套样式），
-           登录成功后清空。 -->
-      <PasswordBox x:Name="CookieBox" Style="{StaticResource InputPassword}" />
+           登录成功后清空。表单内输入框统一用紧凑档 InputPasswordForm（item 274）。 -->
+      <PasswordBox x:Name="CookieBox" Style="{StaticResource InputPasswordForm}" />
       <Button x:Name="CookieButton" Content="用 Cookie 登录" Click="OnCookieLogin"
               Style="{StaticResource AccentButton}" HorizontalAlignment="Left"
               Padding="14,6" Margin="0,8,0,0" />

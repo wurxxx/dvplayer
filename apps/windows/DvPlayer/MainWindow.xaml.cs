@@ -2777,6 +2777,65 @@ public partial class MainWindow : FluentWindow
                 await Task.Delay(400);
             }
 
+            // --add-form <类型> [--add-advanced] [--add-rows N]：服务器页直接打开指定类型的
+            // 「添加服务器」表单（不走类型对话框）。--add-advanced 同时展开「高级选项」，
+            // --add-rows 给本地 / STRM 类型追加目录行；核对分组、居中、紧凑输入框、实底。
+            if (ArgumentAfter("--add-form") is { Length: > 0 } addFormKind &&
+                ContentFrame.Content is SourcesPage addFormPage)
+            {
+                var addRows = int.TryParse(ArgumentAfter("--add-rows"), out var rows) ? rows : 0;
+                addFormPage.ShowAddFormForShot(
+                    addFormKind.Trim().ToLowerInvariant(),
+                    Environment.GetCommandLineArgs().Contains("--add-advanced"),
+                    addRows);
+                await Task.Delay(500);
+            }
+
+            // --resize-window WxH：表单展开后把主窗口改一次尺寸，核对弹层 resize
+            // 重挂生效（评审 L1：开着表单拖窗口后仍盖满整窗、居中基准跟窗）。
+            if (ArgumentAfter("--resize-window") is { Length: > 0 } resizeSpec)
+            {
+                var parts = resizeSpec.Split('x');
+                if (parts.Length == 2 &&
+                    double.TryParse(parts[0], out var rw) &&
+                    double.TryParse(parts[1], out var rh))
+                {
+                    Width = rw;
+                    Height = rh;
+                }
+                await Task.Delay(300);
+            }
+            if (ContentFrame.Content is SourcesPage geomLogPage)
+            {
+                geomLogPage.LogFormGeometryForShot();
+            }
+
+            // --add-picker：打开「添加服务器」类型选择对话框（非模态）并合成截图。
+            // 对话框是独立窗口，主窗口 Save 拍不到；投影要有页面垫底才看得清档位。
+            if (Environment.GetCommandLineArgs().Contains("--add-picker") &&
+                ContentFrame.Content is SourcesPage pickerPage)
+            {
+                var pickerDialog = pickerPage.ShowAddPickerForShot();
+                await Task.Delay(600);
+                UiCapture.SaveOverlay(this, pickerDialog, Path.Combine(dir, "add-picker.png"));
+                pickerDialog.Close();
+                await Task.Delay(300);
+            }
+
+            // --confirm：打开确认框（非模态）合成截图，核对投影与类型对话框同一档（item 274）。
+            if (Environment.GetCommandLineArgs().Contains("--confirm"))
+            {
+                var confirmDialog = new ConfirmDialog { Owner = this };
+                confirmDialog.Configure("删除这个服务器？",
+                    "自检截图：核对确认框投影与类型选择对话框同一档。",
+                    "删除", danger: true, showCancel: true);
+                confirmDialog.Show();
+                await Task.Delay(600);
+                UiCapture.SaveOverlay(this, confirmDialog, Path.Combine(dir, "confirm.png"));
+                confirmDialog.Close();
+                await Task.Delay(300);
+            }
+
             // --inline-search <关键词>：截图时停在全局搜索结果。
             // 「媒体 / 搜索 / 收藏」分段已随 #19 改版移除：搜索走顶栏搜索框
             // （回填 → 防抖 → 切搜索页），这里直接喂给搜索页，不走防抖。

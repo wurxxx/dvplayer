@@ -77,6 +77,8 @@ public partial class SourcesPage : Page
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         AppServices.Instance.ConnectionChanged -= OnConnectionChanged;
+        // 页面卸载兜底摘 resize 重挂：表单开着时被导航走也不能留悬挂引用。
+        DetachResizeRelayout();
     }
 
     private void OnConnectionChanged(object? sender, EventArgs e) =>
@@ -329,7 +331,7 @@ public partial class SourcesPage : Page
         var box = new TextBox
         {
             Text = text,
-            Style = (Style)FindResource("Input"),
+            Style = (Style)FindResource("InputForm"),
             Margin = new Thickness(0),
         };
         var remove = new Button
@@ -381,14 +383,14 @@ public partial class SourcesPage : Page
         var alias = new TextBox
         {
             Text = name,
-            Style = (Style)FindResource("Input"),
+            Style = (Style)FindResource("InputForm"),
             Margin = new Thickness(0, 0, 8, 0),
             ToolTip = "线路别名；留空用默认名",
         };
         var box = new TextBox
         {
             Text = text,
-            Style = (Style)FindResource("Input"),
+            Style = (Style)FindResource("InputForm"),
             Margin = new Thickness(0),
         };
         var remove = new Button
@@ -1126,9 +1128,82 @@ public partial class SourcesPage : Page
     /// <summary>点表单外收起（卡片下的透明命中层，不再垫遮罩）；和「取消」同一条路径。</summary>
     private void OnFormScrimClick(object sender, MouseButtonEventArgs e) => CloseAddPanel();
 
+    /// <summary>展开 / 收起「高级选项」（item 274 分组）：备用线路、联网刮削、代理、
+    /// 海报墙这些可选项折在这里；必填常用项在基础区常显，不受影响。</summary>
+    private void OnAdvancedToggleClick(object sender, RoutedEventArgs e) =>
+        SetAdvancedExpanded(AdvancedPanel.Visibility != Visibility.Visible);
+
+    /// <summary>设置「高级选项」的展开状态，并同步箭头方向与文案。</summary>
+    private void SetAdvancedExpanded(bool expanded)
+    {
+        if (AdvancedPanel is null)
+        {
+            return;
+        }
+        AdvancedPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (AdvancedChevron is not null)
+        {
+            // E76C = 右箭头（收起），E70D = 下箭头（展开），与 Segoe MDL2 惯例一致。
+            AdvancedChevron.Text = expanded ? "\uE70D" : "\uE76C";
+        }
+        if (AdvancedToggleLabel is not null)
+        {
+            AdvancedToggleLabel.Text = expanded ? "收起高级选项" : "高级选项";
+        }
+    }
+
+    /// <summary>弹层扩到整个应用窗口：ContentFrame 左边距让侧栏（224/0）、上边距让
+    /// 顶栏（52/0），页面根网格自己还有 32/18 边距——固定负边距盖不全这些（Owner
+    /// 274 验收反馈：居中和投影要和选类型窗口一样相对应用窗口，而不是服务器页面
+    /// 内容区）。显示时量弹层在窗口坐标里的 rect，用负边距一次补平盖满整窗；透明
+    /// 命中层的模态语义和 picker 一致（表单开着时点卡片外收起）。</summary>
+    private void LayoutFormOverlayToWindow()
+    {
+        var window = Window.GetWindow(this);
+        // 量页面根网格（随页面一起布局，弹层 Collapsed 时也有 rect）而不是弹层自己：
+        // 弹层未布局时 ActualWidth 还是 0，量不到。
+        var root = System.Windows.Media.VisualTreeHelper.GetParent(FormOverlay)
+                   as FrameworkElement;
+        if (window is null || root is null || root.ActualWidth <= 0) return;
+        var topLeft = root.TranslatePoint(new Point(0, 0), window);
+        var topRight = root.TranslatePoint(new Point(root.ActualWidth, 0), window);
+        FormOverlay.Margin = new Thickness(
+            -topLeft.X, -topLeft.Y,
+            -(window.ActualWidth - topRight.X), 0);
+    }
+
+    /// <summary>弹层 resize 重挂挂在哪个窗口上（null = 没挂）。LayoutFormOverlayToWindow
+    /// 是一次性量测：弹层开着拖窗口边框 / 跨屏 DPI 变化都不会重算，overlay 尺寸会
+    /// stale（评审 L1）。表单打开时挂、收起或页面卸载时摘，不留悬挂引用。</summary>
+    private Window? _overlayResizeWindow;
+
+    private void AttachResizeRelayout()
+    {
+        var window = Window.GetWindow(this);
+        if (window is null || ReferenceEquals(_overlayResizeWindow, window)) return;
+        DetachResizeRelayout();
+        window.SizeChanged += OnOverlayWindowResized;
+        _overlayResizeWindow = window;
+    }
+
+    private void DetachResizeRelayout()
+    {
+        if (_overlayResizeWindow is null) return;
+        _overlayResizeWindow.SizeChanged -= OnOverlayWindowResized;
+        _overlayResizeWindow = null;
+    }
+
+    private void OnOverlayWindowResized(object sender, SizeChangedEventArgs e)
+    {
+        // 量测补平重跑一遍：resize 后弹层照旧盖满整窗、居中基准跟窗。
+        LayoutFormOverlayToWindow();
+    }
+
     /// <summary>表单从类型弹框的位置翻转进来：横向缩放到 1，读起来像翻到背面。</summary>
     private void AnimateFormIn()
     {
+        LayoutFormOverlayToWindow();
+        AttachResizeRelayout();
         AddPanel.RenderTransformOrigin = new Point(0.5, 0.5);
         var scale = new ScaleTransform(0.04, 1);
         AddPanel.RenderTransform = scale;
@@ -1142,6 +1217,7 @@ public partial class SourcesPage : Page
     /// <summary>收起表单并回到「新增」状态。</summary>
     private void CloseAddPanel()
     {
+        DetachResizeRelayout();
         AddPanel.Visibility = Visibility.Collapsed;
         AddStatus.Text = "";
         _editingId = null;
@@ -1165,6 +1241,8 @@ public partial class SourcesPage : Page
         CloudLoginPanel.Reset();
         ResetPlexLogin();
         LoadCollageOptions(null);
+        // 新增路径：高级选项默认折叠（item 274）。编辑路径在 StartEdit 里按已有值决定。
+        SetAdvancedExpanded(false);
         SelectKind("fnos");
     }
 
@@ -1459,6 +1537,53 @@ public partial class SourcesPage : Page
         }
     }
 
+    /// <summary>截图巡检用：打开指定类型的「添加服务器」表单。
+    /// advanced = 同时展开「高级选项」（核对展开态）；extraRows = 本地 / STRM 类型
+    /// 追加的目录行数（核对长表单滚动不裁切）。</summary>
+    public void ShowAddFormForShot(string kind, bool advanced = false, int extraRows = 0)
+    {
+        ShowAddForm(kind);
+        if (kind is "local" or "strm")
+        {
+            for (var i = 0; i < extraRows; i++)
+            {
+                AddLocalPathRow($@"D:\Movies\dir{i + 2}");
+            }
+        }
+        if (advanced)
+        {
+            SetAdvancedExpanded(true);
+        }
+    }
+
+    /// <summary>截图巡检用：把表单居中的几何量写进日志，排查弹层布局偏移用。</summary>
+    public void LogFormGeometryForShot()
+    {
+        var window = Window.GetWindow(this);
+        var panelOrigin = window is null
+            ? new Point(-1, -1)
+            : AddPanel.TranslatePoint(new Point(0, 0), window);
+        Services.Trace.Write(
+            $"form-geom vp={FormScroller.ViewportHeight:F1} overlayH={FormOverlay.ActualHeight:F1} " +
+            $"panelH={AddPanel.ActualHeight:F1} panelW={AddPanel.ActualWidth:F1} " +
+            $"panelX={panelOrigin.X:F1} panelY={panelOrigin.Y:F1} " +
+            $"win={(window is null ? "null" : $"{window.ActualWidth:F1}x{window.ActualHeight:F1}")}");
+    }
+
+    /// <summary>截图巡检用：非模态打开「添加服务器」类型选择对话框。
+    /// Pick 走 ShowDialog 会卡住截图流程，这里只 Show 给合成截图用。</summary>
+    public AddSourceDialog ShowAddPickerForShot()
+    {
+        var dialog = new AddSourceDialog(
+            new[] { SourceKindGroup.Storage, SourceKindGroup.Media });
+        if (Window.GetWindow(this) is Window owner)
+        {
+            dialog.Owner = owner;
+        }
+        dialog.Show();
+        return dialog;
+    }
+
     private async void OnScrapeClick(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not string id) return;
@@ -1630,6 +1755,15 @@ public partial class SourcesPage : Page
             var alias = source.LineNames?.TryGetValue(line, out var savedName) == true ? savedName : "";
             AddLineRow(line, alias);
         }
+        // 高级选项默认折叠；但这个源在代理 / 备用线路 / 别名 / 联网刮削 / 海报墙上已有值时
+        // 自动展开，编辑不把已填的数据藏起来（item 274）。
+        var hasAdvanced =
+            !string.IsNullOrWhiteSpace(source.Proxy) ||
+            (source.Lines?.Any(item => !string.IsNullOrWhiteSpace(item)) ?? false) ||
+            (source.LineNames?.Count > 0) ||
+            source.OnlineScrape ||
+            LibraryCollageSwitch.IsChecked == true;
+        SetAdvancedExpanded(hasAdvanced);
         // NFS 与 Plex 没有密码框，别留一句「密码留空」让人找。
         AddStatus.Text = SelectedKind() is "nfs" or "plex" ? string.Empty : "密码留空表示不修改。";
 

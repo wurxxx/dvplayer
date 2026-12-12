@@ -81,7 +81,8 @@ struct AddSourcePicker: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 16).stroke(Theme.line, lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.55), radius: 26, x: 0, y: 10)
+                // 投影调到与线路选择器同级（0.35）：原 0.55 纯黑太重（item 274）。
+                .shadow(color: .black.opacity(0.35), radius: 26, x: 0, y: 10)
                 .rotation3DEffect(.degrees(flipping ? -90 : 0),
                                   axis: (x: 0, y: 1, z: 0), perspective: 0.35)
             }

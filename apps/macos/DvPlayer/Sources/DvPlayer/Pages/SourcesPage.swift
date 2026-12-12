@@ -36,6 +36,9 @@ struct SourcesPage: View {
     @State private var collage = LibraryCollageOptions()
     /// STRM 库：是否允许手动刮削时联网请求 TMDB。
     @State private var onlineScrape = false
+    /// 「高级选项」分组是否展开（item 274）：默认折叠；编辑已有源时若代理 / 备用线路 /
+    /// 别名 / 联网刮削 / 海报墙已有值，beginEdit 会自动展开，不藏起已填的数据。
+    @State private var advancedExpanded = false
     @State private var saving = false
 
     // —— Plex 网页登录 ——
@@ -359,6 +362,15 @@ struct SourcesPage: View {
             let env = ProcessInfo.processInfo.environment
             if env["DVPLAYER_ADD"] == "1" {
                 beginAdd(kind: env["DVPLAYER_ADD_KIND"] ?? "fnos")
+                // 自检：DVPLAYER_ADD_ADVANCED=1 启动就展开「高级选项」；
+                // DVPLAYER_ADD_ROWS=N 给本地 / STRM 追加 N 行目录（核对展开态
+                // 与长表单滚动不裁切）。
+                if env["DVPLAYER_ADD_ADVANCED"] == "1" {
+                    advancedExpanded = true
+                }
+                if let rows = Int(env["DVPLAYER_ADD_ROWS"] ?? ""), rows > 1 {
+                    folderPaths = (1...rows).map { "/Volumes/macos-test/dir\($0)" }
+                }
             }
 
             if env["DVPLAYER_CONFIRM"] == "1" {
@@ -721,10 +733,13 @@ struct SourcesPage: View {
                 .foregroundStyle(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
 
+            // ══ 基础 ══ 必填常用项常显：名称、地址、账号密码、该类型成立所必需的目录。
+            // 可选项（备用线路 / 联网刮削 / 代理 / 海报墙）收进下面的「高级选项」（item 274）。
             VStack(alignment: .leading, spacing: 6) {
 
                 FieldLabel(text: "名称")
-                InputField(placeholder: usesServerName ? "留空使用服务器名称" : "名称", text: $name)
+                InputField(placeholder: usesServerName ? "留空使用服务器名称" : "名称",
+                           text: $name, compact: true)
             }
 
             // Plex 的地址与线路由登录后自动带出，不再让用户手填；网盘没有地址。
@@ -736,7 +751,7 @@ struct SourcesPage: View {
                         ForEach(folderPaths.indices, id: \.self) { index in
                             HStack(spacing: 8) {
                                 InputField(placeholder: addressPlaceholder,
-                                           text: $folderPaths[index])
+                                           text: $folderPaths[index], compact: true)
                                 if folderPaths.count > 1 {
                                     Button {
                                         folderPaths.remove(at: index)
@@ -757,17 +772,12 @@ struct SourcesPage: View {
                             Button("+ 添加一个") { folderPaths.append("") }
                                 .buttonStyle(SecondaryButtonStyle())
                         }
-                        if kind == "strm" {
-                            Toggle("联网刮削（TMDB，默认关）", isOn: $onlineScrape)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.text)
-                                .toggleStyle(DvSwitchStyle())
-                                .help("手动刮削时用 TMDB 补齐标题/海报；只在点「刮削」时请求，不访问网盘。")
-                        }
+                        // 联网刮削是可选项，挪进「高级选项」；目录本身是这个类型必需的
+                        // 「地址」，整段留在基础常显（item 274 分组）。
                     }
                 } else {
                     HStack(spacing: 10) {
-                        InputField(placeholder: addressPlaceholder, text: $base)
+                        InputField(placeholder: addressPlaceholder, text: $base, compact: true)
                     }
                 }
             }
@@ -827,115 +837,150 @@ struct SourcesPage: View {
                 }
             }
 
-            if needsProxy && !needsPlexLogin && !isCloud {
-                VStack(alignment: .leading, spacing: 6) {
-                    FieldLabel(text: "线路别名（可选）")
-                    HStack(spacing: 8) {
-                        Text("主线路")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.faint)
-                            .frame(width: 48, alignment: .leading)
-                        InputField(placeholder: "别名，如家里", text: $mainLineName)
-                            .frame(width: 126)
-                        Text(base.isEmpty ? "当前地址" : shortAddress(base))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.faint)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    ForEach(spareLines.indices, id: \.self) { index in
-                        HStack(spacing: 8) {
-                            Text("线路 \(index + 2)")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.faint)
-                                .frame(width: 48, alignment: .leading)
-                            InputField(placeholder: "别名", text: $spareLines[index].name)
-                                .frame(width: 126)
-                            InputField(placeholder: addressPlaceholder,
-                                       text: $spareLines[index].url)
-                            Button {
-                                spareLines.remove(at: index)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(Theme.muted)
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonStyle(.plain)
-                            .help("移除这条线路")
-                        }
-                    }
-                    Button("+ 添加线路") { spareLines.append(LineDraft(name: "", url: "")) }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .padding(.top, 2)
-                    Text("别名显示在卡片和线路选择器上；留空时单线路叫「主线路」，多线路叫「线路 N」。当前地址连不上时会按顺序自动尝试备用线路。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.faint)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
             if needsCredentials {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         FieldLabel(text: credentialsLabel)
-                        InputField(placeholder: "用户名", text: $username)
+                        InputField(placeholder: "用户名", text: $username, compact: true)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
                         FieldLabel(text: passwordLabel)
                         InputField(placeholder: isExisting ? "留空表示不修改" : passwordLabel,
-                                   text: $password, secure: true)
+                                   text: $password, secure: true, compact: true)
                     }
                 }
             }
 
-            if needsProxy {
-                VStack(alignment: .leading, spacing: 6) {
-                    FieldLabel(text: "HTTP 代理（可选）")
-                    InputField(placeholder: "http://127.0.0.1:7890，留空表示直连", text: $proxy)
-                    Text("这个服务器的接口、海报和播放请求都会走这个代理。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.faint)
+            // ══ 高级选项 ══ 默认折叠，可选项收进来：备用线路、联网刮削、代理、海报墙。
+            // 上面的必填常用项不受影响；编辑已有源时这些项只要已有值，beginEdit 会自动
+            // 展开，不把已填的数据藏起来（item 274）。
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { advancedExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: advancedExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                    Text(advancedExpanded ? "收起高级选项" : "高级选项")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 0)
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
 
-            // 和设置页的开关行同一套版式：左侧主文案 + 说明，右侧控件。
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("为此媒体库生成海报墙")
+            if advancedExpanded {
+                // HTTP 服务器：当前地址连不上时按顺序试这里的备用线路。
+                if needsProxy && !needsPlexLogin && !isCloud {
+                    VStack(alignment: .leading, spacing: 6) {
+                        FieldLabel(text: "线路别名（可选）")
+                        HStack(spacing: 8) {
+                            Text("主线路")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.faint)
+                                .frame(width: 48, alignment: .leading)
+                            InputField(placeholder: "别名，如家里", text: $mainLineName,
+                                       compact: true)
+                                .frame(width: 126)
+                            Text(base.isEmpty ? "当前地址" : shortAddress(base))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.faint)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        ForEach(spareLines.indices, id: \.self) { index in
+                            HStack(spacing: 8) {
+                                Text("线路 \(index + 2)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.faint)
+                                    .frame(width: 48, alignment: .leading)
+                                InputField(placeholder: "别名", text: $spareLines[index].name,
+                                           compact: true)
+                                    .frame(width: 126)
+                                InputField(placeholder: addressPlaceholder,
+                                           text: $spareLines[index].url, compact: true)
+                                Button {
+                                    spareLines.remove(at: index)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Theme.muted)
+                                        .frame(width: 30, height: 30)
+                                }
+                                .buttonStyle(.plain)
+                                .help("移除这条线路")
+                            }
+                        }
+                        Button("+ 添加线路") { spareLines.append(LineDraft(name: "", url: "")) }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .padding(.top, 2)
+                        Text("别名显示在卡片和线路选择器上；留空时单线路叫「主线路」，多线路叫「线路 N」。当前地址连不上时会按顺序自动尝试备用线路。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.faint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                // 联网刮削（STRM）：可选项，从目录地址区挪进来。
+                if kind == "strm" {
+                    Toggle("联网刮削（TMDB，默认关）", isOn: $onlineScrape)
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.text)
-                    Text("用库里的海报拼成一张合成封面，替换服务器自带的封面图")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.faint)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .toggleStyle(DvSwitchStyle())
+                        .help("手动刮削时用 TMDB 补齐标题/海报；只在点「刮削」时请求，不访问网盘。")
                 }
-                Spacer(minLength: 0)
-                Toggle("", isOn: $collage.enabled)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
 
-            if collage.enabled {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("海报墙风格")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.text)
-                        Text("17 款构图，按服务器分别保存")
+                if needsProxy {
+                    VStack(alignment: .leading, spacing: 6) {
+                        FieldLabel(text: "HTTP 代理（可选）")
+                        InputField(placeholder: "http://127.0.0.1:7890，留空表示直连",
+                                   text: $proxy, compact: true)
+                        Text("这个服务器的接口、海报和播放请求都会走这个代理。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.faint)
                     }
-                    Spacer(minLength: 0)
-                    Picker("", selection: $collage.style) {
-                        ForEach(LibraryCollageStyle.allCases, id: \.self) { style in
-                            Text(style.label).tag(style)
-                        }
+                }
+
+                // 和设置页的开关行同一套版式：左侧主文案 + 说明，右侧控件。
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("为此媒体库生成海报墙")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.text)
+                        Text("用库里的海报拼成一张合成封面，替换服务器自带的封面图")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.faint)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 150)
+                    Spacer(minLength: 0)
+                    Toggle("", isOn: $collage.enabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+
+                if collage.enabled {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("海报墙风格")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.text)
+                            Text("17 款构图，按服务器分别保存")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        Spacer(minLength: 0)
+                        Picker("", selection: $collage.style) {
+                            ForEach(LibraryCollageStyle.allCases, id: \.self) { style in
+                                Text(style.label).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 150)
+                    }
                 }
             }
 
@@ -972,6 +1017,23 @@ struct SourcesPage: View {
     /// 表单弹层：新增时从类型弹框翻转进来，编辑直接出现。
     /// 不垫压暗层（Owner item 189：和选类型弹框一样，表单后面不要遮罩）；
     /// 透明层只负责接住卡片外的点击收起表单，行为不变。
+    /// 垂直方向：内容不足一屏时上下留白相等（居中），超过一屏时照常滚动不裁切（item 274）。
+    /// 弹层容器挂在 PageScroll 的 .overlay 上：顶边让出顶栏（Theme.topBarHeight，
+    /// 实测 52）、底边贴窗口底。表单比视口短时两个 Spacer 在容器里居中 → 相对窗口
+    /// 上下留白差整一条顶栏高。表单没填满视口时把 ScrollView 上移半条顶栏高，居中
+    /// 基准对齐窗口；填满时（长表单正常滚动）不移，顶边留在顶栏下不被遮。
+    @State private var formCardHeight = 0.0
+    @State private var formViewportHeight = 0.0
+
+    /// 补偿条件：视口到封顶高度且表单放得下（Spacer 真的在均分空余）才补。
+    /// 矮窗口里内容恒 820 要滚动、不走居中路，不补（维持存量行为）。
+    private var formCenteringShift: CGFloat {
+        guard formViewportHeight >= 819.5, formCardHeight > 0,
+              formCardHeight <= formViewportHeight
+        else { return 0 }
+        return -Theme.topBarHeight / 2
+    }
+
     private var formOverlay: some View {
         ZStack {
             Color.black.opacity(0.001)
@@ -979,13 +1041,62 @@ struct SourcesPage: View {
                 .contentShape(Rectangle())
                 .onTapGesture { closeForm() }
 
+            // 居中放在 ScrollView 内容里：内层 VStack minHeight 顶到封顶高度 820，
+            // 内容不足一屏时两个 Spacer 均分空余（上下留白相等），超过一屏时
+            // VStack 被内容撑开、正常滚动不裁切（item 274，和 Windows 侧
+            // MinHeight=ViewportHeight 同一思路）。maxWidth 锁住宽度提案：
+            // 内层 VStack 不填宽的话长表单会塌成固有宽度。
+            // 量表单卡高度：决定 formCenteringShift 是否回补顶栏半高。
             ScrollView {
-                form
-                    .padding(12)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    form
+                        .padding(12)
+                        .background(GeometryReader { g in
+                            Color.clear
+                                .onAppear {
+                                    formCardHeight = g.size.height
+                                    Self.logFormGeom("card top=\(g.frame(in: .global).minY) h=\(g.size.height)")
+                                }
+                                .onChange(of: g.size.height) { formCardHeight = $0 }
+                                // offset 生效后位置会变，这里报落定值。
+                                .onChange(of: g.frame(in: .global).minY) { minY in
+                                    Self.logFormGeom("card settled top=\(minY)")
+                                }
+                        })
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 820)
             }
             .scrollIndicators(.hidden)
+            // ScrollView 的内容默认让开安全区（顶部会整块下移一条）；弹层要盖整窗，
+            // 居中基准才和窗口一致。
+            .ignoresSafeArea()
             .frame(maxWidth: 540, maxHeight: 820)
+            // 视口量测放在 .frame 之后：量的是封顶后的真实视口高度。
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { formViewportHeight = g.size.height }
+                    .onChange(of: g.size.height) { formViewportHeight = $0 }
+            })
+            // 短表单上移半条顶栏高，把居中基准从容器拉回窗口（见 formCenteringShift）。
+            .offset(y: formCenteringShift)
         }
+        // 巡检几何日志：容器顶 = 窗口顶 + 顶栏高、容器底 = 窗口底，用它把
+        // 卡片 global 坐标反推成窗口相对上下留白。
+        .background(GeometryReader { g in
+            Color.clear.onAppear {
+                Self.logFormGeom("container top=\(g.frame(in: .global).minY) h=\(g.size.height)")
+            }
+        })
+        // 弹层要盖整窗：不忽略安全区的话底部会少一条，居中基准偏低、上下留白不等。
+        .ignoresSafeArea()
+    }
+
+    /// 截图巡检才打几何日志（DVPLAYER_SHOT 非空），日常启动不吵。
+    private static func logFormGeom(_ message: String) {
+        guard ProcessInfo.processInfo.environment["DVPLAYER_SHOT"] != nil else { return }
+        NSLog("[FormGeom] \(message)")
     }
 
     private func closeForm() {
@@ -1070,6 +1181,8 @@ struct SourcesPage: View {
         spareLines = []
         mainLineName = ""
         collage = LibraryCollageOptions()
+        // 新增路径：高级选项默认折叠（item 274）。
+        advancedExpanded = false
     }
 
     private static func defaultName(for kind: String) -> String {
@@ -1131,6 +1244,11 @@ struct SourcesPage: View {
         mainLineName = config.lineNames?[config.base] ?? ""
         onlineScrape = config.onlineScrape ?? false
         collage = state.settings.libraryCollages[config.id] ?? LibraryCollageOptions()
+        // 高级选项默认折叠；但这个源在代理 / 备用线路 / 别名 / 联网刮削 / 海报墙上已有值时
+        // 自动展开，编辑不把已填的数据藏起来（item 274）。
+        advancedExpanded = !proxy.trimmingCharacters(in: .whitespaces).isEmpty
+            || !spareLines.isEmpty || !mainLineName.isEmpty
+            || onlineScrape || collage.enabled
     }
 
     private func save() {

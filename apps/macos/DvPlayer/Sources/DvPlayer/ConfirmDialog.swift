@@ -68,7 +68,8 @@ struct ConfirmDialogView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 16).stroke(Theme.line, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.55), radius: 26, x: 0, y: 10)
+            // 与类型选择对话框同一档（0.35），不再 55% 重黑（item 274，Owner 决定一并调轻）。
+            .shadow(color: .black.opacity(0.35), radius: 26, x: 0, y: 10)
         }
         .transition(.opacity)
     }

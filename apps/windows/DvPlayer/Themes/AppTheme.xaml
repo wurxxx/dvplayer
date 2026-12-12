@@ -268,6 +268,17 @@
     </Setter>
   </Style>
 
+  <!-- 添加 / 编辑服务器表单专用输入框：比全局 Input 收小一档，整框约 34px
+       （与右键菜单项高、Plex 下拉同档）。字号 13.5、圆角 9、焦点主题色描边都
+       沿用全局 Input，只把上下内边距 9 → 7。只在这个表单里用，不影响全局。
+       （item 274；全局 Input 若真要改需单独确认，这里不碰它。） -->
+  <Style x:Key="InputForm" TargetType="TextBox" BasedOn="{StaticResource Input}">
+    <Setter Property="Padding" Value="10,7" />
+  </Style>
+  <Style x:Key="InputPasswordForm" TargetType="PasswordBox" BasedOn="{StaticResource InputPassword}">
+    <Setter Property="Padding" Value="10,7" />
+  </Style>
+
   <!-- 复选框（设置页弹幕「类型」这类）：WPF-UI 自带隐式 CheckBox 样式，但取的是
        它自己那套强调色（Accent.xaml），不认我们的色板和 AccentTheme——选中块
        跟主题色对不上（2026-12 Owner 报「颜色不是主题颜色」）。AppTheme 合并在

@@ -48,6 +48,41 @@ public static class UiCapture
         Write(bitmap, path);
     }
 
+    /// <summary>把独立窗口的浮层内容合成截图到背景元素上：类型选择、确认这类
+    /// 对话框是单独窗口，<see cref="Save"/> 只画主窗口内容拍不到它们；
+    /// 投影要有真实页面垫底才看得清档位。浮层需已 Show() 且完成布局。</summary>
+    public static void SaveOverlay(FrameworkElement background, FrameworkElement overlay, string path)
+    {
+        background.UpdateLayout();
+        overlay.UpdateLayout();
+
+        var width = (int)Math.Max(1, background.ActualWidth);
+        var height = (int)Math.Max(1, background.ActualHeight);
+
+        var pageBitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        pageBitmap.Render(background);
+
+        var overlayWidth = (int)Math.Max(1, overlay.ActualWidth);
+        var overlayHeight = (int)Math.Max(1, overlay.ActualHeight);
+        var overlayBitmap = new RenderTargetBitmap(
+            overlayWidth, overlayHeight, 96, 96, PixelFormats.Pbgra32);
+        overlayBitmap.Render(overlay);
+
+        var flat = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawImage(pageBitmap, new Rect(0, 0, width, height));
+            dc.DrawImage(overlayBitmap, new Rect(
+                Math.Round((width - overlayWidth) / 2.0),
+                Math.Round((height - overlayHeight) / 2.0),
+                overlayWidth, overlayHeight));
+        }
+
+        flat.Render(visual);
+        Write(flat, path);
+    }
+
     /// <summary>整块桌面（多显示器只抓主屏），排查窗口位置用。</summary>
     public static void SaveDesktop(string path)
     {
