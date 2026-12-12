@@ -6,8 +6,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,20 +29,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,8 +62,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.dvplayer.core.IptvChannel
 import com.dvplayer.core.IptvChannels
 import com.dvplayer.core.IptvCore
@@ -74,7 +75,7 @@ import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
 import com.dvplayer.design.TabReserve
 import com.dvplayer.design.clickableNoRipple
-import com.dvplayer.ui.phone.ui.DialogFullscreen
+import com.dvplayer.design.pressScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,9 +88,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/// 直播页固定琥珀：不跟 App 主题色走（和第二阶段线路选择器同一套）。
-private val IptvAccent = Color(0xFFFFB020)
-private val IptvOnAccent = Color(0xFF1A1200)
+/// 直播页的主色 / 选中态跟 App 主题色走（palette 的 accent / onAccent /
+/// accentSoft），和设置页「选中态主题色填充」同一口径；不再固定琥珀。
 
 /**
  * 直播（IPTV）页：订阅配置中心 + 频道浏览。
@@ -216,23 +216,30 @@ fun IptvScreen(
         item {
             Column(Modifier.padding(top = 10.dp, bottom = 6.dp)) {
                 Text("直播", style = DvType.PageTitle, color = p.text)
+                // 页头摘要走基线「摘要/值」档：Caption 抬到 13sp + muted。
                 Text(
-                    "订阅电视直播源，管理频道、节目单与请求头。",
+                    "订阅直播源，管理频道、节目单与请求头。",
                     style = DvType.Caption,
-                    color = p.faint,
+                    fontSize = 13.sp,
+                    color = p.muted,
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 Row(
                     Modifier.fillMaxWidth().padding(top = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    OutlinedButton(onClick = { globalEpgOpen = true }, shape = RoundedCornerShape(9.dp)) {
+                    OutlinedButton(
+                        onClick = { globalEpgOpen = true },
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("默认节目单", style = DvType.Caption)
                     }
                     Button(
                         onClick = onAdd,
                         shape = RoundedCornerShape(9.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IptvAccent, contentColor = IptvOnAccent),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     ) {
                         Text("添加", style = DvType.Caption, fontWeight = FontWeight.SemiBold)
                     }
@@ -272,13 +279,9 @@ fun IptvScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("还没有直播订阅", style = DvType.SectionTitle, color = p.muted)
+                    Text("还没有直播订阅", style = DvType.SectionTitle, color = p.text)
                     Text("支持 M3U / M3U8 与 TXT（分组用 ,#genre#）", style = DvType.Caption, color = p.faint)
-                    Button(
-                        onClick = onAdd,
-                        shape = RoundedCornerShape(9.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IptvAccent, contentColor = IptvOnAccent),
-                    ) { Text("添加", style = DvType.Caption) }
+                    // 空态不放「添加」按钮：页头右侧已有同一个入口，两处重复。
                 }
             }
         } else {
@@ -342,11 +345,13 @@ fun IptvScreen(
                         Modifier.fillMaxWidth().padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("频道", style = DvType.SectionTitle, color = p.text)
+                        // 分组标题走基线档：Body + Medium（15sp）。
+                        Text("频道", style = DvType.Body, fontWeight = FontWeight.Medium, color = p.text)
                         Text(
                             "全部 ${active.channelCount} 个",
-                            style = DvType.CardTitle,
-                            color = p.faint,
+                            style = DvType.Caption,
+                            fontSize = 13.sp,
+                            color = p.muted,
                             modifier = Modifier.padding(start = 8.dp),
                         )
                     }
@@ -369,24 +374,34 @@ fun IptvScreen(
                             textStyle = DvType.Caption.copy(color = p.text),
                             shape = RoundedCornerShape(9.dp),
                         )
-                        Row(
+                        // 触控区 48dp、视觉仍是小胶囊：外层 Box 吃点击与按压回弹。
+                        val favInteraction = remember { MutableInteractionSource() }
+                        Box(
                             Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(favInteraction, pressed = 0.97f)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (favoritesOnly) IptvAccent else p.surface)
-                                .border(1.dp, if (favoritesOnly) Color.Transparent else p.divider,
-                                    RoundedCornerShape(9.dp))
-                                .clickableNoRipple { favoritesOnly = !favoritesOnly }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickableNoRipple(favInteraction) { favoritesOnly = !favoritesOnly },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            DvGlyph(
-                                if (favoritesOnly) DvGlyph.StarFilled else DvGlyph.StarOutline,
-                                tint = if (favoritesOnly) IptvOnAccent else p.muted,
-                                sizeDp = 14,
-                            )
-                            Text("收藏", style = DvType.Caption,
-                                color = if (favoritesOnly) IptvOnAccent else p.muted,
-                                modifier = Modifier.padding(start = 5.dp))
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (favoritesOnly) p.accent else p.surface)
+                                    .border(1.dp, if (favoritesOnly) Color.Transparent else p.divider,
+                                        RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DvGlyph(
+                                    if (favoritesOnly) DvGlyph.StarFilled else DvGlyph.StarOutline,
+                                    tint = if (favoritesOnly) p.onAccent else p.muted,
+                                    sizeDp = 14,
+                                )
+                                Text("收藏", style = DvType.Caption,
+                                    color = if (favoritesOnly) p.onAccent else p.muted,
+                                    modifier = Modifier.padding(start = 5.dp))
+                            }
                         }
                     }
                 }
@@ -466,7 +481,7 @@ fun IptvScreen(
     }
 
     editing?.let { draft ->
-        IptvEditDialog(
+        IptvEditSheet(
             initial = draft,
             core = core,
             onDismiss = { editing = null },
@@ -491,7 +506,7 @@ fun IptvScreen(
     }
 
     if (globalEpgOpen) {
-        GlobalEpgDialog(
+        GlobalEpgSheet(
             initial = list?.globalEpgUrl.orEmpty(),
             onDismiss = { globalEpgOpen = false },
             onSave = { url ->
@@ -527,7 +542,7 @@ private fun SubscriptionCard(
             .background(p.surface, RoundedCornerShape(14.dp))
             .border(
                 if (sub.active) 1.5.dp else 1.dp,
-                if (sub.active) IptvAccent else p.divider,
+                if (sub.active) p.accent else p.divider,
                 RoundedCornerShape(14.dp),
             )
             .padding(14.dp),
@@ -538,16 +553,18 @@ private fun SubscriptionCard(
                 Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(IptvAccent.copy(alpha = 0.14f)),
+                    .background(p.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                DvGlyph(DvGlyph.Live, tint = IptvAccent, sizeDp = 18)
+                DvGlyph(DvGlyph.Live, tint = p.accent, sizeDp = 18)
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
+                // 卡片标题走基线「标题」档：Body + Medium（15sp）。
                 Text(
                     sub.name.ifBlank { "直播订阅" },
-                    style = DvType.SectionTitle,
+                    style = DvType.Body,
+                    fontWeight = FontWeight.Medium,
                     color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -555,6 +572,7 @@ private fun SubscriptionCard(
                 Text(
                     sub.urlMasked,
                     style = DvType.Caption,
+                    fontSize = 13.sp,
                     color = p.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -562,19 +580,23 @@ private fun SubscriptionCard(
                 )
             }
             if (sub.active) {
-                // 「使用中」是状态：系统成功绿勾 + 小字，和服务器在线点同色。
+                // 「使用中」是状态：绿勾 + 小字。文字不用 success 绿——浅色下绿字
+                // 对白底只有 ~3.2:1，不过 AA；颜色语义交给勾图标，文字走正文色。
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DvGlyph(DvGlyph.CheckCircle, tint = p.success, sizeDp = 14)
                     Spacer(Modifier.width(4.dp))
                     Text(
                         "使用中",
-                        fontSize = 12.sp,
+                        style = DvType.Caption,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = p.success,
+                        color = p.text,
                     )
                 }
             } else {
-                TextButton(onClick = onUse) { Text("使用", style = DvType.Caption) }
+                TextButton(onClick = onUse, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("使用", style = DvType.Caption)
+                }
             }
         }
 
@@ -599,9 +621,10 @@ private fun SubscriptionCard(
             modifier = Modifier.padding(top = 8.dp),
         )
         if (sub.lastStatus == "error" && sub.lastError.isNotEmpty()) {
+            // 错误信息是内容不是角标：不低于正文下限 Caption（12.5）。
             Text(
                 sub.lastError,
-                style = DvType.Micro,
+                style = DvType.Caption,
                 color = p.danger,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -612,18 +635,27 @@ private fun SubscriptionCard(
         HorizontalDivider(color = p.divider, modifier = Modifier.padding(vertical = 9.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onRefresh, enabled = !busy, shape = RoundedCornerShape(8.dp)) {
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !busy,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DvGlyph(DvGlyph.Refresh, tint = p.muted, sizeDp = 14)
                     Text(if (busy) "刷新中…" else "刷新", style = DvType.Caption,
                         modifier = Modifier.padding(start = 5.dp))
                 }
             }
-            OutlinedButton(onClick = onEdit, shape = RoundedCornerShape(8.dp)) {
+            OutlinedButton(
+                onClick = onEdit,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text("编辑", style = DvType.Caption)
             }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onDelete) {
+            TextButton(onClick = onDelete, modifier = Modifier.heightIn(min = 48.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DvGlyph(DvGlyph.Trash, tint = p.danger, sizeDp = 14)
                     Text("删除", style = DvType.Caption, color = p.danger,
@@ -637,18 +669,28 @@ private fun SubscriptionCard(
 @Composable
 private fun IptvChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val p = DvTheme.palette
-    Text(
-        text,
-        style = DvType.Caption,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) IptvOnAccent else p.muted,
-        modifier = Modifier
+    // 触控区 48dp、视觉仍是小胶囊：外层 Box 吃点击与按压回弹。
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .pressScale(interaction, pressed = 0.97f)
             .clip(RoundedCornerShape(99.dp))
-            .background(if (selected) IptvAccent else p.surface)
-            .border(1.dp, if (selected) Color.Transparent else p.divider, RoundedCornerShape(99.dp))
-            .clickableNoRipple(onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-    )
+            .clickableNoRipple(interaction, onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = DvType.Caption,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) p.onAccent else p.muted,
+            modifier = Modifier
+                .clip(RoundedCornerShape(99.dp))
+                .background(if (selected) p.accent else p.surface)
+                .border(1.dp, if (selected) Color.Transparent else p.divider, RoundedCornerShape(99.dp))
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+        )
+    }
 }
 
 @Composable
@@ -674,11 +716,13 @@ private fun ChannelRowView(
     onPlay: () -> Unit,
 ) {
     val p = DvTheme.palette
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickableNoRipple(onPlay)
+            .pressScale(rowInteraction, pressed = 0.98f)
+            .clickableNoRipple(rowInteraction, onPlay)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -704,9 +748,11 @@ private fun ChannelRowView(
                         modifier = Modifier.width(22.dp),
                     )
                 }
+                // 频道行标题走基线「标题」档：Body + Medium（15sp）。
                 Text(
                     channel.name,
-                    style = DvType.CardTitle,
+                    style = DvType.Body,
+                    fontWeight = FontWeight.Medium,
                     color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -726,10 +772,12 @@ private fun ChannelRowView(
             }
             if (!sub.hidePreview) {
                 previewLine(programme)?.let { line ->
+                    // 节目摘要走基线「摘要/值」档：Caption 抬到 13sp + muted。
                     Text(
                         line,
-                        style = DvType.Micro,
-                        color = p.faint,
+                        style = DvType.Caption,
+                        fontSize = 13.sp,
+                        color = p.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
@@ -739,9 +787,11 @@ private fun ChannelRowView(
         }
 
         if (!sub.hideLatency && latencyMs != null) {
+            // 延迟是值：同「摘要/值」档 13sp，颜色仍按语义分档。
             Text(
                 "$latencyMs ms",
-                style = DvType.Micro,
+                style = DvType.Caption,
+                fontSize = 13.sp,
                 color = when {
                     latencyMs < 200 -> p.success
                     latencyMs >= 600 -> p.danger
@@ -751,24 +801,40 @@ private fun ChannelRowView(
             )
         }
 
+        // 星形 / 播放图标视觉尺寸不变，触控区抬到 48dp。
+        val starInteraction = remember { MutableInteractionSource() }
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
-                .clickableNoRipple(onFavorite),
+            Modifier
+                .size(48.dp)
+                .pressScale(starInteraction, pressed = 0.9f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickableNoRipple(starInteraction, onFavorite),
             contentAlignment = Alignment.Center,
         ) {
             DvGlyph(
                 if (channel.favorite) DvGlyph.StarFilled else DvGlyph.StarOutline,
-                tint = if (channel.favorite) IptvAccent else p.faint,
+                tint = if (channel.favorite) p.accent else p.faint,
                 sizeDp = 16,
             )
         }
+        val playInteraction = remember { MutableInteractionSource() }
         Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
-                .background(p.surfaceAlt)
-                .clickableNoRipple(onPlay),
+            Modifier
+                .size(48.dp)
+                .pressScale(playInteraction, pressed = 0.9f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickableNoRipple(playInteraction, onPlay),
             contentAlignment = Alignment.Center,
         ) {
-            DvGlyph(DvGlyph.Play, tint = p.text, sizeDp = 14)
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(p.surfaceAlt),
+                contentAlignment = Alignment.Center,
+            ) {
+                DvGlyph(DvGlyph.Play, tint = p.text, sizeDp = 14)
+            }
         }
     }
     HorizontalDivider(color = p.divider, modifier = Modifier.padding(start = 42.dp))
@@ -919,9 +985,9 @@ private fun clock(ms: Long): String {
 
 private val IptvIntervals = listOf(15, 30, 60, 180, 360, 720, 1440, 2880, 10080)
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun IptvEditDialog(
+private fun IptvEditSheet(
     initial: IptvSubscription,
     core: IptvCore,
     onDismiss: () -> Unit,
@@ -986,64 +1052,92 @@ private fun IptvEditDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        DialogFullscreen()
-        Surface(Modifier.fillMaxSize().imePadding(), color = p.background) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (initial.id.isEmpty()) "添加订阅" else "修改配置",
-                            style = DvType.SectionTitle,
-                            color = p.text,
-                        )
-                        Text(
-                            "管理订阅信息，以及频道的更新与显示方式。",
-                            style = DvType.Caption,
-                            color = p.faint,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                    TextButton(onClick = onDismiss) { Text("✕", style = DvType.SectionTitle, color = p.muted) }
+    // 底部弹出（和 AddSourceKindDialog / PickerSheet 同一套约定）：把手、点蒙层 /
+    // 下拉收起；表单区超高内部滚动，说明与动作区固定在底部不被表单挤走。
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = p.surface,
+        contentColor = p.text,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(p.divider),
+            )
+        },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    if (initial.id.isEmpty()) "添加订阅" else "修改配置",
+                    style = DvType.SectionTitle,
+                    color = p.text,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("✕", style = DvType.SectionTitle, color = p.muted)
                 }
-                HorizontalDivider(color = p.divider)
+            }
+            HorizontalDivider(color = p.divider)
 
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
                 Column(
                     Modifier
-                        .weight(1f)
+                        .heightIn(max = maxHeight * 0.62f)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SectionTitle("订阅信息")
+                    GroupHeader("订阅信息")
                     IptvField("配置链接 · 必填", url, "https://example.com/live.m3u") { url = it }
-                    Hint("先填写直播源地址，再填写配置名称。支持 M3U / M3U8 / TXT。")
+                    Hint("支持 M3U / M3U8 / TXT。")
                     IptvField("配置名称", name, "留空使用「直播订阅」") { name = it }
                     IptvField("节目单地址", epgUrl, "支持 XML 和 DIYP 接口（可选）") { epgUrl = it }
-                    Hint("优先使用此处地址，其次是源文件中的 url-tvg，最后使用全局默认。")
+                    Hint("优先级：此处 > 源文件 url-tvg > 全局默认。")
 
-                    SectionTitle("更新与显示", top = 6)
+                    GroupHeader("更新与显示", top = 6)
                     IptvSwitch("自动刷新配置", autoRefresh) {
                         autoRefresh = it
                         if (!it) intervalOpen = false
                     }
                     if (autoRefresh) {
                         Box {
+                            val intervalInteraction = remember { MutableInteractionSource() }
                             Row(
-                                Modifier.fillMaxWidth().clickable { intervalOpen = true }.padding(vertical = 8.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(intervalInteraction, pressed = 0.98f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickableNoRipple(intervalInteraction) { intervalOpen = true },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("刷新间隔", style = DvType.Body, color = p.text)
+                                Text("刷新间隔", style = DvType.Body, fontWeight = FontWeight.Medium, color = p.text)
                                 Spacer(Modifier.weight(1f))
-                                Text(refreshLabel(refreshMinutes), style = DvType.Caption, color = p.muted)
+                                Text(
+                                    refreshLabel(refreshMinutes),
+                                    style = DvType.Caption,
+                                    fontSize = 13.sp,
+                                    color = p.muted,
+                                )
                             }
                             DropdownMenu(expanded = intervalOpen, onDismissRequest = { intervalOpen = false }) {
                                 IptvIntervals.forEach { minutes ->
                                     DropdownMenuItem(
-                                        text = { Text(refreshLabel(minutes), style = DvType.Caption) },
+                                        text = { Text(refreshLabel(minutes), style = DvType.Body) },
                                         onClick = {
                                             refreshMinutes = minutes
                                             intervalOpen = false
@@ -1059,52 +1153,60 @@ private fun IptvEditDialog(
                     IptvSwitch("关闭内置台标", hideLogo) { hideLogo = it }
                     IptvSwitch("不显示分组", hideGroups) { hideGroups = it }
 
-                    SectionTitle("高级设置", top = 6)
+                    GroupHeader("高级设置", top = 6)
                     IptvField("User-Agent", userAgent, "例如 qqlive") { userAgent = it }
                     IptvField("Referer", referer, "https://example.com") { referer = it }
                     IptvField("自定义 Header", headers, "Header-Name=HeaderValue，多个换行", singleLine = false) { headers = it }
-                    Hint("Header-Name=HeaderValue，多个请换行输入")
                     IptvField("代理", proxy, "跟随全局（留空）") { proxy = it }
-                    Hint("用于此配置的播放、延迟检测、预览图和节目单等请求。不影响配置本身的获取与刷新。")
+                    Hint("用于播放、延迟检测、节目单等请求；不影响配置获取与刷新。")
                     HorizontalDivider(color = p.divider)
                     IptvSwitch("将以上请求头用于添加配置", headersForSource) { headersForSource = it }
 
                     error?.let {
                         Text(it, style = DvType.Caption, color = p.danger, modifier = Modifier.padding(top = 4.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
+            }
 
-                HorizontalDivider(color = p.divider)
+            HorizontalDivider(color = p.divider)
+            Column(Modifier.padding(top = 12.dp)) {
+                // 说明独占一行：动作按钮拿整行宽，文案不折行（maxLines=1 兜底）。
+                Text("仅保存将保留现有频道列表", style = DvType.Micro, color = p.faint)
+                Spacer(Modifier.height(8.dp))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("仅保存将保留现有频道列表", style = DvType.Micro, color = p.faint)
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = { save(false) }, enabled = !saving, shape = RoundedCornerShape(9.dp)) {
-                        Text("仅保存", style = DvType.Caption)
+                    OutlinedButton(
+                        onClick = { save(false) },
+                        enabled = !saving,
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("仅保存", style = DvType.Caption, maxLines = 1)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = { save(true) },
                         enabled = !saving,
                         shape = RoundedCornerShape(9.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IptvAccent, contentColor = IptvOnAccent),
-                    ) { Text("保存并刷新", style = DvType.Caption, fontWeight = FontWeight.SemiBold) }
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) { Text("保存并刷新", style = DvType.Caption, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                 }
             }
         }
     }
-
-
 }
 
 @Composable
-private fun SectionTitle(text: String, top: Int = 0) {
+private fun GroupHeader(text: String, top: Int = 0) {
+    // 分组标题走基线档：Body + Medium（15sp），和设置页 GroupTitle 同口径。
     Text(
         text,
-        style = DvType.SectionTitle,
+        style = DvType.Body,
+        fontWeight = FontWeight.Medium,
         color = DvTheme.palette.text,
         modifier = Modifier.padding(top = top.dp),
     )
@@ -1142,16 +1244,21 @@ private fun IptvField(
 private fun IptvSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val p = DvTheme.palette
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 6.dp),
+        // 行高 48dp（和设置页开关行同口径）。
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable { onChange(!checked) }
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = DvType.Body, color = p.text)
+        Text(label, style = DvType.Body, fontWeight = FontWeight.Medium, color = p.text)
         Spacer(Modifier.weight(1f))
         Switch(
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
-                checkedTrackColor = IptvAccent,
+                checkedTrackColor = p.accent,
                 checkedThumbColor = Color.White,
                 checkedBorderColor = Color.Transparent,
                 uncheckedTrackColor = Color(0xFF3A3A46),
@@ -1162,30 +1269,76 @@ private fun IptvSwitch(label: String, checked: Boolean, onChange: (Boolean) -> U
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GlobalEpgDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun GlobalEpgSheet(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     val p = DvTheme.palette
     var value by remember { mutableStateOf(initial) }
-    AlertDialog(
+    // 和订阅表单同一套底部弹层约定；动作区整行宽，按钮文案不折行。
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("默认节目单", style = DvType.SectionTitle) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "订阅没有填节目单、源文件也没有 url-tvg 时使用这个地址。支持 XMLTV 与 DIYP。",
-                    style = DvType.Caption,
-                    color = p.faint,
-                )
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    singleLine = true,
-                    placeholder = { Text("https://example.com/epg.xml", style = DvType.Caption) },
-                    textStyle = DvType.Caption,
-                )
-            }
+        sheetState = sheetState,
+        containerColor = p.surface,
+        contentColor = p.text,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(p.divider),
+            )
         },
-        confirmButton = { TextButton(onClick = { onSave(value.trim()) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text("默认节目单", style = DvType.SectionTitle, color = p.text, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("✕", style = DvType.SectionTitle, color = p.muted)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "订阅与源文件（url-tvg）都没填节目单地址时使用；支持 XMLTV 与 DIYP。",
+                style = DvType.Caption,
+                fontSize = 13.sp,
+                color = p.muted,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                placeholder = { Text("https://example.com/epg.xml", style = DvType.Caption) },
+                textStyle = DvType.Caption,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("取消", style = DvType.Caption, maxLines = 1)
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(value.trim()) },
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                ) {
+                    Text("保存", style = DvType.Caption, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
 }
