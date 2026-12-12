@@ -2195,13 +2195,18 @@ public partial class MainWindow : FluentWindow
     ///            与到达成本）；
     ///   c-hover  仅鼠标悬停 ☰、不点击也不上键盘焦点（核 Owner 是否把悬停
     ///            当焦点——悬停只换 NavHoverBrush 底色，本来就没有描边）；
-    ///   d-return 先真实点击搜索框把焦点挪走，再 Tab 回 ☰（焦点返回路径）。
+    ///   d-return 先真实点击搜索框把焦点挪走，再 Tab 回 ☰（焦点返回路径）；
+    ///   e-click-max item 214：真实鼠标点击最大化按钮。修复前点击后按钮
+    ///            持有键盘焦点，FocusFillBrush 一直盖着 hover（颜色不还原、
+    ///            悬停无反馈）；修复后 post 的 isFocused 应为 false。抓三张
+    ///            真实桌面：pre 点击前悬停对照、post 点击后（底色应还原）、
+    ///            hover 点击后再悬停（反馈应恢复）。
     /// 输入走系统输入队列（mouse_event / keybd_event），应用进程 DPI-aware，
     /// PointToScreen 与 SaveScreen 同物理像素。仅测试路径。
     /// </summary>
     private async Task FocusPathForShotAsync(string spec, string dir)
     {
-        if (spec is not ("a-click" or "b-tab" or "c-hover" or "d-return"))
+        if (spec is not ("a-click" or "b-tab" or "c-hover" or "d-return" or "e-click-max"))
         {
             Trace.Write($"focus-path bad spec: {spec}");
             return;
@@ -2294,6 +2299,60 @@ public partial class MainWindow : FluentWindow
                             $"isMouseOver={pill.IsMouseOver} " +
                             $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
                 UiCapture.SaveScreen(this, Path.Combine(dir, "fp-d-return.png"));
+                break;
+
+            case "e-click-max":
+                // item 214：真实鼠标点击最大化按钮，核「点击后颜色还原、
+                // 悬停反馈恢复」。修复前 post 的 isFocused=True（按钮持有
+                // 键盘焦点，FocusFillBrush 常驻）；修复后应为 False。
+                // 先真实点一下搜索框把窗口激活：SetForegroundWindow 常被
+                // 前台锁拒掉，不激活窗口直接点 max，点击引发的激活流程会
+                // 插进来搅焦点，测不到 Owner 的「活跃窗口上点按钮」场景。
+                var activateCenter = GlobalSearchBox.PointToScreen(
+                    new Point(GlobalSearchBox.ActualWidth / 2, GlobalSearchBox.ActualHeight / 2));
+                SetCursorPos((int)activateCenter.X, (int)activateCenter.Y);
+                await Task.Delay(400);
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(60);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(600);
+                Trace.Write($"focus-path e-click-max activated={IsActive} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+
+                var maxCenter = MaximizeButton.PointToScreen(
+                    new Point(MaximizeButton.ActualWidth / 2, MaximizeButton.ActualHeight / 2));
+                SetCursorPos((int)maxCenter.X, (int)maxCenter.Y);
+                await Task.Delay(500); // 等 IsMouseOver 画稳再点
+                Trace.Write($"focus-path e-click-max pre isFocused={MaximizeButton.IsFocused} " +
+                            $"isMouseOver={MaximizeButton.IsMouseOver} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"} " +
+                            $"state={WindowState}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-e-click-max-pre.png"));
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(60);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(300);
+                Trace.Write($"focus-path e-click-max post300 isFocused={MaximizeButton.IsFocused} " +
+                            $"focusWithin={MaximizeButton.IsKeyboardFocusWithin} " +
+                            $"kbdType={Keyboard.FocusedElement?.GetType().Name ?? "null"} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"}");
+                await Task.Delay(700); // 等最大化动画停稳
+                Trace.Write($"focus-path e-click-max post isFocused={MaximizeButton.IsFocused} " +
+                            $"isMouseOver={MaximizeButton.IsMouseOver} " +
+                            $"kbdType={Keyboard.FocusedElement?.GetType().Name ?? "null"} " +
+                            $"kbd={(Keyboard.FocusedElement as FrameworkElement)?.Name ?? "null"} " +
+                            $"state={WindowState}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-e-click-max-post.png"));
+
+                // 点击后再悬停：核悬停反馈恢复（Owner 报的「悬停无变化」
+                // 态）。最大化后按钮位置变了，重新算中心。
+                var hoverCenter = MaximizeButton.PointToScreen(
+                    new Point(MaximizeButton.ActualWidth / 2, MaximizeButton.ActualHeight / 2));
+                SetCursorPos((int)hoverCenter.X, (int)hoverCenter.Y);
+                await Task.Delay(600);
+                Trace.Write($"focus-path e-click-max hover post isMouseOver={MaximizeButton.IsMouseOver} " +
+                            $"isFocused={MaximizeButton.IsFocused}");
+                UiCapture.SaveScreen(this, Path.Combine(dir, "fp-e-click-max-hover.png"));
                 break;
         }
     }
@@ -4452,14 +4511,83 @@ public partial class MainWindow : FluentWindow
         return false;
     }
 
+    /// <summary>
+    /// item 214 兜底：鼠标按下拖出、没产生 Click 时（Click 里的恢复走不到），
+    /// 把 Focusable 恢复回去，按钮不会被永久剔出 Tab 序列。两个入口互补：
+    /// 按钮捕获了鼠标的话松开必丢捕获（LostMouseCapture）；没捕获的模型下
+    /// 指针拖出按钮边界会走 MouseLeave。Click 路径上也会恢复，幂等。
+    /// </summary>
+    private void OnCaptionButtonRestoreFocusable(object sender, MouseEventArgs e)
+    {
+        if (sender is ButtonBase b)
+        {
+            b.Focusable = true;
+        }
+    }
+
+    private void OnCaptionButtonPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // 压住 WPF 的 click-to-focus：鼠标按下期间暂失 Focusable，这一次
+        // 点击就不给按钮键盘焦点（item 214 的根因：焦点一给，IsFocused
+        // 触发器就垫上 FocusFillBrush，点击后底色退不掉）。Click 里同步
+        // 恢复 Focusable=true，Tab 可达性不受影响。
+        if (sender is ButtonBase b)
+        {
+            b.Focusable = false;
+        }
+    }
+
+    /// <summary>
+    /// item 214：鼠标点击窗口按钮后，不把键盘焦点留在按钮上。
+    ///
+    /// 机制：item 207 去掉 Focusable=False 之后，WPF 默认在鼠标按下时把
+    /// 键盘焦点给到按钮（focus-path a-click 探针实证过「焦点留在被点元素
+    /// 上」）。点 max 后窗口保持激活，按钮一直持有焦点，CaptionButton 的
+    /// IsFocused 触发器持续垫 FocusFillBrush，且 focus 触发器声明在
+    /// IsMouseOver 之后、压过 hover——Owner 观感就是「点击后颜色不还原、
+    /// 悬停无反馈」。min 看似正常只是最小化失去激活、恢复时焦点未必留在
+    /// 按钮上，不是行为差异而是焦点存活差异。
+    ///
+    /// 修法（从源头压）：鼠标按下期间（PreviewMouseLeftButtonDown → Click）
+    /// 把按钮 Focusable 暂设 false，WPF 的 click-to-focus 在按下时读
+    /// Focusable，这一次点击就不给按钮键盘焦点——IsFocused 触发器不触发，
+    /// FocusFillBrush 不垫，底色自然退场，hover / 常态照常接管。Click 里
+    /// 恢复 Focusable=true，Tab 可达性不受影响。
+    /// 不在 Click 里补 Keyboard.ClearFocus() / Focus() 抢焦点：真机实证
+    /// （item 214 探针 e-click-max）ClearFocus 把焦点清成 null 时按钮的
+    /// IsFocused 不翻、Window.Focus() 又是 no-op，事后补救都退不掉底色；
+    /// 不拿焦点才是干净解。
+    /// 键盘激活（Space / Enter）不走 PreviewMouseLeftButtonDown——Focusable
+    /// 只在鼠标按下期间暂失，键盘路径全程 true，焦点保留，键盘用户不丢位、
+    /// 仍能连按切换。
+    /// 触发器序 hover < focus < press 不动——item 207/214 的「Tab 焦点
+    /// 视觉不被 hover 盖掉」原样保住。
+    /// </summary>
+    private void EndCaptionMousePress(object sender)
+    {
+        if (sender is ButtonBase b)
+        {
+            b.Focusable = true;
+        }
+    }
+
     private void OnMinimizeClick(object sender, RoutedEventArgs e)
     {
+        EndCaptionMousePress(sender);
         WindowState = WindowState.Minimized;
     }
 
-    private void OnMaximizeClick(object sender, RoutedEventArgs e) => ToggleMaximize();
+    private void OnMaximizeClick(object sender, RoutedEventArgs e)
+    {
+        EndCaptionMousePress(sender);
+        ToggleMaximize();
+    }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+    private void OnCloseClick(object sender, RoutedEventArgs e)
+    {
+        EndCaptionMousePress(sender);
+        Close();
+    }
 
     /// <summary>
     /// 按设置同步托盘图标：打开就常驻，关掉就收起来。设置页改完开关也调这里。

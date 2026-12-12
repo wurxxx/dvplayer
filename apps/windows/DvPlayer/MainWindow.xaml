@@ -452,17 +452,27 @@
                 Orientation="Horizontal"
                 HorizontalAlignment="Right" VerticalAlignment="Top"
                 Panel.ZIndex="60">
+      <!-- item 214：鼠标按下期间暂失 Focusable 压住 WPF 的 click-to-focus
+           （点击后按钮不留键盘焦点，IsFocused 触发器不垫底，颜色还原）；
+           Click / LostMouseCapture 恢复 Focusable，Tab 可达性不受影响
+           （见 OnCaptionButtonPreviewMouseDown）。 -->
       <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}"
-              Click="OnMinimizeClick" ToolTip="最小化">
+              Click="OnMinimizeClick" ToolTip="最小化"
+              PreviewMouseLeftButtonDown="OnCaptionButtonPreviewMouseDown"
+              LostMouseCapture="OnCaptionButtonRestoreFocusable" MouseLeave="OnCaptionButtonRestoreFocusable">
         <TextBlock Text="&#xE921;" FontFamily="{StaticResource IconFont}" FontSize="10" />
       </Button>
       <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}"
-              Click="OnMaximizeClick" ToolTip="最大化">
+              Click="OnMaximizeClick" ToolTip="最大化"
+              PreviewMouseLeftButtonDown="OnCaptionButtonPreviewMouseDown"
+              LostMouseCapture="OnCaptionButtonRestoreFocusable" MouseLeave="OnCaptionButtonRestoreFocusable">
         <TextBlock x:Name="MaximizeGlyph" Text="&#xE922;" FontFamily="{StaticResource IconFont}"
                    FontSize="10" />
       </Button>
       <Button x:Name="CloseButton" Style="{StaticResource CloseCaptionButton}"
-              Click="OnCloseClick" ToolTip="关闭">
+              Click="OnCloseClick" ToolTip="关闭"
+              PreviewMouseLeftButtonDown="OnCaptionButtonPreviewMouseDown"
+              LostMouseCapture="OnCaptionButtonRestoreFocusable" MouseLeave="OnCaptionButtonRestoreFocusable">
         <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource IconFont}" FontSize="10" />
       </Button>
     </StackPanel>
