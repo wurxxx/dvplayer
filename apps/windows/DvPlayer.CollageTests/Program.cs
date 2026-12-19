@@ -555,6 +555,22 @@ var tests = new (string Name, Action Run)[]
         Require(Math.Abs(DanmakuInterpolation.ElapsedMs(1000, 1200, 2) - 400) < 0.001);
         var letter = DanmakuRect.Content(1440, 1080, PlayerAspect.Fit, 16.0 / 9.0);
         Require(Math.Abs(letter.Height - 810) < 1 && Math.Abs(letter.OffsetY - 135) < 1);
+        // 16:10 全屏播 16:9：上下各留 40px 黑边，弹幕内容局部坐标必须整体下移。
+        var topBottom = DanmakuRect.Content(1280, 800, PlayerAspect.Fit, 16.0 / 9.0);
+        Require(Math.Abs(topBottom.Width - 1280) < 0.01
+                && Math.Abs(topBottom.Height - 720) < 0.01
+                && Math.Abs(topBottom.OffsetY - 40) < 0.01);
+        var topDraw = DanmakuRect.ToWindow(12, 0, topBottom);
+        Require(Math.Abs(topDraw.X - 12) < 0.01 && Math.Abs(topDraw.Y - 40) < 0.01);
+        var bottomLocal = topBottom.Height - 80;
+        var bottomDraw = DanmakuRect.ToWindow(100, bottomLocal, topBottom);
+        Require(Math.Abs(bottomDraw.Y - (40 + 720 - 80)) < 0.01);
+        // 左右黑边（4:3 视频放 16:9 窗）：横向偏移加到滚动 / 固定弹幕落点。
+        var pillar = DanmakuRect.Content(1920, 1080, PlayerAspect.Fit, 4.0 / 3.0);
+        Require(Math.Abs(pillar.Width - 1440) < 0.01
+                && Math.Abs(pillar.OffsetX - 240) < 0.01);
+        var pillarDraw = DanmakuRect.ToWindow(0, 30, pillar);
+        Require(Math.Abs(pillarDraw.X - 240) < 0.01 && Math.Abs(pillarDraw.Y - 30) < 0.01);
     }),
     ("danmaku sample re-anchors on seek", () =>
     {
@@ -585,6 +601,143 @@ var tests = new (string Name, Action Run)[]
             10, DanmakuPositionSample.NowMs() - 5000, true, 1);
         var resumed = pausedOld.Restamp(paused: false, speed: null);
         Require(resumed.Position == 10 && !resumed.Paused);
+    }),
+    ("danmaku sample absorbs small re-anchor error smoothly", () =>
+    {
+        // t=1200 预测位置 10.2；上报 10.23 只产生 30ms 小误差，不能当帧直接跳。
+        var baseSample = new DanmakuPositionSample(10, 1000, false, 1);
+        var followed = baseSample.Follow(10.23, false, 1, nowMs: 1200);
+        Require(Math.Abs(followed.DisplayPosition(1200) - 10.2) < 0.0005);
+        Require(followed.CorrectionSeconds > 0.029 && followed.CorrectionSeconds < 0.031);
+        // 100ms 后误差吸收一半，之后归零；轨迹连续，不出现单帧前跳。
+        Require(Math.Abs(followed.DisplayPosition(1250) - 10.265) < 0.002);
+        Require(Math.Abs(followed.DisplayPosition(1400) - 10.43) < 0.002);
+
+        // 回跳 / 跳播超过可吸收范围：立即硬重锚。
+        var seek = followed.Follow(2, false, 1, nowMs: 1400);
+        Require(seek.Position == 2 && seek.CorrectionSeconds == 0);
+        var jump = baseSample.Follow(10.5, false, 1, nowMs: 1200);
+        Require(jump.Position == 10.5 && jump.CorrectionSeconds == 0);
+
+        // 暂停冻结当前显示位置，不继续外推；恢复后从冻结位置接着走。
+        var paused = baseSample.Follow(10.1, true, 1, nowMs: 1200);
+        Require(paused.Paused && Math.Abs(paused.DisplayPosition(9000) - 10.1) < 0.0005);
+        var resumed = paused.Follow(10.1, false, 1, nowMs: 1300);
+        Require(!resumed.Paused && Math.Abs(resumed.DisplayPosition(1400) - 10.2) < 0.002);
+    }),
+    ("danmaku duplicate merge stacks count while on screen", () =>
+    {
+        var comments = new List<DanmakuComment>
+        {
+            new(1, 1, 25, 0xFFFFFF, "哈哈"),
+            new(1.5, 1, 25, 0xFFFFFF, "其他"),
+            new(2, 1, 25, 0xFF0000, "哈哈"),
+            new(3, 1, 25, 0xFFFFFF, "哈哈"),
+            new(1, 5, 25, 0xFFFFFF, "哈哈"),
+            new(2, 5, 25, 0xFFFFFF, "哈哈"),
+            new(20, 1, 25, 0xFFFFFF, "哈哈"),
+        };
+        var settings = new DanmakuSettings { MergeDuplicates = true };
+        var plan = DanmakuAss.Plan(comments, settings);
+        var (ass, stats) = DanmakuAss.BuildDetailed(comments, settings);
+        Require(ass.Split("Dialogue:").Length - 1 == plan.Events.Count);
+
+        var scroll = plan.Events
+            .Where(e => e.Mode == 1 && e.Text == "哈哈")
+            .OrderBy(e => e.Start)
+            .ToList();
+        Require(scroll.Count == 2);
+        var merged = scroll[0];
+        Require(merged.Start == 1 && merged.MaxCount == 3);
+        Require(merged.Color == 0xFFFFFF); // 样式取第一条
+        Require(merged.CountAt(0.5) == 1 && merged.CountAt(1) == 1);
+        Require(merged.CountAt(2) == 2 && merged.CountAt(2.9) == 2);
+        Require(merged.CountAt(3) == 3);
+        Require(merged.End > 3);
+
+        // 同文本不同模式（顶部固定）独立合并，固定窗口仍是首条起 4 秒。
+        var top = plan.Events.Single(e => e.Mode == 5 && e.Text == "哈哈");
+        Require(top.Start == 1 && top.MaxCount == 2 && Math.Abs(top.End - 5) < 0.001);
+        Require(top.CountAt(2) == 2);
+
+        // 首条离屏后的重复另起一组。
+        Require(scroll[1].Start == 20 && scroll[1].MaxCount == 1 && scroll[1].MergedAt is null);
+
+        // 合并组预留数量后缀宽度，尾段不撞下一条。
+        var plain = DanmakuAss.Plan(new List<DanmakuComment>
+        {
+            new(1, 1, 25, 0xFFFFFF, "哈哈"),
+        }, settings).Events.Single();
+        Require(merged.TextWidth > plain.TextWidth + 1);
+        Require(merged.End > plain.End);
+
+        // 关闭合并恢复逐条事件。
+        var separate = DanmakuAss.Plan(comments, new DanmakuSettings { MergeDuplicates = false });
+        Require(separate.Events.Count(e => e.Mode == 1 && e.Text == "哈哈") == 4);
+        Require(separate.Events.All(e => e.MaxCount == 1 && e.MergedAt is null));
+        Require(stats.Events.Count == plan.Events.Count);
+    }),
+    ("danmaku merge labels and setting persistence", () =>
+    {
+        Require(DanmakuOverlayPolicy.CountLabel(1) is null);
+        Require(DanmakuOverlayPolicy.CountLabel(2) == "×2");
+        Require(DanmakuOverlayPolicy.CountLabel(999) == "×999");
+        Require(DanmakuOverlayPolicy.CountLabel(1000) == "×999+");
+        Require(DanmakuOverlayPolicy.CountReserveWidth(50, 1) == 0);
+        Require(DanmakuOverlayPolicy.CountReserveWidth(50, 2) > 0);
+        Require(DanmakuOverlayPolicy.CountReserveWidth(50, 1000)
+                >= DanmakuOverlayPolicy.CountReserveWidth(50, 999));
+
+        var off = new DanmakuSettings { MergeDuplicates = false };
+        var json = JsonSerializer.Serialize(off);
+        var restored = JsonSerializer.Deserialize<DanmakuSettings>(json)!;
+        Require(!restored.MergeDuplicates && !restored.Clone().MergeDuplicates
+                && !restored.Normalized().MergeDuplicates);
+        // 老配置没有这个字段时按默认开启处理。
+        Require(JsonSerializer.Deserialize<DanmakuSettings>("{}")!.MergeDuplicates);
+    }),
+    ("danmaku layout puts scrolling on top and fixed at the bottom", () =>
+    {
+        var comments = new List<DanmakuComment>
+        {
+            new(1, 1, 25, 0xFFFFFF, "滚动"),
+            new(1, 5, 25, 0xFFFFFF, "顶部固定"),
+            new(1, 4, 25, 0xFFFFFF, "底部固定"),
+        };
+        var settings = new DanmakuSettings { AreaPercent = 50, Lanes = 0 };
+        var (_, stats) = DanmakuAss.BuildDetailed(comments, settings);
+        Require(stats.Lanes >= 3 && stats.Shown == 3 && stats.Dropped == 0);
+        var scroll = stats.Events.Single(e => !e.Fixed);
+        // 稀疏滚动只占第一行时，固定弹幕紧接在第 2、3 行，不再沉到区域最底部空出中间一大截。
+        Require(scroll.Lane == 0);
+        var fixedLanes = stats.Events.Where(e => e.Fixed).Select(e => e.Lane).OrderBy(x => x).ToList();
+        Require(fixedLanes.Count == 2);
+        Require(fixedLanes[0] == scroll.Lane + 1 && fixedLanes[1] == scroll.Lane + 2);
+        Require(stats.Lanes >= 4 && fixedLanes[1] < stats.Lanes - 1);
+        var plan = DanmakuAss.Plan(comments, settings);
+        var planScroll = plan.Events.Single(e => e.Mode == 1);
+        var planFixed = plan.Events.Where(e => e.Mode is 4 or 5).ToList();
+        Require(planFixed.Count == 2 && planFixed.All(e => e.Y > planScroll.Y));
+
+        // 密集滚动占 0..3 行时，固定紧接第 4 行；最终滚动仍保持在上方不越位。
+        var dense = new List<DanmakuComment>
+        {
+            new(1, 1, 25, 0xFFFFFF, "甲"),
+            new(1, 1, 25, 0xFFFFFF, "乙"),
+            new(1, 1, 25, 0xFFFFFF, "丙"),
+            new(1, 1, 25, 0xFFFFFF, "丁"),
+            new(1, 5, 25, 0xFFFFFF, "固定"),
+        };
+        var (_, denseStats) = DanmakuAss.BuildDetailed(dense, settings);
+        var denseScroll = denseStats.Events.Where(e => !e.Fixed)
+            .Select(e => e.Lane).OrderBy(x => x).ToList();
+        Require(denseScroll.SequenceEqual(new[] { 0, 1, 2, 3 }));
+        Require(denseStats.Events.Single(e => e.Fixed).Lane == 4);
+
+        // 完全没有滚动弹幕时，固定弹幕仍靠下显示。
+        var (_, alone) = DanmakuAss.BuildDetailed(
+            new List<DanmakuComment> { new(1, 5, 25, 0xFFFFFF, "只固定") }, settings);
+        Require(alone.Events.Single().Lane == alone.Lanes - 1);
     }),
     ("danmaku ass import parses modes colors and text", () =>
     {

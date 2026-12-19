@@ -34,9 +34,38 @@ public sealed record DanmakuLayoutStats(
 /// <param name="Color">RGB 整数（和 <see cref="DanmakuComment"/> 同口径）。</param>
 /// <param name="Y">轨道顶边（脚本像素，1920×1080 坐标）。</param>
 /// <param name="TextWidth">滚动弹幕的估算宽度（脚本像素）；固定弹幕为 0。</param>
+/// <param name="MergedAt">合并进这一条重复弹幕的出现时刻（不含首条）。</param>
 public sealed record DanmakuPlanEvent(
     double Start, double End, int Mode, string Text, int Color, int Size, double Y,
-    double TextWidth);
+    double TextWidth, IReadOnlyList<double>? MergedAt = null)
+{
+    public int MaxCount => 1 + (MergedAt?.Count ?? 0);
+
+    /// <summary>当前媒体时间下这一条显示的累计数量（1 起步）。</summary>
+    public int CountAt(double seconds)
+    {
+        if (MergedAt is not { Count: > 0 } times)
+        {
+            return 1;
+        }
+
+        int lo = 0, hi = times.Count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (times[mid] <= seconds)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return 1 + lo;
+    }
+}
 
 /// <summary>
 /// 一次排版的结果：播放页的 WPF 覆盖层按它直接画（显示帧率刷新 + 锚点插值），
@@ -108,6 +137,40 @@ public static class DanmakuOverlayPolicy
         var alpha = (byte)(Math.Clamp(opacity, 0, 1) * 255);
         return (alpha << 24) | (rgb & 0xFFFFFF);
     }
+
+    /// <summary>合并计数后缀和正文同字号，避免大字号弹幕后面挂着小号计数。</summary>
+    public const double CountFontScale = 1.0;
+
+    private static readonly string?[] CountLabels = BuildCountLabels();
+
+    private static string?[] BuildCountLabels()
+    {
+        var labels = new string?[1001];
+        for (var i = 2; i <= 999; i++)
+        {
+            labels[i] = "×" + i.ToString();
+        }
+
+        labels[1000] = "×999+";
+        return labels;
+    }
+
+    /// <summary>重复弹幕数量后缀：单条不显示，超过 999 固定成 ×999+。</summary>
+    public static string? CountLabel(int count)
+        => count < 2 ? null : count <= 999 ? CountLabels[count] : CountLabels[1000];
+
+    /// <summary>排版列宽时为数量后缀预留的宽度（脚本像素）。</summary>
+    public static double CountReserveWidth(int size, int count)
+    {
+        var label = CountLabel(count);
+        if (label is null)
+        {
+            return 0;
+        }
+
+        var badgeSize = size * CountFontScale;
+        return size * 0.16 + label.Length * badgeSize * 0.95;
+    }
 }
 
 /// <summary>
@@ -123,8 +186,15 @@ public static class DanmakuOverlayPolicy
 /// 不能折进旧锚点的外推；暂停 / 倍速切换才用 <see cref="Restamp"/>。
 /// </summary>
 public readonly record struct DanmakuPositionSample(
-    double Position, double StampedAtMs, bool Paused, double Speed)
+    double Position, double StampedAtMs, bool Paused, double Speed,
+    double CorrectionSeconds = 0, double CorrectionDurationMs = 0)
 {
+    /// <summary>小误差最多按当前速度的 ±50% 吸收，避免修正时看起来倒退或猛冲。</summary>
+    public const double CorrectionRateFraction = 0.5;
+
+    public const double MinCorrectionMs = 100;
+    public const double MaxCorrectionMs = 400;
+
     /// <summary>单调墙钟（毫秒）：不受系统时间调整影响。</summary>
     public static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
 
@@ -137,17 +207,79 @@ public readonly record struct DanmakuPositionSample(
         => new(position, nowMs ?? NowMs(), paused, speed);
 
     /// <summary>
-    /// 状态切换重采样：把旧锚点外推的媒体时间折进新采样。旧采样处于暂停时不外推
-    /// （暂停期间媒体时间没走），覆盖层换状态时就不会前跳或顿一帧。
-    /// 只给暂停 / 倍速切换用；位置上报到达时用 <see cref="Now"/> 重锚。
+    /// 当前墙钟对应的媒体位置：锚点外推 + 小误差按时间常数渐进吸收。
+    /// 暂停时冻结在锚点，不继续外推。
+    /// </summary>
+    public double DisplayPosition(double nowMs)
+    {
+        if (Paused || StampedAtMs <= 0)
+        {
+            return Position;
+        }
+
+        var elapsed = DanmakuInterpolation.ElapsedMs(StampedAtMs, nowMs, Speed) / 1000.0;
+        var correction = 0.0;
+        if (CorrectionSeconds != 0 && CorrectionDurationMs > 0)
+        {
+            var progress = Math.Clamp((nowMs - StampedAtMs) / CorrectionDurationMs, 0, 1);
+            correction = CorrectionSeconds * progress;
+        }
+
+        return Position + elapsed + correction;
+    }
+
+    /// <summary>
+    /// 播放位置上报到达时跟进：
+    /// 普通小误差不直接跳位置，而是在 100–400ms 内平滑吸收；
+    /// seek / 回跳 / 暂停倍速切换 / 误差过大才硬重锚。
+    /// </summary>
+    public DanmakuPositionSample Follow(double position, bool paused, double speed,
+        double? nowMs = null)
+    {
+        var now = nowMs ?? NowMs();
+        var nextSpeed = Math.Clamp(speed, 0.1, 4);
+        if (StampedAtMs <= 0 || paused != Paused
+            || Math.Abs(nextSpeed - Speed) > 0.000001)
+        {
+            return new DanmakuPositionSample(position, now, paused, nextSpeed);
+        }
+
+        if (paused)
+        {
+            return new DanmakuPositionSample(position, now, true, nextSpeed);
+        }
+
+        var current = DisplayPosition(now);
+        var delta = position - current;
+        // 回跳超过 80ms 视为 seek / 重播；往前偏差超过可吸收上限视为跳播。
+        var maxCorrection = nextSpeed * CorrectionRateFraction * MaxCorrectionMs / 1000.0;
+        if (delta < -0.08 || Math.Abs(delta) > maxCorrection)
+        {
+            return new DanmakuPositionSample(position, now, false, nextSpeed);
+        }
+
+        if (Math.Abs(delta) < 0.0002)
+        {
+            return new DanmakuPositionSample(position, now, false, nextSpeed);
+        }
+
+        var horizon = Math.Clamp(
+            Math.Abs(delta) / (nextSpeed * CorrectionRateFraction) * 1000.0,
+            MinCorrectionMs, MaxCorrectionMs);
+        return new DanmakuPositionSample(current, now, false, nextSpeed, delta, horizon);
+    }
+
+    /// <summary>
+    /// 状态切换重采样：把旧锚点外推（含未吸收完的小修正）折进新采样。
+    /// 暂停期间媒体时间没走，暂停 / 恢复时就不会前跳或顿一帧。
+    /// 只给暂停 / 倍速切换用；位置上报到达时用 <see cref="Now"/> 或 <see cref="Follow"/>。
     /// </summary>
     public DanmakuPositionSample Restamp(bool? paused, double? speed)
     {
-        var carried = !Paused && StampedAtMs > 0
-            ? DanmakuInterpolation.ElapsedMs(StampedAtMs, NowMs(), Speed) / 1000.0
-            : 0.0;
+        var now = NowMs();
+        var current = DisplayPosition(now);
         return new DanmakuPositionSample(
-            Position + carried, NowMs(), paused ?? Paused, speed ?? Speed);
+            current, now, paused ?? Paused, Math.Clamp(speed ?? Speed, 0.1, 4));
     }
 }
 
@@ -232,6 +364,11 @@ public static class DanmakuRect
 
         return new DanmakuContentRect(w, h, (boxWidth - w) / 2, (boxHeight - h) / 2);
     }
+
+    /// <summary>把内容矩形内的局部坐标（弹幕排版用）换算成覆盖层窗口坐标。</summary>
+    public static (double X, double Y) ToWindow(double localX, double localY,
+        DanmakuContentRect rect)
+        => (localX + rect.OffsetX, localY + rect.OffsetY);
 }
 
 public sealed class DanmakuException : Exception
@@ -1344,10 +1481,51 @@ public static class DanmakuAss
         return sb.ToString();
     }
 
+    /// <summary>排版前的一条弹幕组：首条样式为准，后续重复只追加计数时刻。</summary>
+    private sealed class LayoutGroup
+    {
+        public LayoutGroup(double start, int mode, int size, int color, string text,
+            double baseWidth)
+        {
+            Start = start;
+            Mode = mode;
+            Size = size;
+            Color = color;
+            Text = text;
+            BaseWidth = baseWidth;
+            Width = baseWidth;
+        }
+
+        public double Start { get; }
+        public int Mode { get; }
+        public int Size { get; }
+        public int Color { get; }
+        public string Text { get; }
+        public double BaseWidth { get; }
+        public double Width { get; set; }
+        public double End { get; set; }
+        public List<double> MergedAt { get; } = new();
+        public int MaxCount => 1 + MergedAt.Count;
+
+        public DanmakuPlanEvent ToPlanEvent(double y)
+            => new(Start, End, Mode, Text, Color, Size, y, Width,
+                MergedAt.Count == 0 ? null : MergedAt.ToArray());
+    }
+
+    private static void UpdateScrollWindow(LayoutGroup group, double velocity)
+    {
+        var reserve = DanmakuOverlayPolicy.CountReserveWidth(group.Size, group.MaxCount);
+        group.Width = group.BaseWidth + reserve;
+        group.End = group.Start + (Width + group.Width) / velocity;
+    }
+
     /// <summary>
     /// 统一轨道排版：滚动 / 顶部 / 底部共用同一份轨道。
     ///
-    /// 固定弹幕先排（每次占 4 秒），滚动弹幕再绕开这些窗口；
+    /// 固定弹幕通常只挂几秒，先试排滚动轨道，再落在同一时间段在屏滚动弹幕的下一行，
+    /// 看起来就是「滚动在上、固定紧接在下」，既不占顶部前两行，也不会因为稀疏时
+    /// 钉死在区域最底部而在中间空出一大截；没有滚动弹幕重叠时仍放最下面一行。
+    /// 固定弹幕优先（每次占 4 秒），最终滚动弹幕排在时间重叠固定弹幕的上方并避开窗口；
     /// 滚动弹幕按恒定像素速度移动，同一条轨道上前后两条不会追尾。
     /// 轨道占满时丢弃这一条，不再回落到第 0 轨硬叠。
     /// </summary>
@@ -1391,8 +1569,53 @@ public static class DanmakuAss
                 settings.EffectiveMode(comment.Mode), size, comment.Color, text));
         }
 
-        // 固定弹幕优先：先给顶部 / 底部排 4 秒的轨道窗口，滚动弹幕再绕开。
-        // 否则密集滚动会一直占满每条轨道，顶部 / 底部弹幕几乎永远轮不到显示。
+        // 滚动弹幕：恒定像素速度（100% 平均约 9 秒一屏，50% 更慢，200% 更快）。
+        // 前一条尾巴进屏并留出空隙后，同一条轨道才放下一条；固定弹幕的 4 秒窗口整段避开。
+        var velocity = BaseScrollVelocity * Math.Clamp(settings.SpeedPercent, 50, 200) / 100.0;
+        var gap = GapWidth * fontScale;
+
+        // 重复弹幕先合并成组：同一模式 + 同一文本；首条样式为准。
+        // 固定弹幕按首条 4 秒窗口合并，滚动弹幕按首条在屏轨迹合并；
+        // 分组在排轨道之前完成，重复项不再额外占行。
+        var groups = new List<LayoutGroup>();
+        var activeGroups = new Dictionary<(int Mode, string Text), LayoutGroup>();
+        foreach (var item in items)
+        {
+            var key = (item.Mode, item.Text);
+            if (settings.MergeDuplicates
+                && activeGroups.TryGetValue(key, out var active)
+                && item.Start <= active.End)
+            {
+                active.MergedAt.Add(item.Start);
+                if (item.Mode is not (4 or 5))
+                {
+                    UpdateScrollWindow(active, velocity);
+                }
+
+                continue;
+            }
+
+            if (item.Mode is 4 or 5)
+            {
+                var fixedGroup = new LayoutGroup(item.Start, item.Mode, item.Size, item.Color,
+                    item.Text, 0) { End = item.Start + 4 };
+                activeGroups[key] = fixedGroup;
+                groups.Add(fixedGroup);
+                continue;
+            }
+
+            var baseWidth = item.Text.Length * item.Size * 0.95;
+            var scrollGroup = new LayoutGroup(item.Start, item.Mode, item.Size, item.Color,
+                item.Text, baseWidth);
+            UpdateScrollWindow(scrollGroup, velocity);
+            activeGroups[key] = scrollGroup;
+            groups.Add(scrollGroup);
+        }
+
+        // 固定弹幕优先：先试排一次滚动轨道，看看每个固定弹幕的 4 秒窗口里
+        // 滚动弹幕实际占到第几行；固定弹幕就落在它下面一行，避免稀疏时被钉死在
+        // 区域最底部、在滚动和固定之间空出一大截。最终滚动排版再避开固定窗口。
+        var previewLanes = PreviewScrollLanes(groups, lanes, velocity, gap);
         var fixedWindows = new List<(double Start, double End)>[lanes];
         for (var i = 0; i < lanes; i++)
         {
@@ -1404,26 +1627,47 @@ public static class DanmakuAss
         var shown = 0;
         var dropped = 0;
 
-        foreach (var item in items)
+        foreach (var group in groups)
         {
-            if (item.Mode is not (4 or 5))
+            if (group.Mode is not (4 or 5))
             {
                 continue;
             }
 
-            var isTop = item.Mode == 5;
-            var fixedLane = -1;
-            for (var i = 0; i < lanes; i++)
+            var maxScrollLane = -1;
+            foreach (var item in previewLanes)
             {
-                // 顶部从最上面一条往下找，底部从最下面一条往上找：
-                // 同一秒的顶 / 底弹幕自然分散在不同行。
-                var index = isTop ? i : lanes - 1 - i;
-                var windows = fixedWindows[index];
-                var freeAt = windows.Count == 0 ? 0 : windows[^1].End;
-                if (freeAt <= item.Start)
+                if (item.Start < group.End && item.End > group.Start)
                 {
-                    fixedLane = index;
-                    break;
+                    maxScrollLane = Math.Max(maxScrollLane, item.Lane);
+                }
+            }
+
+            var fixedLane = -1;
+            if (maxScrollLane >= 0)
+            {
+                // 优先紧接在所有在屏滚动弹幕的下方：滚动占 0..k 时固定接 k+1。
+                for (var lane = maxScrollLane + 1; lane < lanes; lane++)
+                {
+                    if (!FixedWindowOverlaps(fixedWindows[lane], group.Start, group.End))
+                    {
+                        fixedLane = lane;
+                        break;
+                    }
+                }
+            }
+
+            if (fixedLane < 0)
+            {
+                // 没有滚动弹幕与它重叠，或下方已被其他固定弹幕占满：
+                // 仍从最下面一行往上找空轨，固定弹幕保持在下方兜底。
+                for (var lane = lanes - 1; lane >= 0; lane--)
+                {
+                    if (!FixedWindowOverlaps(fixedWindows[lane], group.Start, group.End))
+                    {
+                        fixedLane = lane;
+                        break;
+                    }
                 }
             }
 
@@ -1433,43 +1677,42 @@ public static class DanmakuAss
                 continue;
             }
 
-            var end = item.Start + 4;
+            var end = group.End;
             var yTop = scrollInset + fixedLane * lineHeight;
-            planEvents.Add(new DanmakuPlanEvent(item.Start, end, item.Mode, item.Text,
-                item.Color, item.Size, yTop, 0));
-            events.Add(new DanmakuLayoutEvent(item.Start, end, fixedLane, 0, true, 0));
-            fixedWindows[fixedLane].Add((item.Start, end));
+            planEvents.Add(group.ToPlanEvent(yTop));
+            events.Add(new DanmakuLayoutEvent(group.Start, end, fixedLane, 0, true, 0));
+            fixedWindows[fixedLane].Add((group.Start, end));
             shown++;
         }
 
-        // 滚动弹幕：恒定像素速度（100% 平均约 9 秒一屏，50% 更慢，200% 更快）。
-        // 前一条尾巴进屏并留出空隙后，同一条轨道才放下一条；固定弹幕的 4 秒窗口整段避开。
-        var velocity = BaseScrollVelocity * Math.Clamp(settings.SpeedPercent, 50, 200) / 100.0;
-        var gap = GapWidth * fontScale;
         var scrollFreeAt = new double[lanes];
-
-        foreach (var item in items)
+        foreach (var group in groups)
         {
-            if (item.Mode is 4 or 5)
+            if (group.Mode is 4 or 5)
             {
                 continue;
             }
 
-            var textWidth = item.Text.Length * item.Size * 0.95;
+            var textWidth = group.Width;
+            var end = group.End;
             // 尾巴完全进屏并留出 gap 之后，才允许下一条进同一条轨道。
             var releaseAfter = (textWidth + gap) / velocity;
-            // 整条完全离开左边屏幕的时间。
-            var clearAfter = (Width + textWidth) / velocity;
-            var end = item.Start + clearAfter;
-            var scrollLane = -1;
+            // 滚动弹幕只排在和它时间重叠的固定弹幕上方（行号更小）；
+            // 不能因为某行被固定弹幕占用就掉到固定弹幕下面，否则又会重新拉开空段。
+            var aboveFixedLane = lanes;
             for (var lane = 0; lane < lanes; lane++)
             {
-                if (scrollFreeAt[lane] > item.Start)
+                if (FixedWindowOverlaps(fixedWindows[lane], group.Start, end))
                 {
-                    continue;
+                    aboveFixedLane = lane;
+                    break;
                 }
+            }
 
-                if (FixedWindowOverlaps(fixedWindows[lane], item.Start, end))
+            var scrollLane = -1;
+            for (var lane = 0; lane < aboveFixedLane; lane++)
+            {
+                if (scrollFreeAt[lane] > group.Start)
                 {
                     continue;
                 }
@@ -1485,10 +1728,9 @@ public static class DanmakuAss
             }
 
             var laneY = scrollInset + scrollLane * lineHeight;
-            scrollFreeAt[scrollLane] = item.Start + releaseAfter;
-            planEvents.Add(new DanmakuPlanEvent(item.Start, end, 1, item.Text,
-                item.Color, item.Size, laneY, textWidth));
-            events.Add(new DanmakuLayoutEvent(item.Start, end, scrollLane, textWidth, false,
+            scrollFreeAt[scrollLane] = group.Start + releaseAfter;
+            planEvents.Add(group.ToPlanEvent(laneY));
+            events.Add(new DanmakuLayoutEvent(group.Start, end, scrollLane, textWidth, false,
                 velocity));
             shown++;
         }
@@ -1497,6 +1739,47 @@ public static class DanmakuAss
             Math.Clamp(settings.OpacityPercent, 20, 100) / 100.0, settings.StrokeWidth,
             settings.Font);
         return (plan, new DanmakuLayoutStats(lanes, shown, dropped, events));
+    }
+
+    /// <summary>
+    /// 试排滚动弹幕（忽略固定弹幕）：从上往下找空轨，得到每个固定弹幕窗口里
+    /// 滚动弹幕实际占到的最下面一行。只用于决定固定弹幕落在哪一行，不写进结果。
+    /// </summary>
+    private static List<DanmakuLayoutEvent> PreviewScrollLanes(
+        List<LayoutGroup> groups, int lanes, double velocity, double gap)
+    {
+        var scrollFreeAt = new double[lanes];
+        var result = new List<DanmakuLayoutEvent>();
+        foreach (var group in groups)
+        {
+            if (group.Mode is 4 or 5)
+            {
+                continue;
+            }
+
+            var textWidth = group.Width;
+            var releaseAfter = (textWidth + gap) / velocity;
+            var scrollLane = -1;
+            for (var lane = 0; lane < lanes; lane++)
+            {
+                if (scrollFreeAt[lane] <= group.Start)
+                {
+                    scrollLane = lane;
+                    break;
+                }
+            }
+
+            if (scrollLane < 0)
+            {
+                continue;
+            }
+
+            scrollFreeAt[scrollLane] = group.Start + releaseAfter;
+            result.Add(new DanmakuLayoutEvent(group.Start, group.End, scrollLane, textWidth,
+                false, velocity));
+        }
+
+        return result;
     }
 
     /// <summary>滚动弹幕的整段轨迹会不会撞上这条轨道上已经排好的固定弹幕。</summary>

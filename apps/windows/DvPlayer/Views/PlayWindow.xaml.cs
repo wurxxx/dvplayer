@@ -61,7 +61,7 @@ public partial class PlayWindow : Window
     private readonly IMpvEngine _mpv = MpvBackend.Create();
 
     private readonly DispatcherTimer _ticker = new() { Interval = TimeSpan.FromSeconds(1) };
-    private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     /// <summary>音量落盘去抖：拖动时不要每帧写配置。</summary>
     private readonly DispatcherTimer _volumeSaveTimer =
         new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -302,6 +302,10 @@ public partial class PlayWindow : Window
     private readonly DanmakuDisplayState _danmakuDisplay = new();
     /// <summary>弹幕覆盖层的位置采样（位置 + 墙钟锚点）。</summary>
     private DanmakuPositionSample _danmakuSample = new(0, 0, false, 1);
+    /// <summary>进度条 / 进度文本节流：mpv 位置约 24Hz，文本按秒变、进度条 10Hz 足够。</summary>
+    private const double SeekBarsIntervalMs = 100;
+    private double _lastSeekBarsAtMs = double.NegativeInfinity;
+    private int _lastPositionTextSecond = -1;
     private int _danmakuCount;
     /// <summary>本集运行时开关：只影响这次播放，不写设置页总开关。</summary>
     private bool _danmakuEnabled = true;
@@ -587,6 +591,9 @@ public partial class PlayWindow : Window
             Mouse.LostMouseCaptureEvent,
             new MouseEventHandler(OnSliderLostCapture),
             handledEventsToo: true);
+        // 拇指直接拖动（不经过 Preview 点按）时进度条 / 时间文本也要跟手：
+        // 旧实现靠 24Hz time-pos 回调顺手 UpdateSeekBars，节流后不能依赖它。
+        Seek.ValueChanged += OnSeekValueChanged;
 
         // 进度条悬停预览：只跟鼠标在 18px 轨道上的位置；点按 / 拖动仍走上面那套。
         SeekHost.MouseMove += OnSeekHoverMove;
@@ -2601,12 +2608,15 @@ public partial class PlayWindow : Window
             {
                 case "time-pos" when value.ValueKind == JsonValueKind.Number:
                     _position = value.GetDouble();
-                    // 弹幕覆盖层锚点：用新上报位置直接重锚（和 macOS handlePosition 同构）。
-                    // seek / 快进 / 进度条拖拽后上报值会跳，折进旧锚点的外推会让弹幕
-                    // 时间停在旧位置只按墙钟慢走，与视频永久错位。
-                    _danmakuSample = DanmakuPositionSample.Now(_position, _paused, _lastSpeed);
+                    // 小误差在几百毫秒内渐进吸收，不再每 41ms 把弹幕位置直接拉一下；
+                    // seek / 回跳 / 误差过大由 Follow 内部硬重锚。
+                    _danmakuSample = _danmakuSample.Follow(_position, _paused, _lastSpeed);
                     DanmakuOverlay.Sample = _danmakuSample;
-                    DanmakuOverlay.Refresh();
+                    // 播放中由帧时钟重画，这里不再重复 Invalidate；暂停时不走帧时钟，需要主动踢一脚。
+                    if (_paused)
+                    {
+                        DanmakuOverlay.Refresh();
+                    }
                     // 首帧判定看播放位置有没有真的往前走：慢网络下 mpv 会先报续播点
                     // （或者 0），但一帧都还没出来，这时收黑底就会透出桌面。
                     if (!_ready && !OpeningHold && _position > _openingBase + 0.5)
@@ -2614,7 +2624,7 @@ public partial class PlayWindow : Window
                         FinishOpening("position");
                     }
                     TraktStartIfNeeded();
-                    UpdatePositionUi();
+                    UpdatePositionUi(throttle: true);
                     ApplyPendingIntroSkip();
                     UpdateOutroPrompt();
                     MaybePrefetchNextEpisode();
@@ -2636,7 +2646,7 @@ public partial class PlayWindow : Window
                     _bufferedPosition = value.ValueKind == JsonValueKind.Number
                         ? value.GetDouble()
                         : 0;
-                    UpdateSeekBars();
+                    UpdateSeekBars(throttle: true);
                     break;
 
                 case "audio-device-list" when value.ValueKind == JsonValueKind.Array:
@@ -3546,39 +3556,86 @@ public partial class PlayWindow : Window
         return "auto";
     }
 
-    private void UpdatePositionUi()
+    private void UpdatePositionUi(bool throttle = false)
     {
         if (!_seeking)
         {
-            Seek.Value = Math.Clamp(_position, 0, Seek.Maximum);
-            PositionText.Text = Format(_position);
+            var second = (int)Math.Floor(Math.Max(0, _position));
+            if (!throttle || second != _lastPositionTextSecond)
+            {
+                _lastPositionTextSecond = second;
+                PositionText.Text = Format(_position);
+            }
+
+            if (!throttle || SeekBarsDue())
+            {
+                Seek.Value = Math.Clamp(_position, 0, Seek.Maximum);
+                UpdateSeekBars();
+            }
+        }
+        else if (!throttle)
+        {
+            UpdateSeekBars();
+        }
+    }
+
+    /// <summary>进度条宽度更新节流到期：同一时刻的 time-pos / demuxer-cache-time 合并成一次。</summary>
+    private bool SeekBarsDue()
+    {
+        var now = DanmakuPositionSample.NowMs();
+        if (now - _lastSeekBarsAtMs < SeekBarsIntervalMs)
+        {
+            return false;
         }
 
-        UpdateSeekBars();
+        _lastSeekBarsAtMs = now;
+        return true;
     }
 
     /// <summary>
     /// 进度条三层：已观看（主色）/ 已缓冲（亮白）/ 未观看（暗白）。
     /// 宽度按像素算，和 Slider 的轨道对齐。
     /// </summary>
-    private void UpdateSeekBars()
+    private void UpdateSeekBars(bool throttle = false)
     {
+        if (throttle && !SeekBarsDue())
+        {
+            return;
+        }
+
+        _lastSeekBarsAtMs = DanmakuPositionSample.NowMs();
         var width = SeekHost.ActualWidth;
         var max = Seek.Maximum;
         if (width <= 0 || max <= 0)
         {
-            SeekPlayedBar.Width = 0;
-            SeekBufferedBar.Width = 0;
+            if (SeekPlayedBar.Width != 0)
+            {
+                SeekPlayedBar.Width = 0;
+            }
+
+            if (SeekBufferedBar.Width != 0)
+            {
+                SeekBufferedBar.Width = 0;
+            }
+
             HideSeekHover();
             return;
         }
 
         var played = _seeking ? Seek.Value : _position;
-        SeekPlayedBar.Width = Math.Clamp(width * (played / max), 0, width);
+        var playedWidth = Math.Clamp(width * (played / max), 0, width);
+        if (Math.Abs(SeekPlayedBar.Width - playedWidth) > 0.01)
+        {
+            SeekPlayedBar.Width = playedWidth;
+        }
 
         // 缓存位置有时比当前进度还靠后（刚 seek 回来），至少画到已观看那。
         var buffered = Math.Max(_bufferedPosition, played);
-        SeekBufferedBar.Width = Math.Clamp(width * (buffered / max), 0, width);
+        var bufferedWidth = Math.Clamp(width * (buffered / max), 0, width);
+        if (Math.Abs(SeekBufferedBar.Width - bufferedWidth) > 0.01)
+        {
+            SeekBufferedBar.Width = bufferedWidth;
+        }
     }
 
     /// <summary>
@@ -4187,6 +4244,18 @@ public partial class PlayWindow : Window
         HideSeekHover();
     }
 
+    /// <summary>拖动进度条期间（点按或拇指）只跟手更新 UI，松手才真的 seek。</summary>
+    private void OnSeekValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_seeking)
+        {
+            return;
+        }
+
+        PositionText.Text = Format(e.NewValue);
+        UpdateSeekBars();
+    }
+
     private void OnSeekDragCompleted(object sender, RoutedEventArgs e)
     {
         CommitSeek();
@@ -4332,6 +4401,7 @@ public partial class PlayWindow : Window
         if (ReferenceEquals(slider, Seek))
         {
             PositionText.Text = Format(slider.Value);
+            UpdateSeekBars();
         }
         else if (ReferenceEquals(slider, Volume) && _ipc is not null)
         {
@@ -6711,6 +6781,7 @@ public partial class PlayWindow : Window
             DanmakuShowFloatingSwitch.IsChecked = settings.ShowFloating;
             DanmakuShowTopSwitch.IsChecked = settings.ShowTop;
             DanmakuShowBottomSwitch.IsChecked = settings.ShowBottom;
+            DanmakuMergeSwitch.IsChecked = settings.MergeDuplicates;
             BuildDanmakuSteppers();
             BuildDanmakuKeywords();
         }
@@ -6902,7 +6973,7 @@ public partial class PlayWindow : Window
     {
         if (_danmakuPanelSyncing ||
             DanmakuShowFloatingSwitch is null || DanmakuShowTopSwitch is null ||
-            DanmakuShowBottomSwitch is null)
+            DanmakuShowBottomSwitch is null || DanmakuMergeSwitch is null)
         {
             return;
         }
@@ -6912,6 +6983,7 @@ public partial class PlayWindow : Window
             value.ShowFloating = DanmakuShowFloatingSwitch.IsChecked == true;
             value.ShowTop = DanmakuShowTopSwitch.IsChecked == true;
             value.ShowBottom = DanmakuShowBottomSwitch.IsChecked == true;
+            value.MergeDuplicates = DanmakuMergeSwitch.IsChecked == true;
         }));
     }
 
@@ -7167,6 +7239,7 @@ public partial class PlayWindow : Window
             value.ShowTop = defaults.ShowTop;
             value.ShowBottom = defaults.ShowBottom;
             value.FixedToScroll = defaults.FixedToScroll;
+            value.MergeDuplicates = defaults.MergeDuplicates;
         }));
     }
 
@@ -9920,7 +9993,7 @@ public partial class PlayWindow : Window
     {
         BringToFrontForShot();
         await Task.Delay(200);
-        await Task.Delay(6500); // 控制条 5 秒后自动隐藏
+        await Task.Delay(4500); // 控制条 3 秒后自动隐藏
         Trace.Write($"key-hide before focus={Keyboard.FocusedElement?.GetType().Name ?? "null"} " +
                     $"active={IsActive} chrome={_chromeVisible}");
         var before = _position;
@@ -9963,7 +10036,7 @@ public partial class PlayWindow : Window
             await Task.Delay(150);
         }
 
-        // Tab 过程花了不到 5 秒，但别赌计时器：重新亮一次控制条，拿一个完整的隐藏周期。
+        // Tab 过程花了不到 3 秒，但别赌计时器：重新亮一次控制条，拿一个完整的隐藏周期。
         ShowChrome();
         await Task.Delay(300);
         var nextTip = NextButton.ToolTip as ToolTip;
@@ -9980,7 +10053,7 @@ public partial class PlayWindow : Window
         UiCapture.Save(this, Path.Combine(dir, "before-hide.png"));
         UiCapture.SaveScreen(this, Path.Combine(dir, "before-hide-screen.png"));
 
-        await Task.Delay(6500); // 控制条 5 秒后自动隐藏
+        await Task.Delay(4500); // 控制条 3 秒后自动隐藏
         Trace.Write($"focus-hide after nextKb={NextButton.IsKeyboardFocused} " +
                     $"focus={FocusName()} chrome={_chromeVisible} tipOpen={nextTip?.IsOpen}");
         UiCapture.Save(this, Path.Combine(dir, "after-hide.png"));

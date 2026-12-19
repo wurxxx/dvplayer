@@ -220,6 +220,7 @@ public partial class SettingsPage : Page
             DanmakuMatchYearSwitch.IsChecked = settings.MatchYear;
             DanmakuSkipShortSwitch.IsChecked = settings.SkipShortVideos;
             DanmakuFixedScrollSwitch.IsChecked = settings.FixedToScroll;
+            DanmakuMergeSwitch.IsChecked = settings.MergeDuplicates;
             DanmakuSaveHistorySwitch.IsChecked = settings.SaveHistory;
             BuildDanmakuSteppers(settings);
             BuildDanmakuHistory(settings);
@@ -589,6 +590,7 @@ public partial class SettingsPage : Page
             value.MatchYear = DanmakuMatchYearSwitch.IsChecked == true;
             value.SkipShortVideos = DanmakuSkipShortSwitch.IsChecked == true;
             value.FixedToScroll = DanmakuFixedScrollSwitch.IsChecked == true;
+            value.MergeDuplicates = DanmakuMergeSwitch.IsChecked == true;
             value.SaveHistory = DanmakuSaveHistorySwitch.IsChecked == true;
         }));
     }

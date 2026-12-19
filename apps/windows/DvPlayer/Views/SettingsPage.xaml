@@ -871,6 +871,16 @@
                   <ColumnDefinition Width="*" />
                   <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <TextBlock Text="合并重复弹幕（文字后显示 ×数量）" FontSize="14"
+                           VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                <ToggleButton x:Name="DanmakuMergeSwitch" Grid.Column="1"
+                              Style="{StaticResource Switch}" Click="OnDanmakuSwitchChanged" />
+              </Grid>
+              <Grid Margin="0,14,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <TextBlock Text="保存搜索记录" FontSize="14" VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" />
                 <ToggleButton x:Name="DanmakuSaveHistorySwitch" Grid.Column="1"

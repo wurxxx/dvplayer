@@ -615,6 +615,10 @@
                           Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TokenTypeCaption}"
                           Margin="12,0,0,0" VerticalAlignment="Center"
                           Click="OnDanmakuTypeChanged" />
+                <CheckBox x:Name="DanmakuMergeSwitch" Content="合并重复"
+                          Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TokenTypeCaption}"
+                          Margin="16,0,0,0" VerticalAlignment="Center"
+                          Click="OnDanmakuTypeChanged" />
               </StackPanel>
 
               <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,8,0,8" />

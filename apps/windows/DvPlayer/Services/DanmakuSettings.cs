@@ -115,6 +115,7 @@ public sealed class DanmakuSettings
     public bool ShowBottom { get; set; } = true;
     public DanmakuConvert Convert { get; set; } = DanmakuConvert.Simplified;
     public bool FixedToScroll { get; set; }
+    public bool MergeDuplicates { get; set; } = true;
     public bool SkipShortVideos { get; set; } = true;
     public bool MatchYear { get; set; } = true;
     public bool SaveHistory { get; set; } = true;
@@ -268,6 +269,7 @@ public sealed class DanmakuSettings
             ShowBottom = ShowBottom,
             Convert = Convert,
             FixedToScroll = FixedToScroll,
+            MergeDuplicates = MergeDuplicates,
             SkipShortVideos = SkipShortVideos,
             MatchYear = MatchYear,
             SaveHistory = SaveHistory,
@@ -297,6 +299,7 @@ public sealed class DanmakuSettings
             ShowBottom = ShowBottom,
             Convert = Convert,
             FixedToScroll = FixedToScroll,
+            MergeDuplicates = MergeDuplicates,
             SkipShortVideos = SkipShortVideos,
             MatchYear = MatchYear,
             SaveHistory = SaveHistory,
