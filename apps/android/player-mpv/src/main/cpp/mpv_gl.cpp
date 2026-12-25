@@ -850,11 +850,23 @@ void render_loop(Player *p) {
 
     // embed VO：不建 render context / 不画 EGL，直接把 Surface 交给 MediaCodec。
     if (p->render) {
-        if (p->display != EGL_NO_DISPLAY && p->surface != EGL_NO_SURFACE) {
-            eglMakeCurrent(p->display, p->surface, p->surface, p->context);
+        // free 之前必须保证本线程持有 current context：libplacebo 的销毁期 GL 调用
+        // 依赖调用线程已绑定 context（mpv 建它时不传 make_current 回调）。换内核路径
+        // 上 detach 已把 context 解绑、surface 销毁，旧代码在这里无 context 直接
+        // free，部分老驱动（PowerVR / Android 9）的 glClientWaitSync 会返回越界值，
+        // 触发 libplacebo 断言 abort。surface 已释放时改 surfaceless 绑定
+        // （EGL_KHR_surfaceless_context）；绑定失败就放弃 free、泄漏这个 render
+        // context——泄漏一个 context 好过无 context 跑销毁 GL。
+        EGLSurface draw = p->surface;
+        bool current = p->display != EGL_NO_DISPLAY && p->context != EGL_NO_CONTEXT &&
+                       eglMakeCurrent(p->display, draw, draw, p->context) == EGL_TRUE;
+        if (current) {
+            mpv_render_context_free(p->render);
+            p->render = nullptr;
+        } else {
+            LOGW("destroy: GL context 绑定失败 (0x%x)，泄漏 render context 避免销毁崩溃",
+                 eglGetError());
         }
-        mpv_render_context_free(p->render);
-        p->render = nullptr;
     }
     if (p->embed_active) {
         // 退出路径事件线程可能已退，不能阻塞等回复；async 发出去由 core 收尾。
