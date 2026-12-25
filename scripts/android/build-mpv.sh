@@ -757,14 +757,25 @@ verify() {
         die "[$ARCH] libplacebo 没开 lcms2（ICC 分支被编掉，运行期刷 LittleCMS 报错）"
     printf '  libplacebo lcms2 已开启\n'
     # DVD 导航硬查：libmpv.so 里必须有 libdvdnav 的符号（dvdnav_open2），
-    # 配置漂了不会报错，只是 DVD ISO 静默走不了导航路径。不用 grep -q 管道：
-    # set -o pipefail 下 grep 命中提前关管道会让 nm 吃 SIGPIPE 误判缺符号。
-    nm_symbols=$("$TOOLCHAIN/bin/llvm-nm" --defined-only "$so" 2>/dev/null)
-    case "$nm_symbols" in
-        *dvdnav_open2*) ;;
-        *) die "[$ARCH] libmpv.so 里没有 dvdnav 符号（DVD 导航被编掉）" ;;
+    # 配置漂了不会报错，只是 DVD ISO 静默走不了导航路径。符号硬查仅在 .so
+    # 未 strip 时执行：本函数末尾会 strip，复跑且全组件 is_done 短路时 .so
+    # 已没有 .symtab，nm 找不到符号会误判——此时 .done 指纹已记录「按同一
+    # 配方构建过」，跳过并打一行说明即可。不用 grep -q 管道：set -o pipefail
+    # 下 grep 命中提前关管道会让 readelf / nm 吃 SIGPIPE 误判。
+    elf_sections=$("$TOOLCHAIN/bin/llvm-readelf" -S "$so" 2>/dev/null)
+    case "$elf_sections" in
+        *.symtab*)
+            nm_symbols=$("$TOOLCHAIN/bin/llvm-nm" --defined-only "$so" 2>/dev/null)
+            case "$nm_symbols" in
+                *dvdnav_open2*) ;;
+                *) die "[$ARCH] libmpv.so 里没有 dvdnav 符号（DVD 导航被编掉）" ;;
+            esac
+            printf '  dvdnav 符号已链入\n'
+            ;;
+        *)
+            printf '  （.so 已 strip，跳过 dvdnav 符号硬查；.done 指纹已记录按此配方构建过）\n'
+            ;;
     esac
-    printf '  dvdnav 符号已链入\n'
     # FFmpeg 默认带 -g，静态链进来后 .so 有 29MB 调试信息；先剥掉再校验。
     "$STRIP" --strip-unneeded "$so"
     log "[$ARCH] 校验 $so"
