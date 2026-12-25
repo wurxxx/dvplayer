@@ -1,0 +1,410 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-11-23 02:02:04
++++ b/meson.build	2026-12-25 18:29:45
+@@ -222,6 +222,7 @@
+     ## Video
+     'video/csputils.c',
+     'video/decode/vd_lavc.c',
++    'video/decode/dovi_rpu.c',
+     'video/filter/refqueue.c',
+     'video/filter/vf_format.c',
+     'video/filter/vf_sub.c',
+diff -ruN a/video/decode/dovi_rpu.c b/video/decode/dovi_rpu.c
+--- a/video/decode/dovi_rpu.c	1970-01-01 08:00:00
++++ b/video/decode/dovi_rpu.c	2026-12-25 18:29:41
+@@ -0,0 +1,262 @@
++/*
++ * Dolby Vision RPU side channel — see dovi_rpu.h.
++ *
++ * Detection and parsing mirror the software HEVC decoder: RPU NAL units
++ * masquerade as unregistered NAL type 62 at the end of an access unit,
++ * and are parsed with FFmpeg's internal DOVI API into AVDOVIMetadata.
++ */
++
++#include <inttypes.h>
++#include <string.h>
++
++#include "libavcodec/dovi_rpu.h"
++#include "libavcodec/h2645_parse.h"
++#include "libavcodec/hevc/hevc.h"
++
++#include "dovi_rpu.h"
++#include "common/msg.h"
++#include "mpv_talloc.h"
++
++// Number of cached RPU entries. Must exceed the number of packets that can
++// be in flight between scan and frame output (hardware decoder probing
++// alone sends up to 32 packets ahead).
++#define DOVI_RPU_CACHE_SIZE 128
++
++// Mismatch logging is rate-limited: a broken PTS pairing would otherwise
++// log once per frame.
++#define DOVI_RPU_MAX_MISS_LOGS 16
++
++struct dovi_rpu_entry {
++    int64_t pts;
++    AVBufferRef *metadata; // AVDOVIMetadata
++    AVBufferRef *rpu;      // raw RPU payload, without the NAL header
++    int64_t generation;
++};
++
++struct dovi_rpu_channel {
++    struct mp_log *log;
++    DOVIContext dovi;
++    struct dovi_rpu_entry entries[DOVI_RPU_CACHE_SIZE];
++    int num_entries;
++    int64_t generation;
++    bool seen_rpu;     // an RPU was cached at least once (stream is DV)
++    int num_miss_logs; // rate limiter for mismatch logging
++    bool announced;    // the "injection active" message was printed
++};
++
++struct dovi_rpu_channel *dovi_rpu_channel_create(struct mp_log *log)
++{
++    struct dovi_rpu_channel *ch = talloc_ptrtype(NULL, ch);
++    *ch = (struct dovi_rpu_channel){
++        .log = log,
++    };
++    // FFmpeg's av_log() would dereference a non-NULL logctx as an AVClass;
++    // mpv installs its own av_log callback, so NULL routes FFmpeg-internal
++    // diagnostics into the mpv log without any class-name lookup.
++    ch->dovi.logctx = NULL;
++    return ch;
++}
++
++void dovi_rpu_channel_destroy(struct dovi_rpu_channel *ch)
++{
++    if (!ch)
++        return;
++    dovi_rpu_channel_reset(ch);
++    ff_dovi_ctx_unref(&ch->dovi);
++    talloc_free(ch);
++}
++
++void dovi_rpu_channel_reset(struct dovi_rpu_channel *ch)
++{
++    if (!ch)
++        return;
++    for (int n = 0; n < ch->num_entries; n++) {
++        av_buffer_unref(&ch->entries[n].metadata);
++        av_buffer_unref(&ch->entries[n].rpu);
++    }
++    ch->num_entries = 0;
++    ch->generation++;
++    ch->seen_rpu = false;
++    ch->num_miss_logs = 0;
++    ff_dovi_ctx_flush(&ch->dovi);
++}
++
++static void cache_put(struct dovi_rpu_channel *ch, int64_t pts,
++                      AVBufferRef *metadata, AVBufferRef *rpu)
++{
++    for (int n = 0; n < ch->num_entries; n++) {
++        if (ch->entries[n].pts == pts) {
++            // Re-scan of the same access unit (e.g. requeued packets):
++            // replace the entry, this is idempotent.
++            av_buffer_unref(&ch->entries[n].metadata);
++            av_buffer_unref(&ch->entries[n].rpu);
++            ch->entries[n] = (struct dovi_rpu_entry){
++                .pts = pts,
++                .metadata = metadata,
++                .rpu = rpu,
++                .generation = ch->generation,
++            };
++            return;
++        }
++    }
++    if (ch->num_entries == DOVI_RPU_CACHE_SIZE) {
++        // Evict the oldest entry. The decode pipeline must not lag this
++        // far behind the input; if it ever does, frames are simply not
++        // injected (never injected with stale metadata).
++        av_buffer_unref(&ch->entries[0].metadata);
++        av_buffer_unref(&ch->entries[0].rpu);
++        memmove(&ch->entries[0], &ch->entries[1],
++                sizeof(ch->entries[0]) * (DOVI_RPU_CACHE_SIZE - 1));
++        ch->num_entries--;
++    }
++    ch->entries[ch->num_entries++] = (struct dovi_rpu_entry){
++        .pts = pts,
++        .metadata = metadata,
++        .rpu = rpu,
++        .generation = ch->generation,
++    };
++    ch->seen_rpu = true;
++}
++
++// hvcC detection, same as ff_hevc_decode_extradata() in
++// libavcodec/hevc/parse.c: a valid HEVCDecoderConfigurationRecord means the
++// bitstream packets are length-prefixed, with the length field width taken
++// from lengthSizeMinusOne (byte 21). Otherwise packets are Annex B.
++static void scan_framing(const uint8_t *extradata, int extradata_size,
++                         int *nal_length_size, int *flags)
++{
++    *nal_length_size = 0;
++    *flags = 0;
++    if (extradata && extradata_size >= 23 &&
++        (extradata[0] == 1 || (extradata[0] == 0 &&
++                               (extradata[1] || extradata[2] > 1)))) {
++        *nal_length_size = (extradata[21] & 3) + 1;
++        *flags = H2645_FLAG_IS_NALFF;
++    }
++}
++
++void dovi_rpu_channel_scan(struct dovi_rpu_channel *ch, struct AVPacket *pkt,
++                           const uint8_t *extradata, int extradata_size)
++{
++    if (!ch || !pkt || !pkt->data || pkt->size <= 0)
++        return;
++    if (pkt->pts == AV_NOPTS_VALUE)
++        return; // nothing to key the metadata on
++
++    int nls, flags;
++    scan_framing(extradata, extradata_size, &nls, &flags);
++
++    H2645Packet hpkt = {0};
++    if (ff_h2645_packet_split(&hpkt, pkt->data, pkt->size, NULL,
++                              nls, AV_CODEC_ID_HEVC, flags) < 0)
++        return;
++
++    // RPU NAL units masquerade as unregistered type 62 and sit at the end
++    // of the access unit; same detection as the software HEVC decoder.
++    const H2645NAL *rpu = NULL;
++    for (int n = hpkt.nb_nals - 1; n > 0; n--) {
++        if (hpkt.nals[n].type == HEVC_NAL_UNSPEC62 && hpkt.nals[n].size > 2 &&
++            !hpkt.nals[n].nuh_layer_id && !hpkt.nals[n].temporal_id) {
++            rpu = &hpkt.nals[n];
++            break;
++        }
++    }
++
++    if (rpu) {
++        // Strip the 2-byte NAL header, like the software decoder does.
++        if (ff_dovi_rpu_parse(&ch->dovi, rpu->data + 2, rpu->size - 2, 0) < 0) {
++            MP_WARN(ch, "Error parsing Dolby Vision RPU.\n");
++        } else {
++            AVDOVIMetadata *metadata = NULL;
++            int size = ff_dovi_get_metadata(&ch->dovi, &metadata);
++            if (size > 0 && metadata) {
++                AVBufferRef *meta_buf =
++                    av_buffer_create((uint8_t *)metadata, size, NULL, NULL, 0);
++                AVBufferRef *rpu_buf = av_buffer_alloc(rpu->raw_size - 2);
++                if (meta_buf && rpu_buf) {
++                    memcpy(rpu_buf->data, rpu->raw_data + 2, rpu->raw_size - 2);
++                    cache_put(ch, pkt->pts, meta_buf, rpu_buf);
++                } else {
++                    av_buffer_unref(&meta_buf);
++                    av_buffer_unref(&rpu_buf);
++                    MP_WARN(ch, "Out of memory caching Dolby Vision RPU.\n");
++                }
++            } else if (size < 0) {
++                MP_WARN(ch, "Could not extract Dolby Vision RPU metadata.\n");
++            }
++            // size == 0: no metadata available yet; skip this access unit.
++        }
++    }
++
++    ff_h2645_packet_uninit(&hpkt);
++}
++
++void dovi_rpu_channel_attach(struct dovi_rpu_channel *ch, struct AVFrame *frame)
++{
++    if (!ch || !frame)
++        return;
++
++    // Software HEVC decoders already attach DOVI metadata to their frames;
++    // don't duplicate it (the channel exists for decoders that drop the RPU
++    // internally, like MediaCodec).
++    if (av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA))
++        return;
++
++    if (frame->pts == AV_NOPTS_VALUE) {
++        if (ch->seen_rpu && ch->num_miss_logs < DOVI_RPU_MAX_MISS_LOGS) {
++            ch->num_miss_logs++;
++            MP_DBG(ch, "Dolby Vision RPU: frame without PTS, not injecting.\n");
++        }
++        return;
++    }
++
++    struct dovi_rpu_entry *entry = NULL;
++    for (int n = 0; n < ch->num_entries; n++) {
++        if (ch->entries[n].generation == ch->generation &&
++            ch->entries[n].pts == frame->pts) {
++            entry = &ch->entries[n];
++            break;
++        }
++    }
++
++    if (!entry) {
++        if (ch->seen_rpu && ch->num_miss_logs < DOVI_RPU_MAX_MISS_LOGS) {
++            ch->num_miss_logs++;
++            MP_DBG(ch, "Dolby Vision RPU: no cached RPU for pts %" PRId64 ", rendering frame as-is.\n",
++                   frame->pts);
++        }
++        return;
++    }
++
++    // av_frame_new_side_data_from_buf() takes ownership of the buffer ref
++    // without adding a reference of its own, so hand the frame a fresh ref
++    // per attach; the cache keeps its own reference.
++    AVBufferRef *meta_ref = av_buffer_ref(entry->metadata);
++    AVBufferRef *rpu_ref = av_buffer_ref(entry->rpu);
++    if (!meta_ref) {
++        av_buffer_unref(&rpu_ref);
++        MP_WARN(ch, "Out of memory referencing Dolby Vision RPU metadata.\n");
++        return;
++    }
++    if (!av_frame_new_side_data_from_buf(frame, AV_FRAME_DATA_DOVI_METADATA,
++                                         meta_ref)) {
++        av_buffer_unref(&meta_ref);
++        MP_WARN(ch, "Failed to attach Dolby Vision RPU metadata.\n");
++        return;
++    }
++    if (rpu_ref &&
++        !av_frame_new_side_data_from_buf(frame, AV_FRAME_DATA_DOVI_RPU_BUFFER,
++                                         rpu_ref)) {
++        // The parsed metadata is what drives the reshape; the raw RPU
++        // buffer only contributes static HDR metadata. Not fatal.
++        av_buffer_unref(&rpu_ref);
++        MP_DBG(ch, "Failed to attach raw Dolby Vision RPU buffer.\n");
++    }
++
++    if (!ch->announced) {
++        ch->announced = true;
++        MP_INFO(ch,
++                "Dolby Vision RPU injection active (first frame pts %" PRId64 ").\n",
++                frame->pts);
++    }
++}
+diff -ruN a/video/decode/dovi_rpu.h b/video/decode/dovi_rpu.h
+--- a/video/decode/dovi_rpu.h	1970-01-01 08:00:00
++++ b/video/decode/dovi_rpu.h	2026-12-25 18:29:41
+@@ -0,0 +1,58 @@
++/*
++ * Dolby Vision RPU side channel for decoded frames.
++ *
++ * Hardware decoders consume the bitstream internally, so the frames they
++ * produce carry no Dolby Vision side data: a DV base layer decoded through
++ * them reaches the renderer as plain HDR10 PQ. This module sniffs in-band
++ * RPU NAL units from packets on their way into the decoder, parses them
++ * with FFmpeg's internal DOVI API, and re-attaches the parsed metadata to
++ * decoded frames by strict PTS match, mirroring what the software HEVC
++ * decoder delivers.
++ *
++ * Strictness is deliberate: metadata is attached only when a frame's PTS
++ * matches a cached RPU exactly, and the cache is dropped whenever the
++ * decoder is reset. PTS values repeat after a seek, and stale metadata
++ * must never be applied to a different access unit.
++ *
++ * The FFmpeg DOVI headers are internal (not installed with the prefix),
++ * so the build has to add the pinned FFmpeg source tree to the include
++ * path; see the build script and patches/mpv/.
++ */
++
++#ifndef MPLAYER_DOVI_RPU_H
++#define MPLAYER_DOVI_RPU_H
++
++#include "common/msg.h"
++
++struct AVFrame;
++struct AVPacket;
++
++struct dovi_rpu_channel;
++
++struct dovi_rpu_channel *dovi_rpu_channel_create(struct mp_log *log);
++
++void dovi_rpu_channel_destroy(struct dovi_rpu_channel *ch);
++
++// Drop all cached metadata and reset the RPU parser state. Required
++// whenever the decoder is reset (seek, reinit, fallback): stale entries
++// must never be reused.
++void dovi_rpu_channel_reset(struct dovi_rpu_channel *ch);
++
++// Scan a packet that is about to be sent to the decoder for in-band RPU
++// NAL units, and cache the parsed metadata under the packet's PTS.
++// Non-HEVC packets and packets without a valid PTS are ignored. The packet
++// framing (Annex B start codes vs length-prefixed) is derived from the
++// decoder's hvcC extradata, with the same detection the software HEVC
++// decoder uses; has to be called for every packet actually handed to the
++// decoder.
++void dovi_rpu_channel_scan(struct dovi_rpu_channel *ch, struct AVPacket *pkt,
++                           const uint8_t *extradata, int extradata_size);
++
++// Attach cached DOVI metadata to a frame whose PTS strictly matches a
++// cached RPU: AV_FRAME_DATA_DOVI_METADATA (parsed metadata, drives the
++// libplacebo reshape) and AV_FRAME_DATA_DOVI_RPU_BUFFER (raw RPU, feeds
++// static HDR metadata), mirroring the software HEVC decoder. Frames
++// without an exact match are left untouched and rendered as-is.
++void dovi_rpu_channel_attach(struct dovi_rpu_channel *ch, struct AVFrame *frame);
++
++#endif /* MPLAYER_DOVI_RPU_H */
+diff -ruN a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+--- a/video/decode/vd_lavc.c	2026-11-23 02:02:04
++++ b/video/decode/vd_lavc.c	2026-12-25 18:29:41
+@@ -37,6 +37,7 @@
+ #include "misc/bstr.h"
+ #include "common/av_common.h"
+ #include "common/codecs.h"
++#include "dovi_rpu.h"
+ 
+ #include "video/fmt-conversion.h"
+ 
+@@ -205,6 +206,7 @@
+     AVCodecContext *avctx;
+     AVFrame *pic;
+     AVPacket *avpkt;
++    struct dovi_rpu_channel *dovi_rpu;
+     bool use_hwdec;
+     struct hwdec_info hwdec; // valid only if use_hwdec==true
+     bstr *attempted_hwdecs;
+@@ -907,6 +909,9 @@
+ 
+     if (ctx->avctx && avcodec_is_open(ctx->avctx))
+         avcodec_flush_buffers(ctx->avctx);
++    // PTS values repeat after a seek: cached RPU metadata must not survive
++    // a decoder reset (see dovi_rpu.h).
++    dovi_rpu_channel_reset(ctx->dovi_rpu);
+     ctx->flushing = false;
+     ctx->hwdec_request_reinit = false;
+     // Wait for the first keyframe after reset to ensure the decoder state is
+@@ -1250,6 +1255,12 @@
+ 
+     mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
+ 
++    // Sniff in-band Dolby Vision RPU NAL units before the decoder consumes
++    // the bitstream; hardware decoders drop them internally otherwise.
++    if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        dovi_rpu_channel_scan(ctx->dovi_rpu, ctx->avpkt,
++                              avctx->extradata, avctx->extradata_size);
++
+     int ret = avcodec_send_packet(avctx, pkt ? ctx->avpkt : NULL);
+     if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+         return ret;
+@@ -1316,6 +1327,12 @@
+     // data.
+     mp_assert(ctx->pic->buf[0]);
+ 
++    // Re-attach cached Dolby Vision RPU metadata by strict PTS match, so
++    // hardware-decoded DV frames carry what the software decoder delivers
++    // (mp_image_from_av_frame maps it to repr.dovi for libplacebo).
++    if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        dovi_rpu_channel_attach(ctx->dovi_rpu, ctx->pic);
++
+     struct mp_image *mpi = mp_image_from_av_frame(ctx->pic);
+     if (!mpi) {
+         av_frame_unref(ctx->pic);
+@@ -1485,6 +1502,7 @@
+     vd_ffmpeg_ctx *ctx = vd->priv;
+ 
+     uninit_avctx(vd);
++    dovi_rpu_channel_destroy(ctx->dovi_rpu);
+ 
+     mp_mutex_destroy(&ctx->dr_lock);
+ }
+@@ -1520,6 +1538,7 @@
+     ctx->decoder = talloc_strdup(ctx, decoder);
+     ctx->hwdec_swpool = mp_image_pool_new(ctx);
+     ctx->dr_pool = mp_image_pool_new(ctx);
++    ctx->dovi_rpu = dovi_rpu_channel_create(vd->log);
+ 
+     ctx->public.f = vd;
+     ctx->public.control = control;

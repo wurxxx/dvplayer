@@ -29,7 +29,14 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=env.sh
 source "$ROOT/scripts/android/env.sh"
 
+# 构建树跨工作区共享：仓库内 build/android-mpv 通常是指向共享树的软链。WORK
+# 解析成物理路径：安装 prefix 会写进 .pc 等构建产物并随产物分发，必须是跨
+# 工作区稳定的路径，否则某个工作区的逻辑路径会被烧进产物，其他工作区复用
+# 共享树时路径就混了（曾发生：已删除工作区的路径被写进 .pc）。
+# mkdir -p 先行，保证全新 clone / CI（无软链）也能解析。
 WORK=${WORK:-$ROOT/build/android-mpv}
+mkdir -p "$WORK" 2>/dev/null || { echo "!! 无法创建 WORK：$WORK" >&2; exit 1; }
+WORK=$(cd "$WORK" && pwd -P) || { echo "!! 无法解析 WORK：$WORK" >&2; exit 1; }
 SRC=$WORK/src
 DL=$WORK/dl
 # 平台 21 ≤ TV 装机底线（23）：.so 链的符号不能比底线新即可，不必同步改。
@@ -182,6 +189,30 @@ FFMPEG_SRC=${FFMPEG_SRC:-$SRC/ffmpeg}
 LIBASS_SRC=${LIBASS_SRC:-$SRC/libass}
 MBEDTLS_SRC=${MBEDTLS_SRC:-$SRC/mbedtls}
 MPV_SRC=${MPV_SRC:-$SRC/mpv}
+# 对 mpv 源码树应用仓库内补丁（约定见 patches/mpv/README.md）。幂等：
+# 反向 --check 通过说明已应用，跳过；正向 --check 通过才应用；两个都
+# 不过说明补丁集与 MPV_COMMIT 不再匹配（补丁跟着 commit 走），直接报错。
+apply_mpv_patches() {
+    shopt -s nullglob
+    local patches=("$ROOT"/patches/mpv/*.patch)
+    shopt -u nullglob
+    if [ ${#patches[@]} -eq 0 ]; then
+        return 0
+    fi
+    local patch name
+    for patch in "${patches[@]}"; do
+        name="$(basename "$patch")"
+        if git -C "$MPV_SRC" apply --reverse --check "$patch" 2>/dev/null; then
+            log "补丁 $name 已应用，跳过"
+        elif git -C "$MPV_SRC" apply --check "$patch" 2>/dev/null; then
+            log "应用补丁 $name"
+            git -C "$MPV_SRC" apply "$patch"
+        else
+            die "补丁 $name 与 mpv 源码树（MPV_COMMIT=${MPV_COMMIT}）不匹配，且非已应用状态"
+        fi
+    done
+}
+apply_mpv_patches
 # libplacebo 需要 submodule（glad / fast_float / jinja），GitHub 源码包不带，
 # 只能 git clone --recursive；桌面端已经拉过就直接用。
 if [ -z "${LIBPLACEBO_SRC:-}" ]; then
@@ -654,11 +685,18 @@ build_mpv() {
     # libplacebo，ffmpeg / libplacebo 重建后 mpv 不重链就会把旧产物冻进
     # libmpv.so——x86_64 的 https 缺失就是 ffmpeg 这条漏的，libplacebo 从
     # lcms=disabled 改 enabled 同理（不重链的话 lcms 白开）。
+    # 还要带仓库补丁指纹：patches/mpv/*.patch 变了源码树就变了，不带的话
+    # 旧标记会让打补丁后的首次构建被「已构建」短路跳过。
     local ff_stamp
     ff_stamp="$(cat "$PREFIX/.done/ffmpeg" 2>/dev/null) $(file_mtime "$PREFIX/lib/libavformat.a")"
     local lp_stamp
     lp_stamp="$(cat "$PREFIX/.done/libplacebo" 2>/dev/null)"
-    local recipe="mpv $MPV_COMMIT $ff_stamp $lp_stamp ${opts[*]}"
+    local patch_stamp="" p
+    for p in "$ROOT"/patches/mpv/*.patch; do
+        [ -e "$p" ] || continue
+        patch_stamp="$patch_stamp$(cksum <"$p" | awk '{print $1}')"
+    done
+    local recipe="mpv $MPV_COMMIT $patch_stamp $ff_stamp $lp_stamp ${opts[*]}"
     if is_done mpv "$recipe"; then
         log "[$ARCH] mpv 已构建"
         return 0
@@ -679,6 +717,19 @@ build_mpv() {
         done
         echo ']'
     } >>"$CROSS_MPV"
+    # DOVI RPU 侧通道（video/decode/dovi_rpu.c）需要 FFmpeg 内部头
+    # （dovi_rpu.h / h2645_parse.h / hevc/hevc.h），它们不随 prefix 安装，
+    # 以钉版源码树为权威。build_mpv 是最后一步构建，此 export 不泄漏。
+    export CFLAGS="${CFLAGS:-} -I$FFMPEG_SRC"
+    # 内部头 include 链（h2645_parse.h → get_bits.h）依赖 ffmpeg config.h 的
+    # HAVE_FAST_64BIT 宏；config.h 不随 prefix 安装，且 mpv 自己的 config.h
+    # 在 -I 序里更靠前（同名遮蔽），include 不进来，只能显式传宏。该宏纯按
+    # 架构决定（configure 的 fast_64bit_if_any 名单），与 ffmpeg 检测结果一致。
+    case "$ARCH" in
+        arm64|x86_64) export CFLAGS="$CFLAGS -DHAVE_FAST_64BIT=1" ;;
+        armeabi-v7a)  export CFLAGS="$CFLAGS -DHAVE_FAST_64BIT=0" ;;
+        *)            die "未知 ARCH：$ARCH" ;;
+    esac
     meson setup "$BUILD/mpv" "$MPV_SRC" \
         --prefix="$PREFIX" \
         --cross-file="$CROSS_MPV" \

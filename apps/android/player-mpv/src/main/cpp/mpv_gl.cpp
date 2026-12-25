@@ -173,12 +173,11 @@ struct Player {
     // 设备 / 窗口给不了 HDR surface（EGL 没有 colorspace 扩展，或创建失败）。
     // 一旦置位就不要再打开直出：把 PQ 画进 sRGB 缓冲区会整屏偏色。
     std::atomic<bool> hdr_surface_unavailable{false};
-    // 当前片源是杜比视界。只有 DV 走 SDR 时才需要 BL-only 补偿（MediaCodec 只给
-    // 基础层、没有 RPU）；普通 HDR10 套上去会把暗部压死（gamma=-13 的锅）。
+    // 当前片源是杜比视界及 profile（Java 层经 setDolbyVision 传入；-1 = 非
+    // DV）。BL-only 固定补偿已移除：解码侧把 in-band RPU 注入成 DOVI side
+    // data 后软硬解同路径 reshape，无需按 profile/解码路径区分补偿。
+    // 这两个字段现无读取点，保留 JNI 接口（Java 层仍会调用写入）。
     std::atomic<bool> is_dolby_vision{false};
-    // DV profile（Java 层传入）：5 = P5，必走软解，解码器带 RPU/DOVI side data
-    // （decoder format dolbyvision），libplacebo 已正确 reshape，不套 BL-only 补偿；
-    // 7/8 = 硬解 BL-only，MediaCodec 丢 RPU/DOVI side data，画面发灰需补偿；-1 = 非 DV。
     std::atomic<int> dv_profile{-1};
     std::atomic<bool> surface_dirty{false};
     std::string primaries;
@@ -1427,28 +1426,15 @@ Java_com_dvplayer_player_mpv_MpvNative_setHdrPassthrough(JNIEnv *, jobject, jlon
         err |= mpv_set_property_string(p->mpv, "tone-mapping", "mobius");
         err |= mpv_set_property_string(p->mpv, "target-peak", "300");
         err |= mpv_set_property_string(p->mpv, "hdr-compute-peak", "auto");
-        // DV 的 BL-only 补偿只给硬解 BL-only（无 RPU/DOVI side data）：Android 的
-        // MediaCodec 只给 BL（`nv12`、无 DOVI），同一套 mobius 下色度只有一半、暗部
-        // 整体抬起，按 Mac 参考帧的直方图做固定补偿（实测 中位 140.5 vs 141.6、
-        // 色度 43.1 vs 41.6）。
-        //
-        // 软解 P5 不套补偿：P5 必走软解（DvSupplement 切软解），解码器带 RPU/DOVI
-        // side data（decoder format `dolbyvision`），libplacebo 已正确 reshape；再叠
-        // BL-only 补偿会放大 reshape 偏差，实测暗场偏色。
-        //
-        // **只对 DV 硬解生效**：普通 HDR10 没有 BL-only 的问题，套上这套参数
-        // （尤其 gamma=-13）会把暗部直接压死——用户实测「和没修一样」。
-        if (p->is_dolby_vision.load(std::memory_order_acquire)
-            && p->dv_profile.load(std::memory_order_acquire) != 5) {
-            err |= mpv_set_property_string(p->mpv, "contrast", "20");
-            err |= mpv_set_property_string(p->mpv, "saturation", "45");
-            err |= mpv_set_property_string(p->mpv, "gamma", "-13");
-        } else {
-            // 普通 HDR10 / HLG：只做 mobius tone mapping，不动对比度和 gamma。
-            err |= mpv_set_property_string(p->mpv, "contrast", "0");
-            err |= mpv_set_property_string(p->mpv, "saturation", "0");
-            err |= mpv_set_property_string(p->mpv, "gamma", "0");
-        }
+        // DV（含 P7/P8）不再叠 BL-only 固定补偿：解码侧已把 in-band RPU 解析
+        // 成 DOVI side data 按 PTS 注入（软硬解同一路径），libplacebo 对
+        // reshape 的输入完整，BL-only 时代的固定补偿（contrast=20/
+        // saturation=45/gamma=-13）失去依据——reshape 之后再叠它只会放大
+        // 偏差（实测偏艳）。统一只做 mobius tone mapping，不动对比度和
+        // gamma；普通 HDR10 / HLG 同样不受补偿影响。
+        err |= mpv_set_property_string(p->mpv, "contrast", "0");
+        err |= mpv_set_property_string(p->mpv, "saturation", "0");
+        err |= mpv_set_property_string(p->mpv, "gamma", "0");
     }
     // 属性本身没变，需要主动重算一次 dataspace 并重建 surface。
     update_colorspace(p);

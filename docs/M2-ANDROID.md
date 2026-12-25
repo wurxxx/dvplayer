@@ -113,7 +113,7 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
   标签 `DV P5/P8 直出`，由 Media3 `outputInfo` 回报）。mpv 的 EGL 路径写不了 DV
   元数据；P7 双轨始终留 mpv。
 - 解码器明确不覆盖该片源 profile（如设备只有 P5 解码器、片源是 P8）：不算该
-  profile 的真 DV 设备——P8 留 mpv（BL 当 HDR10 兼容层），P5 不再按「无 DV 能力」
+  profile 的真 DV 设备——P8 留 mpv（RPU 注入 + SDR tone-map 呈现），P5 不再按「无 DV 能力」
   交 Media3 只播 BL，同样留 mpv SDR 呈现（`Media3Player.outputInfo` 按同一份
   解码器 profile 能力回报，不会误报 `DV Px 直出`）。
 - 关闭「HDR 直出」时：真 DV 设备的 P5 / P8 不再切 Media3，P5 / P8 留 mpv 走 SDR；
@@ -122,8 +122,9 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
 - 没有 DV 能力（显示端不支持 DV 或平台无任何 DV 解码器）、无代理、P5：仍交 Media3
   只播 BL（`DV P5 → 只播 BL`，老设备 mpv P5 链路黑屏的既有兜底）；实际输出由
   Media3 `outputInfo` 回报，路由不再重复写同文案 note。
-- P7 / P8 留 mpv：BL 是 HDR10 兼容层，显示端支持 HDR10 且「HDR 直出」开启时按
-  HDR10 直出，否则 SDR（实际输出由播放页动态范围标签回报，不再重复写 note）。
+- P7 / P8 留 mpv：硬解帧已注入 RPU（dovi_rpu 侧通道），libplacebo reshape，
+  呈现一律 SDR tone-map，无 HDR10 直出分支（实际输出由播放页动态范围标签回报，
+  不再重复写 note）。
 - 带代理的源不切 Media3（默认 HttpDataSource 不走代理）：P5 留 mpv SDR
   （`DV P5 → SDR（需代理）`）。
 - 有平台硬解的片源交 Media3（2026-12-20 定，替代先前只针对 HEVC 的路由）：非 DV、
@@ -542,12 +543,12 @@ load 前读容器帧率，切完模式等 400ms 再 load；mkv 的帧率在 EBML
 - 显示端声明了 `HDR10` / `HLG` 类型即视为能直出对应 HDR，**不再要求峰值 ≥ 1000
   nit**；拿不到类型声明（手机 / 老设备）才退回旧峰值门槛（保持手机行为）。
 - `hdrEnabled=false`（TV 设置「HDR 直出」关闭）一律 SDR tone mapping。
-- DV：P5 恒 SDR（IPTPQc2 无兼容层）；P7 / P8 在 HDR10 显示端按 HDR10 直出
-  （`passthrough=true`，native 自动清 BL-only 补偿），否则 SDR。
+- DV：P5 恒 SDR（IPTPQc2 无兼容层）；P7 / P8 也一律 SDR tone-map（DV 要经
+  RPU 整形再 tone map；硬解帧已按 PTS 注入 in-band RPU，BL-only 固定补偿已移除）。
 - 起播前 `preDecideHdrOutput()` 按显示能力先置 SDR 消掉首帧直出窗口；`MpvPlayer`
   的实际输出标签取 `video-params/gamma` + native 实际生效的
   `target-colorspace-hint`（`yes` 才是真直出），播放页规格行显示实际输出
-  （如 `DV P8 → HDR10` / `DV P5 → SDR` / `HDR10 → SDR`），不显示文件声称格式。
+  （如 `DV P8 → SDR` / `DV P5 → SDR` / `HDR10 → SDR`），不显示文件声称格式。
 
 ### 7.4 Dolby Vision
 
@@ -597,9 +598,9 @@ MaxCLL / MaxFALL 时，libplacebo 会把 `hdr.max_luma` 填成 PQ 的名义峰�
 这也顺带修好了所有「容器没写静态元数据」的 HDR10 硬解片。
 
 **解码策略：P5 软解，P7 / P8 硬解**。P5 的像素是 IPTPQc2，没有 RPU 直接渲染成
-绿紫，必须软解；P7 / P8 的 BL 本身就是 HDR10 兼容层，硬解丢的是 EL 和 RPU，
-色相不会错（见上表），4K24 硬解还有余量。但要**按 SDR 呈现**才不会暗、艳，
-见下面的 `tone-mapping=mobius`。
+绿紫，必须软解；P7 / P8 的 in-band RPU 已按 PTS 注入硬解帧（decoder format
+`dolbyvision`），libplacebo reshape 后色相不会错（见上表），4K24 硬解还有余量。
+但要**按 SDR 呈现**才不会暗、艳，见下面的 `tone-mapping=mobius`。
 
 **profile 从哪来**：本地文件起播前用 `DolbyVisionProbe` 探 `dvcC` / `dvvC`（P5
 就直接软解，不用先闪一帧绿紫）；网络源起播前不读码流（8 MB 前缀会拖慢起播），
@@ -640,7 +641,9 @@ Android 是裸 PQ 的 BL：中位亮度能对上，色度只有一半、暗部�
   Mac 141），按 Mac 参考帧校准到 300（中位 140.5）。
 - BL-only 补偿 `contrast=20 / saturation=45 / gamma=-13`：把缺 RPU 造成的「色度减半 +
   暗部抬起」按 Mac 参考帧的直方图补回来。普通 SDR 片不经过这条路径；HDR 直出时会
-  复位成 0，不会串到别的片。
+  复位成 0，不会串到别的片。（2026-12-25 更新：in-band RPU 已按 PTS 注入成
+  DOVI side data，硬解帧与软解同一条 reshape 路径，该补偿已撤除——reshape
+  之上再叠会过饱和。）
 - 落地位置仍是 `MpvPlayer.setDolbyVisionProfile()`（本地预探）与
   `checkDolbyVisionProfile()`（网络源运行时补判）命中 DV 后统一调
   `setHdrPassthrough(false)`；**非 DV 片仍走 HDR 直出**，解码策略不变（P7/P8 硬解、P5 软解）。
@@ -702,9 +705,9 @@ mpv 与 Media3 两条路径 `screencap` 的六条彩条中心色几乎相同。
 **TV 端 DV 输出（2026-12-19）**：路由见 §3.2 `TvRoutePolicy`；显示端判定与
 `HdrOutputPolicy` 见 §7.3。TV 上真 DV 设备（显示端 DV + 平台解码器、无代理）的
 P5 / P8 改走 Media3 平台解码器直出；P5 无 DV 能力时 Media3 只播 BL（`DV P5 → 只播
-BL`）；P7 / P8 留 mpv，显示端支持 HDR10 时 BL 按 HDR10 直出（`DV P8 → HDR10`），
-否则 SDR + BL-only 补偿（`DV P8 → SDR`）；带代理的 P5 留 mpv SDR（需代理）。手机端
-保持 `RoutingPolicy` 原规则与既有峰值口径。
+BL`）；P7 / P8 留 mpv，in-band RPU 已注入硬解帧，libplacebo reshape 后一律
+SDR tone-map（`DV P8 → SDR`，无 HDR10 直出分支）；带代理的 P5 留 mpv SDR
+（需代理）。手机端保持 `RoutingPolicy` 原规则与既有峰值口径。
 
 ### 7.4.1 HDR 直出的设备前提（模拟器上暴露的真 bug）
 
@@ -2577,6 +2580,8 @@ core/ 重编，版本串核验一致）。
     ≥ 1000 nit；`hdrEnabled=false` 强制 SDR；DV P5 恒 SDR；DV P7 / P8 在 HDR10 显示端
     按 HDR10 直出，否则 SDR。`outputLabel` 由实际 gamma + `target-colorspace-hint`
     生成 `HDR10` / `HLG` / `DV P8 → HDR10` / `DV P5 → SDR` / `HDR10 → SDR` / `SDR`。
+    （2026-12-25 更新：in-band RPU 已按 PTS 注入硬解帧，DV P7 / P8 改为一律
+    SDR tone-map，无 HDR10 直出分支，标签 `DV Px → SDR`。）
   - `AudioPassthrough.mpvSpdif`：关闭返回空；设备声明了直通编码就取交集
     （`ac3` / `eac3`（含 JOC）/ `dts` / `dts-hd` / `truehd`）；设备未声明任何直通
     编码时返回全量 `ac3,eac3,dts,dts-hd,truehd` 尽力尝试，mpv 不支持时自动回落解码。
@@ -2685,7 +2690,7 @@ core/ 重编，版本串核验一致）。
     原型阶段的 `debug.dvplayer.mpv_embed` 调试开关与 `live_embed` intent 已随正式
     路由接入移除（见 §10.9.1）；embed 下字幕轨切换跳过（embed VO 不渲染字幕 / OSD）。
   - 局限：embed VO 不渲染 OSD / 字幕（内嵌 ASS/SRT/PGS、外挂、`selectTrack(SUB)` 都画不出）；
-    HDR dataspace / 静态元数据 / tone mapping / `target-colorspace-hint` / DV BL 补偿都不经 mpv；
+    HDR dataspace / 静态元数据 / tone mapping / `target-colorspace-hint` / DV 整形都不经 mpv；
     `video-params/*`、`vo-configured`、`width/height` 等属性仍可用。
   - 真机结果（2026-12-20 晚）：embed VO 链路本身已打通——`embed VO 启用：wid=… vo=mediacodec_embed
     hwdec=mediacodec（ok=1）`、`file loaded: vo=mediacodec_embed hwdec=mediacodec`，OMX

@@ -293,7 +293,7 @@ class MpvPlayer(
                 " 峰值=" + (if (displayHdrPeakNits > 0f) "${displayHdrPeakNits} nit" else "未知") +
                 " -> ${decision.output}（${decision.reason}）",
         )
-        // DV 的直通 / SDR 与 BL-only 补偿已由 applyDolbyVisionRendering 按同一策略
+        // DV 的直通 / SDR 已由 applyDolbyVisionRendering 按同一策略
         // 定过，这里只按片源 gamma 确认；重复写会覆盖 native 的 target-peak。
         if (dvProfile != null) return
         setHdrPassthrough(decision.passthrough)
@@ -370,23 +370,25 @@ class MpvPlayer(
     /**
      * A7：DV 的 profile 决定走硬解还是软解。
      *
-     * **P5 必须软解**：像素是 IPTPQc2，没有 RPU 直接渲染成绿紫；mediacodec 不吐
-     * `AV_FRAME_DATA_DOVI_METADATA`。
+     * **P5 必须软解**：像素是 IPTPQc2，按既有规则切软解（软解自带 RPU，
+     * 链路最稳）。
      *
-     * **P7 / P8 走硬解**（2026-11-30 修正）：BL 本身就是 HDR10，硬解丢的是增强层
-     * 和 RPU，颜色不会错——之前「硬解偏色」的真正原因是 `apply_static_hdr()` 把
-     * libplacebo 给缺失元数据填的 10000 尼特当成真峰值写给显示端，整幅画面被
-     * 按 10000 尼特压缩（实测平均亮度只有软解的 40%）。现在没有 MaxCLL / MaxFALL
-     * 的「推断值」不再写 EGL 元数据，交给显示端按默认约 1000 尼特处理。
+     * **P7 / P8 走硬解**：in-band RPU 由解码侧解析并按 PTS 注入成 DOVI
+     * side data，硬解帧与软解同一条 reshape 路径（decoder format
+     * `dolbyvision`）；呈现一律 SDR tone-map——手机显示端不是 DV 屏，
+     * DV 要经 RPU 整形再 tone map。之前另一次「硬解偏色」（整幅按 10000
+     * 尼特压暗、实测平均亮度只有软解的 40%）是 `apply_static_hdr()` 把
+     * libplacebo 给缺失元数据填的 10000 尼特当成真峰值写给显示端，
+     * 2026-11-30 已修：没有 MaxCLL / MaxFALL 的「推断值」不再写 EGL
+     * 元数据，交给显示端按默认约 1000 尼特处理。
      *
      * 网络源起播前不读码流，profile 由 [load] 之后 mpv 从容器里报的
      * `current-tracks/video/dolby-vision-profile` 补判。
      */
     fun setDolbyVisionProfile(profile: Int?) {
         dvProfile = profile
-        // 先告诉 native 是不是 DV 及 profile，再切 SDR：native 只对硬解 BL-only
-        // （P7/P8，无 RPU）套 BL-only 补偿；软解 P5（带 RPU，libplacebo 已 reshape）
-        // 不套补偿（普通 HDR10 套上去会把暗部压死）。
+        // 先告诉 native 是不是 DV 及 profile，再切 SDR：native 已不再叠
+        // BL-only 固定补偿（硬解帧已注入 RPU，软硬解同一条 reshape 路径）。
         if (handle != 0L) MpvNative.setDolbyVision(handle, profile != null, profile ?: -1)
         if (profile != null) applyDolbyVisionRendering(profile)
     }
@@ -404,21 +406,23 @@ class MpvPlayer(
      *   40%，用户一眼看出「颜色不对」）。
      * - 软解（P5）有 RPU，手机屏也不是 DV 屏，最终仍要 tone map 到 SDR。
      *
-     * 曲线、白点和 BL-only 补偿都放在 native 的 `setHdrPassthrough(false)` 里设，
+     * 曲线、白点放在 native 的 `setHdrPassthrough(false)` 里设，
      * 不在这里再设：网络源的 profile 是**起播后**才判出来的，本函数会被调第二次，
      * 一旦在这里又写一遍 `target-peak`，就会把 native 的值覆盖掉（踩过这个坑）。
      *
-     * 补偿从哪来：macOS 的 VideoToolbox 连 DV 的 RPU / EL 一起交给 libplacebo
-     *（`Decoder format` 是 `dolbyvision`），Android 的 MediaCodec 只给 BL
-     *（`nv12`、没有 DOVI 元数据）。同一套 mobius 下裸 PQ 的 BL 色度只有一半、
-     * 暗部整体抬起，native 里按 Mac 参考帧的直方图做了固定补偿。
+     * 历史：Android 的 MediaCodec 原本只给 BL（`nv12`、没有 DOVI 元数据），
+     * 同一套 mobius 下裸 PQ 的 BL 色度只有一半、暗部整体抬起，native 曾按
+     * Mac 参考帧的直方图做 BL-only 固定补偿。现在 in-band RPU 已按 PTS 注入
+     * 成 DOVI side data，硬解帧与软解同一条 reshape 路径，固定补偿已移除
+     * （reshape 之上再叠只会放大偏差，实测偏艳）。
      */
     private fun applyDolbyVisionRendering(profile: Int) {
         if (dvRenderingApplied) return
         dvRenderingApplied = true
         if (hdrDecisionOverride) return
         // 与 HDR10 / HLG 同一套策略：P5 固定 SDR（IPTPQc2 没有兼容层）；
-        // P7 / P8 的 BL 是 HDR10 兼容层，显示端支持 HDR10 就直出，否则 SDR + BL 补偿。
+        // P7 / P8 也一律 SDR——手机显示端不是 DV 屏，DV 要经 RPU 整形
+        // 再 tone map（硬解帧已按 PTS 注入 RPU）。
         val decision = HdrOutputPolicy.decide(
             gamma = "pq",
             dvProfile = profile,
@@ -542,8 +546,8 @@ class MpvPlayer(
         fileOpenAtMs = 0L
         rebuildVideoPending = false
         hdrOutputDecided = false
-        // 换片源要清掉上一部片的 DV 标志：否则上一部 DV 片留下的 BL-only 补偿
-        // 会串到这部普通 HDR10 上（暗部被 gamma=-13 压死）。
+        // 换片源要清掉上一部片的 DV 标志：否则上一部 DV 片的 profile 会
+        // 串到这部片的 HDR 输出决策上。
         dvRenderingApplied = false
         dvProfile = null
         if (handle != 0L) MpvNative.setDolbyVision(handle, false, -1)
@@ -592,8 +596,9 @@ class MpvPlayer(
      *
      * 网络源起播前不读码流，profile 靠 mpv 从容器头里报的
      * `current-tracks/video/dolby-vision-profile`（MKV 的 `dvcC` / `dvvC`，
-     * MP4 由 ffmpeg 解析）。只有 P5 需要退回软解——它是 IPTPQc2，硬解少了
-     * RPU 会发绿紫；P7 / P8 的 BL 是 HDR10 兼容层，硬解颜色正确。
+     * MP4 由 ffmpeg 解析）。P5 按既有规则退回软解（IPTPQc2；软解自带 RPU，
+     * 链路最稳）；P7 / P8 保持硬解：in-band RPU 已按 PTS 注入成 DOVI side
+     * data，软硬解同一条 reshape 路径，呈现走 SDR tone-map。
      *
      * 运行时改 `hwdec` 时 mpv 会原地 reinit 解码器，但 filter / VO 还是硬解
      * 那套，实测整屏发绿；所以要连视频链一起重建（见下面 `vid` 关掉再打开）。
@@ -636,8 +641,7 @@ class MpvPlayer(
         // 补判路径也必须置 native 的 is_dolby_vision 标志：setDolbyVisionProfile
         // 先告诉 native 是不是 DV、再切 SDR 呈现，和起播前路径
         // （PlaybackSession.init → setDolbyVisionProfile）同一套。以前这里只调
-        // applyDolbyVisionRendering，native 的 BL-only 补偿（contrast / saturation /
-        // gamma，见 mpv_gl.cpp 的 setHdrPassthrough）对网络 DV 永远不生效，整片偏灰。
+        // applyDolbyVisionRendering，native 拿不到 DV 标志，呈现策略不同步。
         // 顺带把 dvProfile 置上：maybeDecideHdrOutput 见到非 null 就不会在峰值
         // ≥ 1000 nit 的设备上把 DV 翻回直出。
         setDolbyVisionProfile(profile)
@@ -645,7 +649,7 @@ class MpvPlayer(
         when (DvSupplement.decide(profile, hwdec)) {
             DvSupplement.Action.KEEP_HWDEC -> Log.i(
                 TAG,
-                "DV P$profile：保持硬解（BL 是 HDR10 兼容层；没有 MaxCLL 的静态元数据不写）" +
+                "DV P$profile：保持硬解（硬解帧已注入 RPU、libplacebo reshape，呈现走 SDR tone-map）" +
                     " · hwdec ${hwdec ?: "?"}",
             )
             DvSupplement.Action.KEEP_SOFT -> Log.i(
@@ -792,7 +796,7 @@ class MpvPlayer(
         val video = if (embed) {
             // embed VO 直出 MediaCodec（不经 GPU / EGL）：没有 target-colorspace-hint，
             // 按片源传递函数 + 显示端能力 / HDR 直出设置给出实际标签。DV 只输出 BL，
-            // 标签是 `DV Px → HDR10` / `DV Px → SDR`，不声称 DV 直出；音频标签照常回报
+            // 标签一律 `DV Px → SDR`，不声称 DV 直出；音频标签照常回报
             // （embed 走 ao=audiotrack，属性同样可读）。
             if (gamma.isNullOrEmpty()) null
             else HdrOutputPolicy.decide(gamma, dvProfile, displayHdr(), hdrPassthroughEnabled).output

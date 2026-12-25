@@ -178,7 +178,7 @@ class TvRoutePolicyTest {
         assertNull(p5.note)
 
         // 带代理的源：原盘 / 代理一律留 mpv，不写 DV 说明（note=null）；
-        // P8 的 BL 当 HDR10 兼容层（note=null、degradation=null），P5 标降级。
+        // P8 留 mpv 走 RPU 注入 + SDR tone-map（note=null、degradation=null），P5 标降级。
         val p8 = decide(dvProfile = 8, hasProxy = true, device = dvDevice)
         assertEquals(EngineId.MPV, p8.engine)
         assertNull(p8.note)

@@ -12,6 +12,7 @@ import com.dvplayer.core.HttpHeader
 import com.dvplayer.core.PlaySource
 import com.dvplayer.core.SubtitleStyle
 import com.dvplayer.player.CacheBudget
+import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.DecodeIndicator
 import com.dvplayer.player.EngineId
 import com.dvplayer.player.PlaybackMemory
@@ -406,20 +407,16 @@ class PlaybackSession(
             // 预算 = min(「播放缓冲」MB 硬上限, 估算码率 × 「缓存时长」)；
             // 起播后 MpvPlayer 还会按 file-size / duration 的真实码率精化一次。
             engine.setCacheBudget(bufferSizeMb, cacheMinutes, estimatedBitRateBps)
-            // 屏幕峰值：判断 HDR10 直出靠不靠谱（手机屏 500–1000 nit，母版按
-            // 1000–4000 nit 制作，直出会暗部死黑）。
-            //
-            // 只能走 DisplayManager：`context.display` 在非 visual Context 上
-            // 不是返回 null 而是抛 UnsupportedOperationException（真机实测
-            // 播放页直接闪退回首页）。这里的 context 可能是 applicationContext，
-            // 所以连读都不读它。
-            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE)
-                as? android.hardware.display.DisplayManager
-            val display = runCatching {
-                displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
-            }.getOrNull()
-            engine.displayHdrPeakNits = display?.hdrCapabilities
-                ?.desiredMaxLuminance?.toFloat() ?: -1f
+            // 显示端 HDR 能力三件套：类型 + 峰值亮度 + 类型声明是否已知。
+            // 手机之前只采峰值亮度、漏了类型声明，HdrOutputPolicy 会把支持
+            // HDR10 的屏误判成不支持（实测 DV P7 因此落进 SDR 兜底路径）。
+            // 探测封装在 DisplayHdrProbe 里（内部走 DisplayManager 的
+            // DEFAULT_DISPLAY，避开非 visual Context 上读 context.display
+            // 抛 UnsupportedOperationException 的问题）。
+            val hdr = DisplayHdrProbe.probe(context)
+            engine.displayHdrPeakNits = hdr.peakNits
+            engine.displayHdrTypes = hdr.types
+            engine.displayHdrTypesKnown = hdr.typesKnown
             // 手机默认 SDR 前置：峰值不够（或未知）就在 load 前定下 SDR，首帧
             // 即 tone-map，消掉 HDR10/HLG 的起步直出窗口。判据与属性时序见
             // MpvPlayer.preDecideHdrOutput；电视（峰值够）这里空转。

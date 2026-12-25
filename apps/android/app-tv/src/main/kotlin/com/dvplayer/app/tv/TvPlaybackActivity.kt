@@ -1192,7 +1192,8 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
         //   P5 / P8 交 Media3 走 MediaCodec 直出 DV（mpv 的 EGL 路径写不了 DV 元数据）；
         // - 无 DV 能力时 P5（HDR 直出开）仍交 Media3 只播 BL（老设备 mpv P5 软整形
         //   链路黑屏）；关掉 HDR 直出一律留 mpv 做 SDR；
-        // - P7 / P8 留 mpv，BL 是 HDR10 兼容层；
+        // - P7 / P8 留 mpv（in-band RPU 已按 PTS 注入成 DOVI side data，
+        //   libplacebo reshape 后走 SDR tone-map）；
         // - 带代理 / 原盘的源留 mpv（Media3 不走代理 / 不认识原盘结构）；
         // - 非 DV 的 MKV / 容器未知 / 关闭 HDR 直出或 HDR10+ 切 Media3 → mpv（embed
         //   能力优先）；其余编码有平台硬解时交 Media3 硬解，没硬解 mpv 软解兜底。
@@ -1269,7 +1270,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
                 "hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
                 "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${routeDecision.note}",
         )
-        // 降级 / 实际输出说明：路由改了或 DV 走兼容层时写清，别让用户猜。
+        // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
         val kernelNote = routeDecision.note
         val kernelDegradation = routeDecision.degradation
         val decodeMode = routeDecision.mode?.label
@@ -1340,7 +1341,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             play = play,
             engineId = engineId,
             // 远端探测到的 profile 也传给会话：mpv 起播前就知道是 DV（P5 先切软解、
-            // P7/P8 直接按 HDR10 / SDR 策略呈现），不用等打开文件后补判闪一帧。
+            // P7/P8 按 SDR tone-map 呈现），不用等打开文件后补判闪一帧。
             dvProfile = dvForRoute,
             proxy = cfg?.proxy.orEmpty(),
             allowSelfSigned = cfg?.allowSelfSigned ?: true,

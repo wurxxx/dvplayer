@@ -221,7 +221,7 @@ macOS 的回调里直接取属性值。两端都切回 UI 线程，属性用观�
 | 字幕 | PGS / ASS / SRT 走内核；Android 由 mpv 的 libass 渲染（含 MKV 内嵌字体），Media3 侧 ASS 只显示基础文本 | ASS / SRT 两端已验证，PGS 未单独验；Android 未验 |
 
 原则：**UI 显示的是实际行为，不是文件声称的格式**。播放页要给一条「源 → 输出」的信息
-（例如 `DV P7 (FEL) → HDR10 直通`、`DV P7 → 本机只播 BL`），
+（例如 `DV P8 → SDR`、`DV P5 → 只播 BL`），
 避免"看起来支持、其实降级了"。
 
 ## 3. 线程模型

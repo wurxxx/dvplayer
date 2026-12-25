@@ -172,9 +172,9 @@ scp -i ~/.ssh/dvplayer_win -r wucl@<测试机-ip>:D:/dvplayer/out/decode3 out/
 | HEVC / H.264 硬解 | `hwdec=mediacodec` | MediaCodec | mpv |
 | HDR10 / HLG | 显示端声明对应类型（或类型未知峰值 ≥ 1000 nit）且「HDR 直出」开 → 直出；否则 SDR tone map | 平台原生 | 按 `HdrOutputPolicy` |
 | HDR10+ | 只在 tone-map 侧消费动态元数据 | 平台透传 | Media3 |
-| DV P8 | 显示端 HDR10 → BL 按 HDR10 直出；否则 SDR | 真 DV 设备（显示端 DV + 解码器、无代理）P8 直出 | TV：真 DV 设备 → Media3；否则 mpv |
+| DV P8 | in-band RPU 已注入硬解帧，libplacebo reshape 后一律 SDR tone-map（`DV P8 → SDR`） | 真 DV 设备（显示端 DV + 解码器、无代理）P8 直出 | TV：真 DV 设备 → Media3；否则 mpv |
 | DV P5 | 恒 SDR（IPTPQc2 无兼容层）；带代理留 mpv SDR | 无 DV 能力时只播 BL（标签 `DV P5 → 只播 BL`）；真 DV 设备直出（`DV P5 直出`） | TV：无 DV 能力 → Media3 只播 BL；真 DV 设备 → Media3 |
-| DV P7 | 双层拿不到 EL；显示端 HDR10 → BL 按 HDR10 直出，否则 SDR | BL 回退 | mpv |
+| DV P7 | 双层拿不到 EL；in-band RPU 已注入硬解帧，reshape 后一律 SDR tone-map | BL 回退 | mpv |
 | DTS / DTS-HD | FFmpeg 解码；TV「音频直通」开时按设备声明 `audio-spdif` 直通，不支持回落解码 | 需 FFmpeg 音频扩展；设备支持则 AudioSink 旁路直通 | TV：直通优先（开关可关） |
 | TrueHD | 同上（FFmpeg 解码 / `audio-spdif` 直通） | 同上 | TV：直通优先（开关可关） |
 | Atmos | 仅直通保留对象元数据（EAC3-JOC 走 EAC3 直通） | 仅直通 | TV：直通优先 |

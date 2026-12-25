@@ -1,6 +1,25 @@
 # mpv 补丁
 
-目前**没有**需要打的补丁。目录留着，方便以后再需要时放。
+## 当前补丁：0001-decode-dovi-rpu-sidechannel
+
+给 mpv 加 Dolby Vision RPU 侧通道（`video/decode/dovi_rpu.c/h` + `vd_lavc.c`
+接线 + `meson.build` 一行）：硬件解码器内部消费码流，解出的帧不带 DV side
+data，DV 基线层经硬解到渲染端只是普通 HDR10 PQ（偏红/偏艳的根因之一）。
+该补丁在发包收口嗅探带内 RPU NAL（伪装类型 62），用 FFmpeg 内部 DOVI API
+解析后按 PTS 严格匹配重新挂回解码帧，与软解 HEVC 的行为对齐。
+
+应用方式：`scripts/android/build-mpv.sh` 在解压 mpv 源码后自动应用本目录
+全部 `*.patch`（幂等：反向 `--check` 通过即已应用、跳过；两个方向都
+`--check` 不过即报错退出，防止补丁与 commit 悄悄失配）。
+
+依赖说明：`dovi_rpu.c` 引用 FFmpeg **内部头**（`libavcodec/dovi_rpu.h`、
+`h2645_parse.h`、`hevc/hevc.h`），这些头不随 `--prefix` 安装，构建脚本给
+mpv 的 CFLAGS 追加了 `-I$FFMPEG_SRC`（钉版源码树为权威）。换 FFmpeg 版本
+时需确认这些头仍兼容。
+
+绑定：补丁基于 `MPV_COMMIT=1eb941f`（与 `build-mpv.sh` 一致）。换 commit
+时按下面「教训」一节处理。生成方式：干净 tarball 解压为 `a/`、改动树为
+`b/`（排除 `.tarball` 标记文件），`diff -ruN a b` 输出即补丁。
 
 ## 曾经有过的补丁：0001-view-cametal-layer
 

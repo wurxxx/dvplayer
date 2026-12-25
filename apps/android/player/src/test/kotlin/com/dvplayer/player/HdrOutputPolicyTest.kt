@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * HDR / DV 输出策略：显示端类型声明优先，拿不到类型时退回峰值亮度口径；
- * DV P5 固定 SDR，P7 / P8 在 HDR10 显示端按 HDR10 直出。
+ * DV P5 / P7 / P8 一律 SDR（DV 要经 RPU 整形再 tone map，手机屏不是 DV 屏）。
  */
 class HdrOutputPolicyTest {
 
@@ -78,21 +78,19 @@ class HdrOutputPolicyTest {
     }
 
     @Test
-    fun `DV P7 P8 在 HDR10 显示端按 HDR10 直出`() {
+    fun `DV P7 P8 在任何显示端都 SDR（DV 需整形后 tone map 到 SDR）`() {
         val d8 = HdrOutputPolicy.decide("pq", 8, hdr10Tv, true)
-        assertTrue(d8.passthrough)
-        assertEquals("DV P8 → HDR10", d8.output)
+        assertFalse(d8.passthrough)
+        assertEquals("DV P8 → SDR", d8.output)
 
         val d7 = HdrOutputPolicy.decide("pq", 7, dvTv, true)
-        assertTrue(d7.passthrough)
-        assertEquals("DV P7 → HDR10", d7.output)
-    }
+        assertFalse(d7.passthrough)
+        assertEquals("DV P7 → SDR", d7.output)
 
-    @Test
-    fun `DV P7 P8 在非 HDR10 显示端 SDR 呈现`() {
-        val d = HdrOutputPolicy.decide("pq", 8, sdrTv, true)
-        assertFalse(d.passthrough)
-        assertEquals("DV P8 → SDR", d.output)
+        // 非 HDR10 显示端同样 SDR。
+        val dSdr = HdrOutputPolicy.decide("pq", 8, sdrTv, true)
+        assertFalse(dSdr.passthrough)
+        assertEquals("DV P8 → SDR", dSdr.output)
     }
 
     @Test

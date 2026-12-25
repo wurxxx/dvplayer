@@ -76,11 +76,11 @@ data class DisplayHdr(
  *
  * 背景：
  * - mpv 走 EGL，只能通过 surface dataspace / colorspace 把 PQ / HLG 交给显示端，
- *   写不了 DV 的 RPU / 动态元数据。所以 DV 在 mpv 上最多做到「BL 当 HDR10 直出」。
- * - P5 的 BL 是 IPTPQc2，没有 HDR10 兼容层，硬解丢了 RPU 颜色就是错的，只能 SDR
- *   tone map（libplacebo + native 的 BL-only 补偿）。
- * - P7 / P8 的 BL 本身就是 HDR10 兼容层：显示端支持 HDR10 就直出，比一律 SDR
- *   更接近母版；显示端不支持才走 SDR tone map。
+ *   写不了 DV 的 RPU / 动态元数据（显示端不认 DV）。
+ * - P5 的 BL 是 IPTPQc2，没有 HDR10 兼容层，只能 SDR tone map。
+ * - P7 / P8：DV 要经 RPU 整形后才能正确呈现；手机显示端不是 DV 屏，因此
+ *   一律 SDR tone map。硬解帧已按 PTS 注入 in-band RPU（decoder format
+ *   `dolbyvision`），BL-only 时代的固定补偿已移除。
  * - 非 DV 的 HDR10 / HLG：显示端声明支持对应类型就直出，否则 SDR tone map。
  */
 object HdrOutputPolicy {
@@ -130,11 +130,14 @@ object HdrOutputPolicy {
             if (dvProfile == 5) {
                 return Decision(false, "DV P5 → SDR", "P5 是 IPTPQc2，没有 HDR10 兼容层")
             }
-            return if (display.hdr10Capable) {
-                Decision(true, "DV P$dvProfile → HDR10", "BL 是 HDR10 兼容层，显示端支持 HDR10")
-            } else {
-                Decision(false, "DV P$dvProfile → SDR", "显示端不支持 HDR10，SDR 呈现")
-            }
+            // DV 要经 RPU 整形后才能正确呈现；手机显示端不是 DV 屏，
+            // P7 / P8 一律 SDR tone map。硬解帧已按 PTS 注入 in-band RPU
+            // （decoder format `dolbyvision`），BL-only 时代的固定补偿已移除。
+            return Decision(
+                false,
+                "DV P$dvProfile → SDR",
+                "DV 需整形后 tone map 到 SDR",
+            )
         }
         if (g == "hlg") {
             return if (display.hlgCapable) {

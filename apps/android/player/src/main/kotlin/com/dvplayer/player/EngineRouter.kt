@@ -12,7 +12,8 @@ import android.view.Display
  * 2. 蓝光原盘（ISO / BDMV 目录）→ mpv：只有它链了 libbluray，能选播放列表、
  *    章节与 PGS 字幕；Media3 不认识原盘结构。
  * 3. Dolby Vision（dvcC/dvvC）→ mpv：平台解码器丢掉 DV 元数据，只有 mpv
- *    会按 DV 做整形（P5 输出 SDR / P8 保留 HDR10 兼容层）。
+ *    会按 DV 做整形（P5 / P7 / P8 都输出 SDR tone-map；硬解帧已按 PTS
+ *    注入 RPU，libplacebo 完成 reshape）。
  * 4. 用户关掉「HDR10+ 切 Media3」→ mpv（连 SEI 都不用解）。
  * 5. 设备不支持 HDR10+ → mpv（不用解 SEI）。
  * 6. 片源带 ST2094-40（HDR10+）→ Media3：只有平台 MediaCodec 能把动态元数据

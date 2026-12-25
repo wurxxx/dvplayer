@@ -42,7 +42,7 @@ class DvSupplementTest {
 
     @Test
     fun `P7 P8 在硬解上时保持硬解`() {
-        // BL 是 HDR10 兼容层，硬解颜色正确，不用切。
+        // P7 / P8 不为正确性切软解；呈现走 SDR tone-map。
         assertEquals(DvSupplement.Action.KEEP_HWDEC, DvSupplement.decide(7, "mediacodec"))
         assertEquals(DvSupplement.Action.KEEP_HWDEC, DvSupplement.decide(8, "auto-safe"))
     }

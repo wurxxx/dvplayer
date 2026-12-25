@@ -977,7 +977,8 @@ class TvPlaybackSession(
                 val fallback = onEngineFallback
                 if (fallback != null && !closed) {
                     // 跨内核兜底只做一次（Media3 → mpv）：DV 直出 / HDR10+ 路由到
-                    // Media3 后平台解码器起不来时，mpv 至少还能按 BL 兼容层播。
+                    // Media3 后平台解码器起不来时，mpv 至少还能按自己的链路播
+                    // （DV 走 RPU 注入 + SDR tone-map）。
                     Log.i(TAG, "Media3 播放失败，回退 mpv 重试")
                     fallback()
                     return

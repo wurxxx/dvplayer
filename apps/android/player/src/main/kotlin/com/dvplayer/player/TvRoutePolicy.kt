@@ -29,7 +29,8 @@ package com.dvplayer.player
  *    HDR10+ SDR 需求）。软解是兜底，不参与 embed。
  *
  * DV 回落：设备无 DV 能力（或关闭 HDR 直出）时 DV 一律留 mpv 整形——P5 软解、
- * P7 / P8 硬解（BL 当 HDR10 兼容层）。原盘、带代理的源也留 mpv（Media3 不认识
+ * P7 / P8 硬解（in-band RPU 已按 PTS 注入成 DOVI side data，libplacebo
+ * reshape 后走 SDR tone-map）。原盘、带代理的源也留 mpv（Media3 不认识
  * 盘结构 / 不走代理）。
  *
  * 手动选择（设置页「解码方式」）：
@@ -191,7 +192,7 @@ object TvRoutePolicy {
         // 1. 原盘 / 带代理：Media3 处理不了，一律 mpv（embed 可用且 HDR 直出开启时
         //    embed 硬解；关闭 HDR 直出时用 GL 才能做 SDR tone mapping）。
         //    原盘是 DV 时说明「DV 原盘 → mpv 整形」（不是降级）；带代理只有 P5 标
-        //    降级 SDR（P8 的 BL 当 HDR10 兼容层，不写降级）。
+        //    降级 SDR（P7 / P8 留 mpv 走 RPU 注入 + SDR tone-map，不写降级）。
         if (disc || hasProxy) {
             return mpvDecision(
                 device, dvProfile, videoCodec = videoCodec,
@@ -203,8 +204,10 @@ object TvRoutePolicy {
 
         // 2. DV：设备真能输出 DV 且 HDR 直出开启 → P5 / P8 交 Media3 直出。
         //    其余（无 DV 能力、或关闭 HDR 直出）一律回落 mpv 整形：P5 软解
-        //    （IPTPQc2 少了 RPU 硬解 / 平台解码都发绿紫），P7 / P8 硬解（BL 当
-        //    HDR10 兼容层）。平台 MediaCodec 丢 DV 元数据直出正是紫图来源，
+        //    （IPTPQc2 少了 RPU 硬解 / 平台解码都发绿紫），P7 / P8 硬解
+        //    （in-band RPU 已按 PTS 注入成 DOVI side data，libplacebo
+        //    reshape 后走 SDR tone-map）。
+        //    平台 MediaCodec 丢 DV 元数据直出正是紫图来源，
         //    无 DV 能力的设备不交给它。
         if (dvProfile != null) {
             val dvCapable = device.dvDisplay && device.dvDecoder
