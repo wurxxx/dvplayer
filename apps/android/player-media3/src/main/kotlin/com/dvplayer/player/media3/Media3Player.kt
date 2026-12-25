@@ -22,6 +22,9 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioCapabilities
@@ -36,6 +39,7 @@ import com.dvplayer.player.ChapterInfo
 import com.dvplayer.player.DisplayHdr
 import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.EngineId
+import com.dvplayer.player.HdrType
 import com.dvplayer.player.OutputInfo
 import com.dvplayer.player.PlaybackState
 import com.dvplayer.player.PlayerEngine
@@ -43,6 +47,7 @@ import com.dvplayer.player.PlayerEvent
 import com.dvplayer.player.TrackInfo
 import com.dvplayer.player.TrackKind
 import java.io.File
+import java.util.ArrayList
 
 /**
  * Media3（ExoPlayer）内核，实现 [PlayerEngine] 契约（A6）。
@@ -89,6 +94,11 @@ class Media3Player(
 
     private val appContext = context.applicationContext
 
+    /** 显示端能力快照（懒加载一次）；拿不到时全按未知，标签保守降级。 */
+    private val displayHdr: DisplayHdr by lazy {
+        runCatching { DisplayHdrProbe.probe(appContext) }.getOrElse { DisplayHdr() }
+    }
+
     /**
      * HTTP(S) 数据源。WebDAV / 局域网 NAS 需要认证时把 Authorization 头挂在
      * 这里；否则 Media3 只能播匿名可读的地址（mpv 走 `http-header-fields`）。
@@ -124,6 +134,43 @@ class Media3Player(
                     enableAudioTrackPlaybackParams,
                 ) ?: return null
                 return if (audioPassthrough) sink else DecodeOnlyAudioSink(sink)
+            }
+
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedJoiningTimeMs: Long,
+                out: ArrayList<Renderer>,
+            ) {
+                super.buildVideoRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    allowedJoiningTimeMs,
+                    out,
+                )
+                // 显示端不支持 DV（或片源为 P7）时把 DV 轨道归一化到基础层编码，
+                // 避免 Media3 1.11 对 profile 5 / 7 找不到解码器导致视频轨不被选中。
+                replaceWithDolbyVisionRenderer(
+                    context = context,
+                    mediaCodecSelector = mediaCodecSelector,
+                    enableDecoderFallback = enableDecoderFallback,
+                    eventHandler = eventHandler,
+                    eventListener = eventListener,
+                    allowedJoiningTimeMs = allowedJoiningTimeMs,
+                    out = out,
+                    codecAdapterFactory = getCodecAdapterFactory(),
+                    displaySupportsDolbyVision = {
+                        HdrType.DOLBY_VISION in displayHdr.types
+                    },
+                )
             }
         }.apply {
             setEnableDecoderFallback(true)
@@ -172,11 +219,6 @@ class Media3Player(
         }
         .build()
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    /** 显示端能力快照（懒加载一次）；拿不到时全按未知，标签保守降级。 */
-    private val displayHdr: DisplayHdr by lazy {
-        runCatching { DisplayHdrProbe.probe(appContext) }.getOrElse { DisplayHdr() }
-    }
 
     private var listener: PlayerEngine.Listener? = null
     private var surfaceView: SurfaceView? = null
@@ -561,12 +603,10 @@ class Media3Player(
     private fun videoOutputLabel(): String? {
         val format = videoFormat ?: return null
         val transfer = format.colorInfo?.colorTransfer
-        val codecs = format.codecs?.trim()?.lowercase().orEmpty()
-        val isDolbyVision = format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
-            codecs.startsWith("dvhe.") || codecs.startsWith("dvh1.") || codecs.startsWith("dvav.")
+        val dv = DolbyVisionFormats.sourceInfo(format)
         return when {
-            isDolbyVision -> {
-                val profile = dvProfileOf(codecs)
+            dv != null -> {
+                val profile = dv.profile
                 val tag = if (profile != null) "DV P$profile" else "DV"
                 when {
                     // 没有该 profile 的 DV 显示 / 解码能力：平台只解 BL，别把文件声称的
@@ -584,13 +624,6 @@ class Media3Player(
                 if (hdrPassthrough && displayHdr.hlgCapable) "HLG" else "HLG → SDR"
             else -> "SDR"
         }
-    }
-
-    /** 从 `dvhe.05.06` / `dvh1.08.06` / `dvav.09.06` 取 DV profile。 */
-    private fun dvProfileOf(codecs: String): Int? {
-        val parts = codecs.split('.')
-        if (parts.size < 2 || !parts[0].startsWith("dv")) return null
-        return parts[1].toIntOrNull()
     }
 
     private fun audioOutputLabel(): String? {
