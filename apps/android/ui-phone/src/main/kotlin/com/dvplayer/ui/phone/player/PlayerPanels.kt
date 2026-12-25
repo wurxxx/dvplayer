@@ -430,7 +430,10 @@ fun PlayerRatioMenu(
                         Text(aspect.hint, color = muted, fontSize = DvType.Micro.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (aspect == current) {
-                        DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 14)
+                        // 面板勾 6.5dp 按 computed.json 线宽口径反解：旧线宽
+                        // 1.05dp（0.075×盒）→ s=0.5 → (inkH+2)×s=6.5dp；统一旧三处
+                        // 盒直绘 5.81/6.64/5.81 的不一致。盒不变。
+                        DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 14, visualDp = 6.5f)
                     }
                 }
             }
@@ -821,7 +824,9 @@ private fun TrackList(tracks: List<PlayerTrack>, onPick: (Int) -> Unit, maxHeigh
                     }
                 }
                 if (track.selected) {
-                    DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 16)
+                    // 面板勾 6.5dp 按 computed.json 线宽口径反解（旧线宽 1.05dp →
+                    // s=0.5 → (inkH+2)×s），统一旧三处盒直绘 5.81/6.64/5.81 的不一致。盒不变。
+                    DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 16, visualDp = 6.5f)
                 }
             }
         }
@@ -1179,7 +1184,9 @@ private fun PickRow(track: PlayerTrack, onClick: () -> Unit) {
             }
         }
         if (track.selected) {
-            DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 14)
+            // 面板勾 6.5dp 按 computed.json 线宽口径反解（旧线宽 1.05dp →
+            // s=0.5 → (inkH+2)×s），统一旧三处盒直绘 5.81/6.64/5.81 的不一致。盒不变。
+            DvIcon(DvIcon.Check, tint = DvTheme.palette.accentInk, sizeDp = 14, visualDp = 6.5f)
         }
     }
 }

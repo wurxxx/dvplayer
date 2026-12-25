@@ -210,7 +210,9 @@ private fun DeviceRow(device: DlnaRenderer, onClick: () -> Unit) {
                 .background(p.accentSoft),
             contentAlignment = Alignment.Center,
         ) {
-            DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 18)
+            // 投屏界面保持现状光学 ink（report.md §5 第 3 条）：视觉高度按
+            // 旧字形墨迹占比 × 盒换算，不随播放页簇档位走。
+            DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 18, visualDp = 10.7f)
         }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
@@ -223,7 +225,9 @@ private fun DeviceRow(device: DlnaRenderer, onClick: () -> Unit) {
             )
             Text("DLNA 渲染器", style = DvType.Micro, color = p.faint)
         }
-        DvIcon(DvIcon.Next, tint = p.faint, sizeDp = 16)
+        // 旧 Next 真 ink = 0.555u（竖线 0.26→0.74 加圆帽 0.2225→0.7775），
+        // ×16 盒 ≈ 8.88dp；与同批其余调用点的含端帽口径一致。
+        DvIcon(DvIcon.Next, tint = p.faint, sizeDp = 16, visualDp = 8.9f)
     }
 }
 
@@ -323,7 +327,7 @@ fun CastingScreen(
                         .clickableNoRipple(onStop),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DvIcon(DvIcon.Close, tint = p.text, sizeDp = 20)
+                    DvIcon(DvIcon.Close, tint = p.text, sizeDp = 20, visualDp = 9.5f)
                 }
                 Spacer(Modifier.weight(1f))
                 Text("正在投屏", style = DvType.Micro, color = p.faint)
@@ -422,7 +426,7 @@ private fun RemoteCard(
                     .background(p.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 26)
+                DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 26, visualDp = 15.4f)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -501,6 +505,7 @@ private fun RemoteCard(
                     if (paused) DvIcon.Play else DvIcon.Pause,
                     tint = p.onAccent,
                     sizeDp = 28,
+                    visualDp = 15.7f,
                 )
             }
             Spacer(Modifier.width(22.dp))
@@ -522,7 +527,7 @@ private fun RemoteCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            DvIcon(DvIcon.Stop, tint = p.muted, sizeDp = 15)
+            DvIcon(DvIcon.Stop, tint = p.muted, sizeDp = 15, visualDp = 6f)
             Spacer(Modifier.width(7.dp))
             Text("停止投屏", style = DvType.Caption, color = p.text, fontWeight = FontWeight.Medium)
         }
@@ -565,7 +570,7 @@ private fun CompactRemoteCard(
                     .background(p.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 21)
+                DvIcon(DvIcon.Cast, tint = p.accentInk, sizeDp = 21, visualDp = 12.4f)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -626,6 +631,7 @@ private fun CompactRemoteCard(
                     if (paused) DvIcon.Play else DvIcon.Pause,
                     tint = p.onAccent,
                     sizeDp = 24,
+                    visualDp = 13.4f,
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -644,7 +650,7 @@ private fun CompactRemoteCard(
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DvIcon(DvIcon.Stop, tint = p.muted, sizeDp = 13)
+                DvIcon(DvIcon.Stop, tint = p.muted, sizeDp = 13, visualDp = 5.2f)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     "停止投屏",
@@ -709,7 +715,10 @@ private fun StepButton(icon: DvIcon, onClick: () -> Unit) {
             .clickableNoRipple(onClick),
         contentAlignment = Alignment.Center,
     ) {
-        DvIcon(icon, tint = p.subtle, sizeDp = 20)
+        // 9.6f 按线性口径推导：visualDp 语义是视觉高度（线性含描边外沿，
+        // (inkH+2)×s）。环形箭头字形 inkH=18 → s=9.6/20=0.48、线宽
+        // 2s≈0.96dp、几何体 18×0.48≈8.6dp，外沿档 9.6dp 不变。
+        DvIcon(icon, tint = p.subtle, sizeDp = 20, visualDp = 9.6f)
     }
 }
 
