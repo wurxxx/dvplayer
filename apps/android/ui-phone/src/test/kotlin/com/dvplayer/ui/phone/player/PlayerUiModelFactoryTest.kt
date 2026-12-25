@@ -125,6 +125,28 @@ class PlayerUiModelFactoryTest {
         PlayerEpisode(id = "e3", title = "第 3 集", duration = ""),
     )
 
+    @Test
+    fun `季内按选集顺序播放且仅末集续播下一季`() {
+        fun next(current: String, target: String? = null, container: String? = null) =
+            PlayerUiModelFactory.from(
+                detail = MediaDetail(current, "分集", "episode", nextItemId = target),
+                play = play("分集").copy(itemId = current),
+                info = null,
+                sourceName = "测试源",
+                sourceKind = "custom",
+                episodes = seriesEpisodes.map { it.copy(current = it.id == current) },
+                containerNextItemId = container,
+            ).nextItemId
+
+        val seasonTwo = "source:encoded-next"
+        assertEquals("e2", next("e1", seasonTwo))
+        assertEquals(seasonTwo, next("e3", seasonTwo))
+        assertEquals(seasonTwo, next("e3", container = seasonTwo))
+        assertNull(next("unknown", container = seasonTwo))
+        assertNull(next("e3", "e3"))
+        assertNull(next("e3"))
+    }
+
     /** 正在播第 [current] 集的模型：剧名「漫长的季节」，选集表三条。 */
     private fun seriesModel(current: String = "e1"): PlayerUiModel =
         PlayerUiModelFactory.from(

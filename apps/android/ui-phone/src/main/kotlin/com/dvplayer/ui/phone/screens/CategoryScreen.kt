@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dvplayer.core.FilterDefinition
 import com.dvplayer.core.Genre
 import com.dvplayer.core.ListQuery
 import com.dvplayer.core.MediaItem
@@ -58,6 +59,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import com.dvplayer.data.runCatchingNoCancellation
 
 private val CategoryOptions = listOf("全部", "剧集", "电影", "风格", "文件夹")
@@ -68,6 +72,155 @@ private val SortOptions = listOf(
     "rating" to "评分",
     "release" to "年份",
 )
+
+/** 静默刷新只替换首屏；新首屏优先，旧尾页按 ID 去重，避免 Compose key 冲突。 */
+internal fun mergeRefreshedCategoryItems(
+    firstPage: List<MediaItem>,
+    tail: List<MediaItem>,
+): List<MediaItem> = (firstPage + tail).distinctBy { it.id }
+
+/** 静默刷新后的列表与「旧尾页是否保留」判定结果。 */
+internal data class SilentRefreshMerge(
+    val items: List<MediaItem>,
+    val firstPageCount: Int,
+    /** false 表示整表换成新首屏，page / hasMore / nextCursor 必须跟着重置。 */
+    val keptTail: Boolean,
+)
+
+/**
+ * 静默刷新（只为跟「已看」角标）拿回新首屏后，决定旧尾页能不能留：
+ * - 分页靠不透明游标（旧状态 nextCursor != null）：游标只编码位置，续页照旧，
+ *   尾页保留；
+ * - 首屏内容没变（新旧首屏 id 序列一致）：offset 分页的页码仍对齐，尾页保留；
+ * - 其它情况（offset 分页且首屏已变化、新首屏告知没有下一页）：旧尾页的页码 /
+ *   游标 / hasMore 全部失效——留着会跳项、重项，还挂着过期的「加载更多」，
+ *   整表替换成新首屏，loadMore 从新首屏重新续页。
+ */
+internal fun mergeSilentRefreshedPage(
+    firstPage: List<MediaItem>,
+    more: Boolean,
+    previousItems: List<MediaItem>,
+    previousFirstPageCount: Int,
+    previousNextCursor: String?,
+): SilentRefreshMerge {
+    val firstPageUnchanged =
+        previousItems.take(previousFirstPageCount).map { it.id } == firstPage.map { it.id }
+    val keepTail = more && (previousNextCursor != null || firstPageUnchanged)
+    return if (keepTail) {
+        SilentRefreshMerge(
+            items = mergeRefreshedCategoryItems(firstPage, previousItems.drop(previousFirstPageCount)),
+            firstPageCount = firstPage.size,
+            keptTail = true,
+        )
+    } else {
+        SilentRefreshMerge(items = firstPage, firstPageCount = firstPage.size, keptTail = false)
+    }
+}
+
+/**
+ * Changing a filter invalidates its downstream values and every cursor derived from them.
+ *
+ * 选中值按 [List] 存：单选（type = select）至多一个值，多选（type = multi）可多个；
+ * 空列表即未选，键直接移除。[value] 为 null 表示清除该条件；多选时传入某个
+ * 选项值表示切换它（已选则移除、未选则加入），单选时表示替换（点已选中的取消）。
+ * 父条件任何变化（包括多选增删任一值）都清整条下游链。
+ */
+internal fun updatedFilterSelection(
+    current: Map<String, List<String>>,
+    filters: List<FilterDefinition>,
+    key: String,
+    value: String?,
+): Map<String, List<String>> {
+    val isMulti = filters.firstOrNull { it.key == key }?.type == "multi"
+    val previous = current[key].orEmpty()
+    val newValues = when {
+        value == null -> emptyList()
+        isMulti -> if (value in previous) previous - value else previous + value
+        else -> if (previous == listOf(value)) emptyList() else listOf(value)
+    }
+    val upstreamChanged = previous != newValues
+    val next = current.toMutableMap()
+    if (newValues.isEmpty()) next.remove(key) else next[key] = newValues
+    if (upstreamChanged) {
+        val queue = mutableListOf(key)
+        val visited = mutableSetOf(key)
+        while (queue.isNotEmpty()) {
+            val parent = queue.removeAt(0)
+            filters.forEach { filter ->
+                if (filter.dependsOn == parent && visited.add(filter.key)) {
+                    next.remove(filter.key)
+                    queue += filter.key
+                }
+            }
+        }
+    }
+    var changed = true
+    while (changed) {
+        changed = false
+        filters.forEach { filter ->
+            val dependency = filter.dependsOn
+            if (dependency != null && !next.containsKey(dependency) && next.containsKey(filter.key)) {
+                next.remove(filter.key)
+                changed = true
+            }
+        }
+    }
+    return next
+}
+
+/**
+ * 把选中的动态条件编码成协议的 [ListQuery.filters]：单选为 JSON 字符串，
+ * 多选（type = multi）为字符串数组。未选中的键不发送。
+ */
+internal fun buildFilterQuery(
+    selected: Map<String, List<String>>,
+    definitions: List<FilterDefinition>,
+): Map<String, JsonElement> {
+    val typeByKey = definitions.associate { it.key to it.type }
+    return selected.mapNotNull { (key, values) ->
+        if (values.isEmpty()) return@mapNotNull null
+        val element = if (typeByKey[key] == "multi") {
+            JsonArray(values.map { JsonPrimitive(it) })
+        } else {
+            JsonPrimitive(values.first())
+        }
+        key to element
+    }.toMap()
+}
+
+/**
+ * 新筛选定义到手后，把选中值裁到仍然合法的子集：
+ * - 条件键不在新定义里 → 整键移除；
+ * - 选项值不在新定义的选项里 → 移除该值（选项为空即没有仍然合法的值，
+ *   选中值只能来自此前定义给出的选项，新定义不给了就是失效）；
+ * - 上游条件被移除 → 下游链整条清除（与 [updatedFilterSelection] 同口径）。
+ *
+ * 幂等：对同一份定义反复调用，结果不再变化。
+ */
+internal fun retainValidFilterSelection(
+    current: Map<String, List<String>>,
+    definitions: List<FilterDefinition>,
+): Map<String, List<String>> {
+    if (current.isEmpty()) return current
+    val byKey = definitions.associateBy { it.key }
+    val next = current.mapNotNull { (key, values) ->
+        val definition = byKey[key] ?: return@mapNotNull null
+        val kept = values.filter { value -> definition.options.any { it.value == value } }
+        if (kept.isEmpty()) null else key to kept
+    }.toMap().toMutableMap()
+    var changed = true
+    while (changed) {
+        changed = false
+        definitions.forEach { filter ->
+            val dependency = filter.dependsOn
+            if (dependency != null && !next.containsKey(dependency) && next.containsKey(filter.key)) {
+                next.remove(filter.key)
+                changed = true
+            }
+        }
+    }
+    return next
+}
 
 /**
  * 飞牛返回的是 TMDB 英文风格名，界面上按桌面端 Windows `GenreLabel` 显示中文。
@@ -163,13 +316,44 @@ fun CategoryScreen(
         genre = state.genre.takeIf { state.category == "风格" },
         sort = state.sort,
         descending = state.desc,
+        filters = buildFilterQuery(state.selectedFilters, state.filters),
     )
-    // 筛选指纹：分类 / 风格 / 排序 / 升降序全同 → 返回本页时不重拉。
+    // 筛选指纹：分类 / 风格 / 动态条件 / 排序 / 升降序全同 → 返回本页时不重拉。
     val queryKey = buildString {
         append(state.category); append('|')
         append(state.genre.orEmpty()); append('|')
+        append(state.selectedFilters.toSortedMap().entries.joinToString { "${it.key}=${it.value.joinToString(",")}" }); append('|')
         append(state.sort); append('|')
         append(state.desc)
+    }
+
+    // 自定义源 v2 动态筛选定义按（源, 库范围, 已选上游值）取：只有被其它条件
+    // 依赖（dependsOn）的键变化才重取，下游条件自身的选中不改变上游定义。
+    val upstreamSelectionKey = state.selectedFilters.entries
+        .filter { (key, _) -> state.filters.any { filter -> filter.dependsOn == key } }
+        .sortedBy { it.key }
+        .joinToString("|") { (key, values) -> "$key=${values.joinToString(",")}" }
+    LaunchedEffect(sourceId, libraryId, sourceKind, upstreamSelectionKey) {
+        if (sourceKind != "custom") return@LaunchedEffect
+        // 进详情再返回会重跑 effect：指纹没变就不重取，定义和选中值都保留。
+        if (state.filtersKey == upstreamSelectionKey) return@LaunchedEffect
+        // generation 作废已过期的请求：范围 / 选中值再变时旧响应整段丢弃。
+        val generation = ++state.filtersGeneration
+        val filterQuery = ListQuery(filters = buildFilterQuery(state.selectedFilters, state.filters))
+        val res = runCatchingNoCancellation {
+            repo.customFiltersScoped(sourceId, scopeId = libraryId, query = filterQuery)
+        }
+        if (!isActive || generation != state.filtersGeneration) return@LaunchedEffect
+        res.onSuccess { definitions ->
+            state.filtersKey = upstreamSelectionKey
+            // 刷新期间旧定义不清空（多选编码 buildFilterQuery 依赖它），
+            // 新定义到手再整段替换。
+            state.filters = definitions
+            // 新定义作废已经不存在的条件 / 选项，选中值裁到仍然合法的子集。
+            state.selectedFilters = retainValidFilterSelection(state.selectedFilters, definitions)
+        }
+        // 失败不记指纹、旧定义原样保留：筛选能力缺失只影响筛选行，不阻断网格；
+        // 下次返回本页会再试一次。
     }
 
     // 风格列表按需取：桌面端也是切到「风格」才拉 genres；取过就复用
@@ -182,6 +366,7 @@ fun CategoryScreen(
 
     LaunchedEffect(
         libraryId, state.category, state.genre, state.sort, state.desc,
+        state.selectedFilters,
         repo.watchedRevision,
     ) {
         val cached = state.loadedKey == queryKey
@@ -193,13 +378,19 @@ fun CategoryScreen(
         // 只有观看状态变了（详情里标记 / 取消已看、播放完成）才静默重拉：
         // 旧列表先留着、滚动不丢，回来后整表替换，让「已看」角标跟上。
         val silent = cached
+        val hadMultiplePages = state.items.size > state.firstPageCount
+        val previousFirstPageCount = state.firstPageCount
         if (!silent) {
             // 换筛选条件就先清掉旧列表 / 分页：请求期间不能拿上一屏冒充结果，
             // 失败后也不能让「加载更多」按旧 page 追加到新 query 上。
+            // generation 前进作废所有进行中的续页：旧续页晚回来整段丢弃。
+            state.generation++
             state.items = emptyList()
             state.total = 0
             state.page = 1
+            state.firstPageCount = 0
             state.hasMore = false
+            state.nextCursor = null
             state.error = null
         }
         // loading 两条路径都置位：静默重拉期间也挡住「加载更多」，
@@ -216,10 +407,34 @@ fun CategoryScreen(
         // repo.items 是阻塞 JNI，旧协程取消后仍可能晚到；别让它写回错误 / loading。
         if (!isActive) return@LaunchedEffect
         res.onSuccess {
-            state.items = it.items
-            state.total = it.total
-            state.hasMore = it.more
-            state.page = 1
+            if (silent && hadMultiplePages) {
+                // 静默刷新只替换首屏；旧尾页留不留、分页状态重不重置，判据见
+                // [mergeSilentRefreshedPage]：offset 分页且首屏已变化时，旧尾页的
+                // 页码 / 游标 / hasMore 全部失效，必须整表换成新首屏。
+                val merged = mergeSilentRefreshedPage(
+                    firstPage = it.items,
+                    more = it.more,
+                    previousItems = state.items,
+                    previousFirstPageCount = previousFirstPageCount,
+                    previousNextCursor = state.nextCursor,
+                )
+                state.items = merged.items
+                state.firstPageCount = merged.firstPageCount
+                state.total = it.total
+                if (!merged.keptTail) {
+                    // 整表换新首屏：「加载更多」从新首屏重新续页，不沿用旧页码 / 游标。
+                    state.page = 1
+                    state.hasMore = it.more
+                    state.nextCursor = it.nextCursor
+                }
+            } else {
+                state.items = it.items
+                state.total = it.total
+                state.hasMore = it.more
+                state.nextCursor = it.nextCursor
+                state.page = 1
+                state.firstPageCount = it.items.size
+            }
             state.error = null
             state.loadedKey = queryKey
             state.watchedRevision = watchedAtRequest
@@ -231,8 +446,14 @@ fun CategoryScreen(
     }
 
     fun loadMore(fromAuto: Boolean = false) {
+        val cursor = state.nextCursor
         launchCategoryPageLoad(scope, state, fromAuto) { page ->
-            repo.items(libraryId, page = page, pageSize = 60, query = query)
+            repo.items(
+                libraryId,
+                page = page,
+                pageSize = 60,
+                query = query.copy(cursor = cursor),
+            )
         }
     }
 
@@ -337,6 +558,42 @@ fun CategoryScreen(
                                         if (state.genre == g.id) null else g.id
                                 },
                             )
+                        }
+                    }
+                }
+                state.filters.forEach { filter ->
+                    val dependency = filter.dependsOn
+                    if (dependency == null || state.selectedFilters.containsKey(dependency)) {
+                        val selectedValues = state.selectedFilters[filter.key].orEmpty()
+                        FlowRow(
+                            modifier = Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val label = filter.label.ifBlank { filter.key }
+                            DvPill(
+                                text = "$label：全部",
+                                selected = selectedValues.isEmpty(),
+                                onClick = {
+                                    state.selectedFilters = updatedFilterSelection(
+                                        state.selectedFilters, state.filters, filter.key, null,
+                                    )
+                                },
+                            )
+                            filter.options.forEach { option ->
+                                val value = option.value
+                                DvPill(
+                                    text = "$label · ${option.label.ifBlank { value }}",
+                                    selected = value in selectedValues,
+                                    onClick = {
+                                        // 多选切换单个值、单选替换整组，统一走
+                                        // updatedFilterSelection 清下游链。
+                                        state.selectedFilters = updatedFilterSelection(
+                                            state.selectedFilters, state.filters, filter.key, value,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -449,11 +706,22 @@ internal class CategoryState {
     var items by mutableStateOf<List<MediaItem>>(emptyList())
     var total by mutableStateOf(0L)
     var page by mutableIntStateOf(1)
+    var firstPageCount by mutableIntStateOf(0)
     var sort by mutableStateOf("added")
     var desc by mutableStateOf(true)
     var category by mutableStateOf("全部")
     var genre by mutableStateOf<String?>(null)
     var genres by mutableStateOf<List<Genre>>(emptyList())
+    var filters by mutableStateOf<List<FilterDefinition>>(emptyList())
+    /** 上次成功取筛选定义时的上游选中指纹；与当前一致 → 返回本页不重取。 */
+    var filtersKey by mutableStateOf<String?>(null)
+    /** 筛选定义请求代次：范围 / 上游选中变化时 +1，作废已过期的响应。 */
+    var filtersGeneration by mutableIntStateOf(0)
+    /** 动态条件选中值：单选至多一个、多选（type = multi）可多个；空列表即未选。 */
+    var selectedFilters by mutableStateOf<Map<String, List<String>>>(emptyMap())
+    var nextCursor by mutableStateOf<String?>(null)
+    /** 查询代次：换筛选/排序时 +1，作废进行中的续页，防止旧结果污染新查询。 */
+    var generation by mutableIntStateOf(0)
     var loading by mutableStateOf(true)
     var hasMore by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -488,23 +756,36 @@ internal fun launchCategoryPageLoad(
     if (fromAuto && state.autoLoadFailed) return
     state.autoLoadFailed = false
     state.loading = true
+    val page = state.page + 1
+    val generation = state.generation
+    val cursor = state.nextCursor
     scope.launch {
         val result = try {
-            Result.success(fetch(state.page + 1))
+            Result.success(fetch(page))
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (throwable: Throwable) {
             Result.failure(throwable)
         }
+        // 查询已变（generation 前进）：旧续页整段丢弃，连 loading 都不碰——
+        // 新查询的首屏 effect 自己管理 loading，这里置 false 会误把它提前放行。
+        if (generation != state.generation) return@launch
         result
             .onSuccess {
-                state.items = state.items + it.items
-                state.page += 1
-                state.hasMore = it.more
+                state.error = null
+                if (cursor != null && it.nextCursor == cursor) {
+                    state.hasMore = false
+                    state.error = "分页游标没有进展"
+                } else {
+                    state.items = (state.items + it.items).distinctBy { item -> item.id }
+                    state.page += 1
+                    state.hasMore = it.more
+                    state.nextCursor = it.nextCursor
+                }
             }.onFailure {
                 // 自动加载失败就停手（避免在底部反复重试打服务器）；
-                // 手动入口不受影响，点「加载更多」即重试。
-                if (fromAuto) state.autoLoadFailed = true
+                // 手动入口保留错误提示，点「加载更多」即重试。
+                if (fromAuto) state.autoLoadFailed = true else state.error = it.message
             }
         state.loading = false
     }

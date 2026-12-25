@@ -146,17 +146,31 @@ struct CustomSourceManageSheet: View {
             nameSection
 
             if let manifest {
+                versionSection(manifest)
                 if !manifest.settingsFields.isEmpty || manifest.permissions.http {
                     settingsSection(manifest)
                 }
                 if manifest.format.lowercased() == "tvbox", manifest.tvbox != nil {
                     tvboxSection(manifest)
                 }
-                refreshSection(manifest)
                 replaceSection()
             }
 
             deleteSection
+        }
+    }
+
+    private func versionSection(_ manifest: CustomManifest) -> some View {
+        let raw = manifest.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let versionText = raw.isEmpty ? "—" : (raw.hasPrefix("v") ? raw : "v\(raw)")
+        return HStack(spacing: 12) {
+            Text("版本")
+                .font(.system(size: Tokens.caption))
+                .foregroundStyle(Theme.muted)
+            Text(versionText)
+                .font(.system(size: Tokens.card, weight: .medium))
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 0)
         }
     }
 
@@ -801,7 +815,17 @@ struct CustomSourceManageSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        if let last = state.settings.lastCustomSourceFolder,
+           !last.isEmpty,
+           FileManager.default.fileExists(atPath: last) {
+            panel.directoryURL = URL(fileURLWithPath: last, isDirectory: true)
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let folder = url.deletingLastPathComponent().path
+        if !folder.isEmpty, state.settings.lastCustomSourceFolder != folder {
+            state.settings.lastCustomSourceFolder = folder
+            state.settings.save()
+        }
         loadReplaceFile(url)
     }
 

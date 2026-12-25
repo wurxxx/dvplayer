@@ -40,6 +40,30 @@ final class EpisodeMergeTests: XCTestCase {
         XCTAssertEqual(fresh.map(\.id), ["e5", "e2", "e3"])
     }
 
+    // MARK: 分集补页止损
+
+    func testEpisodeFillStopsWhenPageAddsNoNewIDs() {
+        var fillGuard = EpisodeFillGuard()
+        XCTAssertNil(fillGuard.recordPage(newIDs: 2))
+        XCTAssertEqual(fillGuard.recordPage(newIDs: 0), .noProgress)
+    }
+
+    func testEpisodeFillAllowsNormalPagesAndCapsAtThirty() {
+        var fillGuard = EpisodeFillGuard()
+        XCTAssertTrue(fillGuard.canFetchPage)
+        for page in 1...EpisodeFillGuard.maxPages {
+            let stop = fillGuard.recordPage(newIDs: 1)
+            if page < EpisodeFillGuard.maxPages {
+                XCTAssertNil(stop)
+                XCTAssertTrue(fillGuard.canFetchPage)
+            } else {
+                XCTAssertEqual(stop, .pageCap)
+                XCTAssertFalse(fillGuard.canFetchPage)
+            }
+        }
+        XCTAssertEqual(fillGuard.pages, 30)
+    }
+
     // MARK: 播放窗选集（PlayerEpisode.list）
 
     func testPlayerListDropsDuplicateIds() {

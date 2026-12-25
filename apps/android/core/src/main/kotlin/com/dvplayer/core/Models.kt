@@ -1,6 +1,7 @@
 package com.dvplayer.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /**
  * 与 `core/media`（Rust）一一对应的模型。
@@ -19,6 +20,8 @@ data class CoreEnvelope<T>(
     val code: Long? = null,
     /** 自定义源等结构化错误的机器可读码（HTTP_CONFIRM_REQUIRED / CONFIRM_REQUIRED 等）。 */
     val errorCode: String? = null,
+    /** 核心建议是否可重试；旧核心缺字段时为 null。 */
+    val retryable: Boolean? = null,
 )
 
 /** `dv_source_create` / `dv_hub_add` 的入参。 */
@@ -210,6 +213,44 @@ data class MediaLibrary(
     val sourceId: String,
     val posterPath: String? = null,
     val category: String = "",
+    val itemCount: Int? = null,
+)
+
+/** 自定义源 v2 首页；栏目和条目 ID 都由核心编码。 */
+@Serializable
+data class HomeFeed(
+    val sections: List<HomeSection> = emptyList(),
+)
+
+@Serializable
+data class HomeSection(
+    val id: String,
+    val title: String,
+    val kind: String = "",
+    val moreId: String? = null,
+    val items: List<MediaItem> = emptyList(),
+    /**
+     * 「更多」入口的目标类型："list" 进网格、"item" 进详情。
+     * 缺省（旧核心）走按 moreId 解析库引用的旧分派。
+     */
+    val moreTarget: String? = null,
+    val itemCount: Int? = null,
+)
+
+@Serializable
+data class FilterOption(
+    val value: String,
+    val label: String = "",
+)
+
+/** 动态筛选定义；type 是协议字段名，dependsOn 只记录上游条件 key。 */
+@Serializable
+data class FilterDefinition(
+    val key: String,
+    val label: String = "",
+    val type: String = "select",
+    val options: List<FilterOption> = emptyList(),
+    val dependsOn: String? = null,
 )
 
 /**
@@ -255,9 +296,10 @@ data class MediaItem(
     val singleChildId: String? = null,
     /** 同一部片在各源的条目；只有聚合搜索会填。 */
     val sources: List<ItemSource> = emptyList(),
+    val groupKey: String? = null,
 ) {
     val isPlayable: Boolean
-        get() = kind == "movie" || kind == "episode" || kind == "video"
+        get() = kind == "movie" || kind == "episode" || kind == "video" || kind == "channel"
 }
 
 @Serializable
@@ -273,6 +315,14 @@ data class ItemSource(
     val available: Boolean = true,
 )
 
+@Serializable
+data class SearchMeta(
+    val indexedCount: Int? = null,
+    val totalCount: Int? = null,
+    val indexing: Boolean? = null,
+    val degraded: Boolean? = null,
+)
+
 /** `hub_discover` 的范围搜索结果；`errors` 是部分源失败的提示，不阻断其它源。 */
 @Serializable
 data class DiscoveryResult(
@@ -280,6 +330,9 @@ data class DiscoveryResult(
     val total: Int = 0,
     val errors: List<String> = emptyList(),
     val more: Boolean = false,
+    /** 聚合游标只在单个非网盘媒体库范围返回；旧核心缺省为 null。 */
+    val nextCursor: String? = null,
+    val meta: SearchMeta? = null,
 )
 
 /** 聚合搜索：去重后的条目 + 没响应的源。 */
@@ -306,6 +359,9 @@ data class Page<T>(
     val pageSize: Int = 0,
     /** 核心显式给出的「还有下一页」（游标源不依赖 total）；旧源省略为 null。 */
     val hasMore: Boolean? = null,
+    /** 自定义源的不透明下一页游标；普通源为 null。 */
+    val nextCursor: String? = null,
+    val meta: SearchMeta? = null,
 ) {
     /** 有显式 hasMore 用它；否则按传统总分页口径计算。 */
     val more: Boolean
@@ -320,6 +376,10 @@ data class ListQuery(
     /** `name` / `added` / `release` / `rating`。 */
     val sort: String? = null,
     val descending: Boolean = false,
+    /** 自定义源 v2 的动态筛选值；普通适配器忽略。 */
+    val filters: Map<String, JsonElement> = emptyMap(),
+    /** 自定义源 v2 的不透明分页游标。 */
+    val cursor: String? = null,
 )
 
 @Serializable
@@ -466,6 +526,7 @@ data class MediaDetail(
     val imdbId: String? = null,
     /** Per-item 风格标签：服务器给了就提取，源没有数据时为空。 */
     val genres: List<String> = emptyList(),
+    val nextItemId: String? = null,
 )
 
 @Serializable

@@ -342,7 +342,7 @@ impl CloudSource {
             total: total.min(i64::MAX as u64) as i64,
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -400,6 +400,7 @@ impl CloudSource {
                 .map(|year| format!("{year}-01-01")),
             status: None,
             backdrop_path: None,
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
             tmdb_id: None,
@@ -769,6 +770,7 @@ impl MediaSource for CloudSource {
             title: self.name.clone(),
             source_id: self.id.clone(),
             poster_path: None,
+            item_count: None,
             category: "cloud".to_owned(),
         }])
     }
@@ -819,7 +821,7 @@ impl MediaSource for CloudSource {
         self.indexed_items(query, &[], 0, 200)
     }
 
-    fn search_library(&self, library_id: &str, query: &str, page: i32, page_size: i32) -> Result<Paged<MediaItem>> {
+    fn search_library(&self, library_id: &str, query: &str, page: i32, page_size: i32, _options: &ListQuery) -> Result<Paged<MediaItem>> {
         let Some(catalog) = self.catalog() else {
             return Ok(Paged::empty(page, page_size));
         };
@@ -841,7 +843,7 @@ impl MediaSource for CloudSource {
             items,
             page: page.max(1),
             page_size: page_size.max(1),
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -921,6 +923,7 @@ impl MediaSource for CloudSource {
             resolution: resolution_label(&name),
             audio_type: None,
             color_range: None,
+            next_item_id: None,
             play_item_id: playable.then(|| item_id.to_owned()),
             single_child_id: None,
             parent_id: None,

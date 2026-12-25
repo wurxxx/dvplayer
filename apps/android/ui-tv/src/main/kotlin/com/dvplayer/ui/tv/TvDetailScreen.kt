@@ -1127,6 +1127,9 @@ internal fun runtimeLabel(seconds: Long): String = when {
 internal fun kindLabel(kind: String): String = when (kind) {
     "movie" -> "电影"
     "series", "season", "episode" -> "剧集"
+    "collection" -> "合集"
+    "channel" -> "频道"
+    "programme" -> "节目"
     "video" -> "视频"
     else -> kind
 }

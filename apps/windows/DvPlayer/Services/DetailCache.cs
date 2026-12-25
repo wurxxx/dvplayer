@@ -16,7 +16,9 @@ public sealed record DetailSnapshot(
     int LocalEpisodeCount,
     DateTime At,
     bool EpisodesMore = false,
-    bool EpisodesTotalKnown = true);
+    bool EpisodesTotalKnown = true,
+    string? EpisodesNextCursor = null,
+    int EpisodesNextPage = 0);
 
 /// <summary>
 /// 详情页的短期缓存。

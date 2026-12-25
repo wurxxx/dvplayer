@@ -625,12 +625,7 @@ public partial class SyncSettingsCard : UserControl
             sections["customSources"] is JsonObject customSection &&
             customSection["items"] is JsonArray customItems)
         {
-            var activeItems = new JsonArray();
-            foreach (var item in customItems.OfType<JsonObject>())
-            {
-                if (item["deleted"]?.GetValue<bool>() == true) continue;
-                activeItems.Add(item.DeepClone());
-            }
+            var itemsToApply = customItems.DeepClone();
             var localCustom = settings.Sources.Where(source => source.Kind == "custom").ToList();
             var localIds = new JsonArray();
             foreach (var source in localCustom) localIds.Add(source.Id);
@@ -638,13 +633,18 @@ public partial class SyncSettingsCard : UserControl
             {
                 ["dataDir"] = dir,
                 ["localIds"] = localIds,
-                ["items"] = activeItems,
+                ["items"] = itemsToApply,
+                ["strict"] = true,
             }, null);
             if (!applyResponse.Ok || applyResponse.Data.ValueKind == JsonValueKind.Undefined)
             {
                 throw new InvalidOperationException(applyResponse.Error ?? "应用自定义源同步数据失败");
             }
             var applyNode = JsonNode.Parse(applyResponse.Data.GetRawText());
+            if (applyNode?["skipped"] is JsonArray skippedCustomRows && skippedCustomRows.Count > 0)
+            {
+                throw new InvalidOperationException("部分自定义源同步数据校验失败，已取消本次恢复");
+            }
             if (applyNode?["sources"] is JsonArray appliedItems)
             {
                 var appliedById = new Dictionary<string, SourceConfig>(StringComparer.Ordinal);

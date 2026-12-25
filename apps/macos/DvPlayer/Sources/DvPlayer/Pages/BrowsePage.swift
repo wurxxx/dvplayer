@@ -27,6 +27,11 @@ struct BrowseView: View {
     @State private var descending = true
     @State private var genres: [Genre] = []
     @State private var genre: String?
+    @State private var filterDefinitions: [FilterDefinition] = []
+    @State private var selectedFilters: [String: CustomJSONValue] = [:]
+    @State private var filtersLoadedFor: String?
+    @State private var filterError: String?
+    @State private var nextCursor: String?
     /// 列表请求的世代号：切排序 / 分类后，旧请求晚到的结果不能落到界面上。
     @State private var loadVersion = 0
     /// 上次第一页实际条数：从详情回来刷新时按它替换，第一页变短不留旧尾巴。
@@ -40,23 +45,30 @@ struct BrowseView: View {
         scopeId = library.id
         title = MediaText.clean(library.title)
         isLibrary = true
+        sourceIdOverride = nil
         self.onBack = onBack
         self.onOpen = onOpen
         self.onOpenFolder = onOpenFolder
     }
 
     init(scopeId: String, title: String, isLibrary: Bool,
+         /// 自定义源 id：虚拟列表没有对应的 MediaLibrary，无法从库列表反查源，
+         /// 由调用方直接传入；真实库留空，沿用旧的库→源查找。
+         sourceId: String? = nil,
          refreshToken: Int = 0,
          onBack: @escaping () -> Void, onOpen: @escaping (String) -> Void,
          onOpenFolder: ((MediaItem) -> Void)? = nil) {
         self.scopeId = scopeId
         self.title = title
         self.isLibrary = isLibrary
+        self.sourceIdOverride = sourceId
         self.refreshToken = refreshToken
         self.onBack = onBack
         self.onOpen = onOpen
         self.onOpenFolder = onOpenFolder
     }
+
+    private let sourceIdOverride: String?
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: 160, maximum: 240), spacing: 16, alignment: .top)]
@@ -131,7 +143,7 @@ struct BrowseView: View {
     }
 
     private var reloadKey: String {
-        "\(scopeId)|\(category)|\(genre ?? "")|\(sort)|\(descending)"
+        "\(scopeId)|\(category)|\(genre ?? "")|\(sort)|\(descending)|\(filterFingerprint)"
     }
 
     private var header: some View {
@@ -213,6 +225,17 @@ struct BrowseView: View {
                     genre = (genre == id) ? nil : id
                 }
             }
+
+            if let filterError {
+                Caption(text: filterError)
+            }
+            ForEach(filterDefinitions, id: \.key) { definition in
+                if let dependency = definition.dependsOn, selectedFilters[dependency] == nil {
+                    EmptyView()
+                } else {
+                    customFilterControl(definition)
+                }
+            }
         }
     }
 
@@ -235,7 +258,9 @@ struct BrowseView: View {
 
         loadVersion &+= 1
         let version = loadVersion
-        let query = ListQuery(kinds: kinds, genre: genre, sort: sort, descending: descending)
+        let hadMultiplePages = items.count > firstPageCount
+        let query = ListQuery(kinds: kinds, genre: genre, sort: sort, descending: descending,
+                              filters: selectedFilters)
         loading = true
         defer {
             if version == loadVersion {
@@ -251,7 +276,8 @@ struct BrowseView: View {
 
             // 第一页变短时只替换上次第一页那一段，多出来的旧尾巴一起删掉，
             // 否则旧第一页末尾的条目会留在列表里成幽灵卡。
-            if items.count <= first.items.count {
+            let replacesAll = items.count <= first.items.count
+            if replacesAll {
                 items = first.items
             } else {
                 items.replaceSubrange(0..<min(firstPageCount, items.count),
@@ -259,7 +285,12 @@ struct BrowseView: View {
             }
             firstPageCount = first.items.count
             total = first.total
-            hasMore = first.more
+            if replacesAll || !hadMultiplePages {
+                nextCursor = first.nextCursor
+                hasMore = first.more
+            }
+            // 后续页还在界面上时保留末页的 nextCursor / hasMore，
+            // 不能用刚刷新的第一页状态覆盖续页位置。
         } catch {
             // 后台刷新失败就保持原样：返回详情不该弹错。
         }
@@ -287,6 +318,7 @@ struct BrowseView: View {
             page = 1
             items = []
             hasMore = false
+            nextCursor = nil
         }
 
         let pageToLoad = page
@@ -303,7 +335,11 @@ struct BrowseView: View {
             genres = loaded
         }
 
-        let query = ListQuery(kinds: kinds, genre: genre, sort: sort, descending: descending)
+        let filtersReady = await loadCustomFilters(core: core, version: version)
+        guard filtersReady else { return }
+        let requestCursor = reset ? nil : nextCursor
+        let query = ListQuery(kinds: kinds, genre: genre, sort: sort, descending: descending,
+                              filters: selectedFilters, cursor: requestCursor)
         do {
             let result = isLibrary
                 ? try await core.items(scopeId, page: pageToLoad, pageSize: pageSize, query: query)
@@ -317,12 +353,232 @@ struct BrowseView: View {
                 firstPageCount = result.items.count
             }
             total = result.total
+
+            // 游标没有进展（源把下一页游标设成与本次请求相同）：
+            // 本页条目照常落地，之后停止续页，避免死循环重复拉同一页。
+            if requestCursor != nil && result.nextCursor == requestCursor {
+                hasMore = false
+                nextCursor = nil
+                state.showToast("分页游标没有进展")
+                return
+            }
+
+            nextCursor = result.nextCursor
             hasMore = result.more
             page = pageToLoad + 1
         } catch {
             guard version == loadVersion else { return }
             if reset { items = [] }
             state.showToast("读取失败：\(error.localizedDescription)")
+        }
+    }
+
+    private var customSourceId: String? {
+        if let sourceIdOverride { return sourceIdOverride }
+        guard isLibrary,
+              let library = state.libraries.first(where: { $0.id == scopeId }),
+              state.settings.sources.first(where: { $0.id == library.sourceId })?.kind == "custom"
+        else { return nil }
+        return library.sourceId
+    }
+
+    /// 只有被其它筛选依赖的「上游」键变化才需要重取定义；下游自身的选中变化
+    /// 不影响定义，避免每次点选项都往返核心。
+    private var upstreamFilterFingerprint: String {
+        let upstreamKeys = Set(filterDefinitions.compactMap { $0.dependsOn })
+        return selectedFilters
+            .filter { upstreamKeys.contains($0.key) }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(String(describing: $0.value))" }
+            .joined(separator: ",")
+    }
+
+    private var filterFingerprint: String {
+        selectedFilters
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(String(describing: $0.value))" }
+            .joined(separator: ",")
+    }
+
+    private func loadCustomFilters(core: Core, version: Int) async -> Bool {
+        guard let sourceId = customSourceId else {
+            filterDefinitions = []
+            selectedFilters = [:]
+            filtersLoadedFor = nil
+            filterError = nil
+            return true
+        }
+        let scopeKey = "\(sourceId)|\(scopeId)|\(kinds.joined(separator: ","))"
+        let key = "\(scopeKey)|\(upstreamFilterFingerprint)"
+        guard filtersLoadedFor != key else { return true }
+        // 只有换源 / 换浏览范围 / 换类别时旧定义才不适用，需要清空；
+        // 同范围里因上游选项变化触发的刷新保留旧定义和已选值，
+        // 多选值的数组编码不会在刷新期间丢失。
+        let scopeChanged = filtersLoadedFor.map { !$0.hasPrefix("\(scopeKey)|") } ?? true
+        if scopeChanged {
+            filterDefinitions = []
+            selectedFilters = [:]
+            nextCursor = nil
+        }
+        filterError = nil
+        do {
+            // 带着当前范围和已选条件取定义：上游选中会改变下游可选项。
+            let query = ListQuery(kinds: kinds, filters: selectedFilters)
+            let loaded = try await core.customFilters(sourceId, scopeId: scopeId, query: query)
+            guard version == loadVersion else { return false }
+            filterDefinitions = loaded
+            filtersLoadedFor = key
+            pruneFilterSelections()
+        } catch {
+            guard version == loadVersion else { return false }
+            // 筛选能力缺失 / 取定义失败不影响浏览：列表照常加载。
+            filtersLoadedFor = key
+            filterError = Self.customFilterErrorMessage(error)
+        }
+        return true
+    }
+
+    /// 定义刷新后清理已经孤立的选中值。
+    private func pruneFilterSelections() {
+        selectedFilters = Self.retainValidFilterSelection(selectedFilters,
+                                                           definitions: filterDefinitions)
+    }
+
+    /// 把选中值裁到新定义仍提供的子集，并清除失去上游依赖的下游条件。
+    /// 单选保留标量、多选保留数组；空选项或数组裁完为空时整键移除。
+    static func retainValidFilterSelection(_ current: [String: CustomJSONValue],
+                                           definitions: [FilterDefinition]) -> [String: CustomJSONValue] {
+        if current.isEmpty { return current }
+        let byKey = Dictionary(definitions.map { ($0.key, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        var next: [String: CustomJSONValue] = [:]
+        for (key, value) in current {
+            guard let definition = byKey[key] else { continue }
+            let offered = Set(definition.options.map(\.value))
+            switch value {
+            case let .string(text):
+                if offered.contains(text) { next[key] = value }
+            case let .array(values):
+                let kept = values.filter { item in
+                    if case let .string(text) = item { return offered.contains(text) }
+                    return false
+                }
+                if !kept.isEmpty { next[key] = .array(kept) }
+            default:
+                next[key] = value
+            }
+        }
+
+        var changed = true
+        while changed {
+            changed = false
+            for filter in definitions {
+                if let dependency = filter.dependsOn,
+                   next[dependency] == nil,
+                   next[filter.key] != nil {
+                    next.removeValue(forKey: filter.key)
+                    changed = true
+                }
+            }
+        }
+        return next
+    }
+
+    /// 缺失可选筛选能力是正常状态，不常驻显示为错误；真实取数失败仍保留原文。
+    static func customFilterErrorMessage(_ error: Error) -> String? {
+        let message = error.localizedDescription
+        return message.contains("没有筛选能力") ? nil : message
+    }
+
+    private func filterValues(_ key: String) -> [String] {
+        guard let value = selectedFilters[key] else { return [] }
+        switch value {
+        case let .string(text):
+            return [text]
+        case let .array(values):
+            return values.compactMap { value in
+                if case let .string(text) = value { return text }
+                return nil
+            }
+        default:
+            return []
+        }
+    }
+
+    private func updatedFilterSelection(key: String, value: CustomJSONValue?) -> [String: CustomJSONValue] {
+        var next = selectedFilters
+        if let value {
+            next[key] = value
+        } else {
+            next.removeValue(forKey: key)
+        }
+
+        // 上游换成另一个非空值也要失效下游；仅检查“依赖是否缺失”会漏掉这种改串。
+        var queue = [key]
+        var visited: Set<String> = [key]
+        while !queue.isEmpty {
+            let parent = queue.removeFirst()
+            for filter in filterDefinitions where filter.dependsOn == parent && !visited.contains(filter.key) {
+                visited.insert(filter.key)
+                next.removeValue(forKey: filter.key)
+                queue.append(filter.key)
+            }
+        }
+
+        // 同时清理定义变化后已经孤立的旧值，循环依赖不会让这里死循环。
+        var changed = true
+        while changed {
+            changed = false
+            for filter in filterDefinitions {
+                if let dependency = filter.dependsOn,
+                   next[dependency] == nil,
+                   next[filter.key] != nil {
+                    next.removeValue(forKey: filter.key)
+                    changed = true
+                }
+            }
+        }
+        return next
+    }
+
+    private func selectFilter(_ definition: FilterDefinition, value: String) {
+        let current = filterValues(definition.key)
+        let nextValue: CustomJSONValue?
+        if definition.type.lowercased() == "multi" {
+            let values = current.contains(value) ? current.filter { $0 != value } : current + [value]
+            if values.isEmpty {
+                nextValue = nil
+            } else {
+                nextValue = .array(values.map { .string($0) })
+            }
+        } else if current == [value] {
+            nextValue = nil
+        } else {
+            nextValue = .string(value)
+        }
+        selectedFilters = updatedFilterSelection(key: definition.key, value: nextValue)
+    }
+
+    private func customFilterControl(_ definition: FilterDefinition) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Caption(text: definition.label)
+            FlowLayout(spacing: 8) {
+                ForEach(definition.options, id: \.value) { option in
+                    let active = filterValues(definition.key).contains(option.value)
+                    Button {
+                        selectFilter(definition, value: option.value)
+                    } label: {
+                        Text(option.label)
+                            .font(.system(size: 13))
+                            .foregroundStyle(active ? Theme.accentInk : Theme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(active ? Theme.accentSoft : Theme.surface,
+                                        in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 }

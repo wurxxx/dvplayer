@@ -19,6 +19,7 @@ pub mod dvplayer;
 pub mod format;
 pub mod js;
 pub mod net;
+pub mod protocol;
 pub mod session;
 pub mod source;
 pub mod store;

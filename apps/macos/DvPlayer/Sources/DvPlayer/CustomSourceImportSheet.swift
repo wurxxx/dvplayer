@@ -11,6 +11,8 @@ struct CustomSourceImportSheet: View {
     @EnvironmentObject private var state: AppState
     let onClose: () -> Void
 
+    private static let enableUrlImport = false
+
     private enum InputMode: String, CaseIterable, Identifiable {
         case file
         case url
@@ -104,31 +106,33 @@ struct CustomSourceImportSheet: View {
             // 令牌自绘分段：选中块 accentSoft 底 + accentInk 字（Theme
             // 约定「选中块一律用 accentSoft + accentInk」），轨道用
             // 中性 chip 叠层，深浅色外观都跟着主题走。
-            HStack(spacing: 2) {
-                ForEach(InputMode.allCases) { mode in
-                    Button {
-                        inputMode = mode
-                    } label: {
-                        Text(mode.title)
-                            .font(.system(size: Tokens.control,
-                                          weight: inputMode == mode ? .semibold : .regular))
-                            .foregroundStyle(inputMode == mode ? Theme.accentInk : Theme.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.radiusControl - 2)
-                                    .fill(inputMode == mode ? Theme.accentSoft : .clear)
-                            )
-                            .contentShape(Rectangle())
+            if Self.enableUrlImport {
+                HStack(spacing: 2) {
+                    ForEach(InputMode.allCases) { mode in
+                        Button {
+                            inputMode = mode
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: Tokens.control,
+                                              weight: inputMode == mode ? .semibold : .regular))
+                                .foregroundStyle(inputMode == mode ? Theme.accentInk : Theme.muted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: Theme.radiusControl - 2)
+                                        .fill(inputMode == mode ? Theme.accentSoft : .clear)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                        .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                    .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
                 }
+                .padding(2)
+                .background(Theme.chip, in: RoundedRectangle(cornerRadius: Theme.radiusControl))
+                .opacity(busy ? 0.5 : 1)
             }
-            .padding(2)
-            .background(Theme.chip, in: RoundedRectangle(cornerRadius: Theme.radiusControl))
-            .opacity(busy ? 0.5 : 1)
 
             if inputMode == .file {
                 VStack(alignment: .leading, spacing: 6) {
@@ -313,7 +317,17 @@ struct CustomSourceImportSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        if let last = state.settings.lastCustomSourceFolder,
+           !last.isEmpty,
+           FileManager.default.fileExists(atPath: last) {
+            panel.directoryURL = URL(fileURLWithPath: last, isDirectory: true)
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let folder = url.deletingLastPathComponent().path
+        if !folder.isEmpty, state.settings.lastCustomSourceFolder != folder {
+            state.settings.lastCustomSourceFolder = folder
+            state.settings.save()
+        }
         loadFile(url)
     }
 

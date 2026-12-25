@@ -183,7 +183,7 @@ class CategoryScreenAutoLoadUiTest {
             total = 200
             page = 1
             hasMore = true
-            loadedKey = "全部||added|true"
+            loadedKey = "全部|||added|true"
             watchedRevision = repo.watchedRevision
             loading = true
         }

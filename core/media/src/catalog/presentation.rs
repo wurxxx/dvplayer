@@ -293,6 +293,7 @@ impl Catalog {
             release_date: row.year.map(|year| format!("{year}-01-01")),
             status: None,
             backdrop_path: None,
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -350,7 +351,7 @@ impl Catalog {
             total,
             page: (page / page_size + 1) as i32,
             page_size: page_size as i32,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         }))
     }
 
@@ -393,7 +394,7 @@ impl Catalog {
             total,
             page: (page / limit.max(1) + 1) as i32,
             page_size: limit as i32,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         }
     }
 
@@ -496,6 +497,7 @@ impl Catalog {
             resolution: resolution_label(&row.name),
             audio_type: None,
             color_range: None,
+            next_item_id: None,
             play_item_id: Some(item_id(row.asset)),
             single_child_id: None,
             parent_id: if episode {

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -73,6 +74,11 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     private List<MediaLibraryDto> _visibleLibraries = new();
     /// <summary>最近一次首页数据；改名 / 排序后就地重建 sections，不再拉网络。</summary>
     private List<LibrarySnapshot> _lastSnapshots = new();
+    /// <summary>custom v2 栏目独立于普通库快照，成功空首页也保留这一状态。</summary>
+    private readonly List<HomeSectionDto> _customHomeSections = new();
+    private string? _customHomeSourceId;
+    /// <summary>自定义首页海报的并发上限：一次打完所有卡，站点限速时只会一起排队。</summary>
+    private static readonly SemaphoreSlim CustomPosterSlots = new(6, 6);
     private List<LibraryCardItem> _libraryCards = new();
     private List<LibraryCardItem> _serverLibraryCards = new();
     private List<LibraryCardItem> _cloudLibraryCards = new();
@@ -167,6 +173,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
     private string? _libraryId;
     private string _libraryTitle = "";
+    /// <summary>当前网格所属源；虚拟栏目列表没有 MediaLibraryDto，也靠它取 scoped filters。</summary>
+    private string? _librarySourceId;
 
     /// <summary>当前列表的父节点（媒体库或某个目录）。</summary>
     private string? _parentId;
@@ -205,6 +213,14 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
     private List<GenreDto> _genres = new();
     private string? _activeGenre;
+
+    private List<FilterDefinitionDto> _customFilters = new();
+    private readonly Dictionary<string, JsonElement> _customFilterValues = new();
+    private string? _customFilterScope;
+    private string? _customFiltersLoadedFor;
+    private int _customFilterVersion;
+    private string? _nextCursor;
+    private bool _cursorPaging;
 
     private int _page;
 
@@ -571,6 +587,15 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                        : sourceName
                        ?? services.Connections.FirstOrDefault(c => c.Ok)?.Name
                        ?? "媒体库";
+        var customSourceId = sourceOk && sourceId is not null &&
+                             sourceId != MainWindow.ScopeAll &&
+                             string.Equals(SourceKind(sourceId), "custom", StringComparison.OrdinalIgnoreCase)
+            ? sourceId
+            : null;
+        if (!string.Equals(_customHomeSourceId, customSourceId, StringComparison.Ordinal))
+        {
+            ClearCustomHome();
+        }
         StatusText.Text = "正在读取…";
 
         if (sourceName is not null && !sourceOk)
@@ -626,14 +651,15 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         // 先用上次的数据把首屏铺满（海报有磁盘缓存，秒开），再去拉实时数据。
         // 网盘账号首页不使用服务器快照；服务器快照也按当前来源过滤，避免
         // 旧页面写下的跨源 Hero / 库 / 记录在切换来源时串进来。
-        _snapshot = scopedCloud ? null : ReadSnapshot(sourceId);
+        _snapshot = scopedCloud || customSourceId is not null ? null : ReadSnapshot(sourceId);
         if (_snapshot is not null)
         {
             ApplySnapshot(_snapshot, sourceId);
             Trace("缓存首屏");
         }
 
-        var librariesResult = await Task.Run(core.Libraries).ConfigureAwait(true);
+        var librariesResult = await Task.Run(() => customSourceId is null
+            ? core.Libraries() : core.SourceLibraries(customSourceId)).ConfigureAwait(true);
         Trace($"libraries: {librariesResult.Data?.Count ?? 0} 个");
         if (version != _loadVersion || !IsVisible)
         {
@@ -657,6 +683,14 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             return;
         }
 
+        if (customSourceId is not null && librariesResult.Data.Count > 0 &&
+            librariesResult.Data.Any(l => string.Equals(l.Category, "live", StringComparison.OrdinalIgnoreCase)) &&
+            Window.GetWindow(this) is MainWindow main)
+        {
+            main.OpenLiveSource(this, customSourceId);
+            return;
+        }
+
         _libraries = librariesResult.Data.Where(l => l.Category != "cloud").ToList();
         if (sourceOk)
         {
@@ -670,12 +704,57 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             ? Visibility.Visible
             : Visibility.Collapsed;
 
+        var recordsTask = Task.Run(core.Records);
+        if (customSourceId is not null)
+        {
+            ApiResult<HomeFeedDto> home;
+            try
+            {
+                home = await Task.Run(() => core.CustomHome(customSourceId)).ConfigureAwait(true);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException
+                or BadImageFormatException or EntryPointNotFoundException)
+            {
+                home = ApiResult<HomeFeedDto>.Fail(ex.Message);
+            }
+            if (version != _loadVersion || !IsVisible)
+            {
+                return;
+            }
+
+            if (home.Ok && home.Data is not null)
+            {
+                _serverLibraryCards = BuildLibraryCards(_resolvedLibraries.Where(r =>
+                    !r.Hidden && r.Library.Category != "hidden"));
+                RebuildHomeLibraryCards();
+                var customSections = ApplyCustomHomeFeed(home.Data, customSourceId);
+                // 分类卡的拼贴封面用各栏目自己的条目：自定义源没有逐库预览页，
+                // 以前这里没有候选图，卡片就一直是渐变占位。
+                _artworkPages = BuildCustomHomeArtworkPages();
+                _ = ApplyLibraryArtworkAsync(_artworkPages);
+                // 海报逐行铺开，不等最后一张：首页先出来，图随后到。
+                _ = ApplyCustomHomePostersAsync(customSections, version);
+                var records = await recordsTask.ConfigureAwait(true);
+                if (version != _loadVersion || !IsVisible)
+                {
+                    return;
+                }
+                if (records.Ok && records.Data is not null)
+                {
+                    ApplyRecords(records.Data, sourceId, sourceOk);
+                }
+                return;
+            }
+
+            Trace("custom home 不可用，回退逐库预览");
+            ClearCustomHome();
+        }
+
         // 各库首页和播放记录同时发：记录不依赖库列表，没必要排在后面。
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致；
         // 不传排序时各家服务器默认值不一样（飞牛入库倒序、Emby 按名称），
         // nas 的飞牛库会跟飞牛源显示不一样。
         var addedQuery = new ListQuery { Sort = "added", Descending = true };
-        var recordsTask = Task.Run(core.Records);
         // hidden 分类只用于分类筛选，不是首页栏目；放首页会多打
         // 一整批慢请求，还在「我的媒体」里占位。仍保留在库菜单里按需进入。
         var homeLibraries = _visibleLibraries
@@ -889,9 +968,246 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         _serverLibraryCards = BuildLibraryCards(_resolvedLibraries.Where(r => !r.Hidden));
         RebuildHomeLibraryCards();
         _ = ApplyLibraryArtworkAsync(_artworkPages);
+        if (_customHomeSourceId is not null)
+        {
+            return;
+        }
         var visibleIds = _visibleLibraries.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
         var pages = _lastSnapshots.Where(p => visibleIds.Contains(p.Library.Id)).ToList();
         ApplySections(BuildSections(pages, _resolvedLibraries));
+    }
+
+    private void ClearCustomHome()
+    {
+        _customHomeSourceId = null;
+        _customHomeSections.Clear();
+    }
+
+    /// <summary>栏目「更多」按 moreId + moreTarget 分派；旧核心缺少 moreTarget 时走原规则。</summary>
+    private SectionMoreAction? ResolveSectionMore(HomeSectionDto section, string sourceId)
+    {
+        var decision = HomeSectionMoreResolver.Resolve(
+            section, sourceId, _libraries, _resolvedLibraries);
+        return decision is null
+            ? null
+            : new SectionMoreAction(
+                decision.Id,
+                decision.Kind == HomeSectionMoreKind.List,
+                decision.Title,
+                decision.SourceId);
+    }
+
+    private List<LibrarySection> BuildCustomSections(IReadOnlyList<HomeSectionDto> sections)
+    {
+        var sourceId = _customHomeSourceId ?? "";
+        return sections.Select(section => new LibrarySection
+        {
+            Id = section.Id,
+            Title = MediaText.Clean(section.Title),
+            CountLabel = HomeLibraryConfig.CountLabel(section.ItemCount),
+            MoreAction = ResolveSectionMore(section, sourceId),
+            Items = new ObservableCollection<ItemCard>(
+                section.Items.Select(i => ToCard(i, showWatchedBadge: true))),
+        }).ToList();
+    }
+
+    private List<LibrarySection> ApplyCustomHomeFeed(HomeFeedDto feed, string sourceId)
+    {
+        _customHomeSourceId = sourceId;
+        _customHomeSections.Clear();
+        _customHomeSections.AddRange(feed.Sections);
+        _lastSnapshots.Clear();
+        _artworkPages.Clear();
+
+        var sections = BuildCustomSections(_customHomeSections);
+        ApplySections(sections);
+        ApplyCustomHero(_customHomeSections);
+        StatusText.Text = "";
+        return sections;
+    }
+
+    /// <summary>详情返回时保留栏目和 Hero，只替换仍相同栏目的条目。</summary>
+    private List<LibrarySection> RefreshCustomHomeFeed(HomeFeedDto feed, string sourceId)
+    {
+        _customHomeSections.Clear();
+        _customHomeSections.AddRange(feed.Sections);
+        _lastSnapshots.Clear();
+        _artworkPages.Clear();
+
+        var freshSections = BuildCustomSections(_customHomeSections);
+        var canMerge = _customHomeSourceId == sourceId &&
+            _sections.Count == freshSections.Count;
+        for (var i = 0; canMerge && i < freshSections.Count; i++)
+        {
+            canMerge = _sections[i].Id == freshSections[i].Id &&
+                _sections[i].Title == freshSections[i].Title &&
+                _sections[i].MoreAction == freshSections[i].MoreAction &&
+                _sections[i].CountLabel == freshSections[i].CountLabel;
+        }
+
+        if (!canMerge)
+        {
+            _customHomeSourceId = sourceId;
+            ApplySections(freshSections);
+            StatusText.Text = "";
+            return freshSections;
+        }
+
+        for (var i = 0; i < freshSections.Count; i++)
+        {
+            var items = _sections[i].Items;
+            items.Clear();
+            foreach (var card in freshSections[i].Items)
+            {
+                items.Add(card);
+            }
+        }
+        StatusText.Text = "";
+        return _sections;
+    }
+
+    private void ApplyCustomHero(IReadOnlyList<HomeSectionDto> sections)
+    {
+        _heroTimer.Stop();
+        _heroPool.Clear();
+        _heroIndex = 0;
+        var items = sections.SelectMany(s => s.Items)
+            .Where(i => !string.IsNullOrWhiteSpace(i.PosterPath) ||
+                        !string.IsNullOrWhiteSpace(i.BackdropPath))
+            .OrderBy(_ => Random.Shared.Next())
+            .ToList();
+        _heroPool.AddRange(HeroSpread(items, i => i.SourceId, i => i.Title, HeroPoolSize)
+            .Select(i => ToHeroFromItem(i) with
+            {
+                BackdropPath = i.BackdropPath,
+                Overview = i.Overview ?? "",
+            }));
+
+        if (_heroPool.Count > 0)
+        {
+            _ = ShowHeroAsync(0);
+            return;
+        }
+
+        HeroTitle.Text = "暂无首页内容";
+        HeroMeta.Text = "";
+        HeroOverview.Text = "";
+        HeroChips.ItemsSource = null;
+        HeroChips.Visibility = Visibility.Collapsed;
+        HeroDots.ItemsSource = null;
+        HeroDots.Visibility = Visibility.Collapsed;
+        HeroPrev.Visibility = Visibility.Collapsed;
+        HeroNext.Visibility = Visibility.Collapsed;
+        HideHeroExtras();
+        HeroFit.Visibility = Visibility.Collapsed;
+        HeroBlur.Visibility = Visibility.Collapsed;
+        HeroPoster.Visibility = Visibility.Collapsed;
+        HeroFade.Visibility = Visibility.Collapsed;
+        HeroNeutral.Visibility = Visibility.Visible;
+        CurrentHeroBackdrop = null;
+        HeroBackdropChanged?.Invoke(null);
+    }
+
+    /// <summary>
+    /// 自定义首页海报：逐行、限并发地铺。以前是一次 <c>Task.WhenAll</c> 打完所有卡，
+    /// 站点限速时整页要等最慢的那张；现在首屏几行先到，后面的行依次补。
+    /// </summary>
+    private async Task ApplyCustomHomePostersAsync(IReadOnlyList<LibrarySection> sections, int version)
+    {
+        try
+        {
+            foreach (var section in sections)
+            {
+                if (version != _loadVersion || !IsVisible)
+                {
+                    return;
+                }
+
+                await Task.WhenAll(section.Items.Select(card => LoadCustomPosterAsync(card, version))).ConfigureAwait(true);
+            }
+        }
+        catch (Exception ex)
+        {
+            // 海报失败只留渐变占位，不影响首页其余部分。
+            Services.Trace.Write("custom home posters " + ex.GetType().Name);
+        }
+    }
+
+    private async Task LoadCustomPosterAsync(ItemCard card, int version)
+    {
+        await CustomPosterSlots.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (version != _loadVersion || !IsVisible)
+            {
+                return;
+            }
+
+            await card.ApplyPosterAsync(card.PosterPath).ConfigureAwait(true);
+        }
+        finally
+        {
+            CustomPosterSlots.Release();
+        }
+    }
+
+    /// <summary>
+    /// 自定义源的库卡封面候选：栏目和库一一对应时，用这一栏的条目拼贴。
+    /// 自定义源没有逐库预览页，这里不给候选，分类卡就只有渐变占位。
+    /// </summary>
+    private List<LibrarySnapshot> BuildCustomHomeArtworkPages()
+    {
+        var pages = new List<LibrarySnapshot>();
+        foreach (var section in _customHomeSections)
+        {
+            if (!string.Equals(section.MoreTarget, "list", StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(section.MoreId) || section.Items.Count == 0)
+            {
+                continue;
+            }
+
+            var library = _libraries.FirstOrDefault(l => l.Id == section.MoreId);
+            if (library is null || pages.Any(page => page.Library.Id == library.Id))
+            {
+                continue;
+            }
+
+            pages.Add(new LibrarySnapshot { Library = library, Items = section.Items.ToList() });
+        }
+
+        return pages;
+    }
+
+    private async Task RefreshCustomHomeAsync(MediaCore core, string sourceId, int version)
+    {
+        var services = AppServices.Instance;
+        if (services.Settings.LastSourceId != sourceId ||
+            !services.Connections.Any(c => c.Id == sourceId && c.Ok) ||
+            !string.Equals(SourceKind(sourceId), "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ApiResult<HomeFeedDto> home;
+        try
+        {
+            home = await Task.Run(() => core.CustomHome(sourceId)).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException
+            or BadImageFormatException or EntryPointNotFoundException)
+        {
+            home = ApiResult<HomeFeedDto>.Fail(ex.Message);
+        }
+        if (version != _loadVersion || !IsVisible || _customHomeSourceId != sourceId ||
+            !home.Ok || home.Data is null)
+        {
+            return;
+        }
+
+        var sections = RefreshCustomHomeFeed(home.Data, sourceId);
+        _artworkPages = BuildCustomHomeArtworkPages();
+        _ = ApplyLibraryArtworkAsync(_artworkPages);
+        await ApplyCustomHomePostersAsync(sections, version).ConfigureAwait(true);
     }
 
     private string SourceNameFor(string sourceId) =>
@@ -927,13 +1243,18 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         return items.Select(item =>
         {
             var library = item.Library;
+            var label = duplicated.Contains(library.Id) ? SourceNameFor(library.SourceId) : "";
+            if (library.ItemCount is >= 0)
+            {
+                label = label.Length == 0 ? $"{library.ItemCount} 条" : $"{label} · {library.ItemCount} 条";
+            }
             var card = new LibraryCardItem
             {
                 Id = library.Id,
                 SourceId = library.SourceId,
                 Title = item.Title,
                 // 空串也占住这一行（xaml 里 MinHeight），同一行卡片底部才齐平。
-                SourceLabel = duplicated.Contains(library.Id) ? SourceNameFor(library.SourceId) : "",
+                SourceLabel = label,
                 Initial = Palette.InitialOf(item.Title),
                 PosterPath = library.PosterPath,
             };
@@ -1129,8 +1450,12 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                 Id = page.Library.Id,
                 Title = titles.GetValueOrDefault(page.Library.Id)
                         ?? MediaText.Clean(page.Library.Title),
-                CountLabel = page.Total?.ToString() ?? "",
-                Items = page.Items.Select(i => ToCard(i, showWatchedBadge: true)).ToList(),
+                MoreAction = new SectionMoreAction(page.Library.Id, IsLibrary: true),
+                CountLabel = HomeLibraryConfig.CountLabel(page.Library.ItemCount ??
+                    (string.Equals(SourceKind(page.Library.SourceId), "custom", StringComparison.OrdinalIgnoreCase)
+                        ? null : page.Total)),
+                Items = new ObservableCollection<ItemCard>(
+                    page.Items.Select(i => ToCard(i, showWatchedBadge: true))),
             });
 
             // 「我的媒体」用最近入库的三张海报拼图，和列表顺序一致。
@@ -1363,6 +1688,10 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>把上次的首页贴上去，不等网络。</summary>
     private void ApplySnapshot(HomeSnapshot snapshot, string? expectedSource)
     {
+        if (_customHomeSourceId is not null)
+        {
+            return;
+        }
         var allSource = string.IsNullOrEmpty(expectedSource) || expectedSource == MainWindow.ScopeAll;
         var pages = snapshot.Pages
             .Where(p => p.Library.Category is not ("cloud" or "hidden") &&
@@ -2542,10 +2871,18 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
     private async void OnSectionMoreClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string id })
+        if (sender is not Button { Tag: SectionMoreAction action })
         {
-            await ShowLibraryAsync(id).ConfigureAwait(true);
+            return;
         }
+
+        if (action.IsLibrary)
+        {
+            await ShowLibraryAsync(action.Id, action.Title, action.SourceId).ConfigureAwait(true);
+            return;
+        }
+
+        NavigationService?.Navigate(new SeriesPage(action.Id));
     }
 
     private void OnContinueMoreClick(object sender, RoutedEventArgs e) =>
@@ -2991,12 +3328,23 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
     // —— 库内网格（原视图） ——
 
-    private async Task ShowLibraryAsync(string libraryId)
+    private async Task ShowLibraryAsync(string libraryId, string? title = null, string? sourceId = null)
     {
-        var library = _libraries.FirstOrDefault(l => l.Id == libraryId);
+        var library = _libraries.FirstOrDefault(l =>
+            l.Id == libraryId &&
+            (sourceId is null || string.Equals(l.SourceId, sourceId, StringComparison.Ordinal)));
+        var virtualList = library is null;
         if (library is null)
         {
-            return;
+            // 显式 list 可以指向未枚举成真实库的不透明 ID。只在这里传上下文，
+            // 不把虚拟列表塞进 _libraries，避免污染首页、隐藏设置和库缓存。
+            if (string.IsNullOrWhiteSpace(sourceId))
+            {
+                return;
+            }
+
+            var virtualTitle = string.IsNullOrWhiteSpace(title) ? libraryId : title!;
+            library = new MediaLibraryDto(libraryId, virtualTitle, sourceId!, null, "custom");
         }
 
         if (library.Category == "cloud")
@@ -3009,10 +3357,13 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             return;
         }
 
-        LibraryBar.ItemsSource = _visibleLibraries
-            .Select(l => new LibraryChip(l.Id, DisplayTitle(l.Id), l.Id == libraryId))
-            .ToList();
-        LibraryScroll.Visibility = _visibleLibraries.Count > 1
+        var chips = virtualList
+            ? new List<LibraryChip> { new(library.Id, library.Title, true) }
+            : _visibleLibraries
+                .Select(l => new LibraryChip(l.Id, DisplayTitle(l.Id), l.Id == libraryId))
+                .ToList();
+        LibraryBar.ItemsSource = chips;
+        LibraryScroll.Visibility = !virtualList && chips.Count > 1
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -3023,16 +3374,17 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         BrowseRoot.Visibility = Visibility.Visible;
         UpdateTopBar();
 
-        var title = DisplayTitle(library.Id);
+        var displayTitle = virtualList ? library.Title : DisplayTitle(library.Id);
         _libraryId = library.Id;
-        _libraryTitle = title;
-        BrowseTitle.Text = title;
+        _libraryTitle = displayTitle;
+        _librarySourceId = library.SourceId;
+        BrowseTitle.Text = displayTitle;
         _stack.Clear();
         _genres.Clear();
         _activeGenre = null;
         GenreBar.ItemsSource = null;
 
-        await LoadAsync(library.Id, title, children: false).ConfigureAwait(true);
+        await LoadAsync(library.Id, displayTitle, children: false).ConfigureAwait(true);
     }
 
     private async void OnChipClick(object sender, MouseButtonEventArgs e)
@@ -3060,6 +3412,10 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         var active = chips.FirstOrDefault(c => c.Id == id);
         _libraryId = id;
         _libraryTitle = active?.Title ?? "";
+        if (chips.Count > 1)
+        {
+            _librarySourceId = _libraries.FirstOrDefault(l => l.Id == id)?.SourceId ?? _librarySourceId;
+        }
         BrowseTitle.Text = _libraryTitle;
         _stack.Clear();
         _genres.Clear();
@@ -3407,6 +3763,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             return;
         }
 
+        var version = ResetBrowse();
         _parentId = parentId;
         _childrenMode = children;
         // 标题跟随当前层：进目录 / 返回 / 切库都靠这一行刷新顶栏与面包屑，
@@ -3414,20 +3771,42 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         BrowseTitle.Text = title;
         UpdateBreadcrumb();
 
+        await PrepareCustomFiltersAsync(parentId, children).ConfigureAwait(true);
         if (CategoryKey == "genre")
         {
             await EnsureGenresAsync().ConfigureAwait(true);
         }
 
-        await ReloadBrowseAsync().ConfigureAwait(true);
+        if (version == _browseVersion)
+        {
+            _hasMore = true;
+        }
+        await LoadPageAsync(version).ConfigureAwait(true);
     }
 
     /// <summary>换类别 / 排序后从头拉第一页。</summary>
     private async Task ReloadBrowseAsync()
     {
+        var version = ResetBrowse();
+        if (!_childrenMode && _parentId is not null)
+        {
+            // 上游筛选变化会改变下游可选项；在取列表前刷新定义，旧请求用版本号失效。
+            await PrepareCustomFiltersAsync(_parentId, _childrenMode).ConfigureAwait(true);
+        }
+        if (version == _browseVersion)
+        {
+            _hasMore = true;
+        }
+        await LoadPageAsync(version).ConfigureAwait(true);
+    }
+
+    private int ResetBrowse()
+    {
         var version = ++_browseVersion;
         _page = 1;
-        _hasMore = true;
+        _nextCursor = null;
+        _cursorPaging = false;
+        _hasMore = false;
         _loadingPage = false;
         _retryAfter = DateTime.MinValue;
         _pageRetries = 0;
@@ -3438,8 +3817,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         BrowseStatus.Text = "正在加载…";
         BrowseFooter.Text = "";
         ItemGrid.ItemsSource = _visible;
-
-        await LoadPageAsync(version).ConfigureAwait(true);
+        return version;
     }
 
     /// <summary>
@@ -3459,6 +3837,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         var parentId = _parentId;
         var children = _childrenMode;
         var query = BuildQuery();
+        var hadMultiplePages = _allCards.Count > _firstPageCount;
+        var preserveEndCursor = hadMultiplePages && _cursorPaging;
         var offset = BrowseScroll.VerticalOffset;
 
         // 清空 / 重建列表时 ScrollViewer 的 extent 会短暂变小，看起来像「滚到了底」。
@@ -3483,7 +3863,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
             var first = result.Data.Items.Select(i => ToCard(i, showWatchedBadge: true)).ToList();
             var fresh = new List<ItemCard>(_allCards);
-            if (fresh.Count <= first.Count)
+            var replacesAll = fresh.Count <= first.Count;
+            if (replacesAll)
             {
                 fresh = first;
             }
@@ -3499,9 +3880,20 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             _allCards = fresh;
             _knownTotal = result.Data.KnownTotal;
             var known = _knownTotal;
-            _hasMore = fresh.Count > 0 && result.Data.More &&
-                       (!known.HasValue || fresh.Count < known.Value) &&
-                       fresh.Count < MaxBrowseCards;
+            if (preserveEndCursor && !replacesAll)
+            {
+                // 后续页还在界面上：续页只能接着末页游标，不能用刚刷新的第一页覆盖。
+                _hasMore = _hasMore && fresh.Count < MaxBrowseCards &&
+                           (!known.HasValue || fresh.Count < known.Value);
+            }
+            else
+            {
+                _nextCursor = result.Data.NextCursor;
+                _cursorPaging = result.Data.NextCursor is not null;
+                _hasMore = fresh.Count > 0 && result.Data.More &&
+                           (!known.HasValue || fresh.Count < known.Value) &&
+                           fresh.Count < MaxBrowseCards;
+            }
             _visible.Clear();
             AppendVisible(fresh);
             UpdateBrowseStatus();
@@ -3541,13 +3933,19 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             return;
         }
 
+        var version = _loadVersion;
+        if (_customHomeSourceId is { } customSourceId)
+        {
+            await RefreshCustomHomeAsync(core, customSourceId, version).ConfigureAwait(true);
+            return;
+        }
+
         var libraries = _visibleLibraries.Where(l => l.Category != "cloud").ToList();
         if (libraries.Count == 0)
         {
             return;
         }
 
-        var version = _loadVersion;
         // 与首屏同款查询：按添加时间倒序，每库一页（PreviewPerLibrary 条）。
         var addedQuery = new ListQuery { Sort = "added", Descending = true };
 
@@ -3623,7 +4021,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>拉下一页并追加到列表末尾；滚到底由 OnBrowseScroll 触发。</summary>
     private async Task LoadPageAsync(int version)
     {
-        if (_loadingPage || !_hasMore || _parentId is null || !AppServices.Instance.IsConnected)
+        if (version != _browseVersion || _loadingPage || !_hasMore ||
+            _parentId is null || !AppServices.Instance.IsConnected)
         {
             return;
         }
@@ -3641,7 +4040,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         var page = _page;
         var parentId = _parentId;
         var children = _childrenMode;
-        var query = BuildQuery();
+        var query = BuildQuery() with { Cursor = _nextCursor };
+        var requestCursor = query.Cursor;
         var core = AppServices.Instance.Core!;
 
         try
@@ -3674,6 +4074,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             {
                 _firstPageCount = cards.Count;
             }
+            _nextCursor = result.Data.NextCursor;
+            _cursorPaging = _cursorPaging || requestCursor is not null || _nextCursor is not null;
             _page = page + 1;
             _knownTotal = result.Data.KnownTotal;
             _allCards.AddRange(cards);
@@ -3879,7 +4281,294 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         Genre = CategoryKey == "genre" ? _activeGenre : null,
         Sort = _sortField,
         Descending = _sortDescending,
+        Filters = !_childrenMode && _customFilterScope is not null
+            ? new Dictionary<string, JsonElement>(_customFilterValues)
+            : new Dictionary<string, JsonElement>(),
     };
+
+    private string? CustomSourceIdForLibrary(string libraryId)
+    {
+        var sourceId = _libraries.FirstOrDefault(l => l.Id == libraryId)?.SourceId;
+        // 虚拟列表没有可查的 MediaLibraryDto；当前网格的源上下文由 ShowLibraryAsync 传入。
+        if (string.Equals(libraryId, _libraryId, StringComparison.Ordinal) &&
+            _librarySourceId is not null)
+        {
+            sourceId = _librarySourceId;
+        }
+
+        return sourceId is not null && string.Equals(
+            SourceKind(sourceId), "custom", StringComparison.OrdinalIgnoreCase)
+            ? sourceId
+            : null;
+    }
+
+    private async Task PrepareCustomFiltersAsync(string parentId, bool children)
+    {
+        // scopeId 必须是核心可路由的限定 ID（虚拟列表的 moreId 也是如此），
+        // 不能自行拼成 sourceId|parentId；保留原有「仅根网格」筛选行为。
+        var sourceId = !children && string.Equals(parentId, _libraryId, StringComparison.Ordinal)
+            ? CustomSourceIdForLibrary(parentId)
+            : null;
+        var scope = sourceId is null ? null : sourceId + "|" + parentId + "|" + CategoryKey;
+        if (children)
+        {
+            // 进目录只暂停根网格筛选，保留选择供返回时继续使用，并使旧请求失效。
+            _customFiltersLoadedFor = null;
+            _customFilterVersion++;
+            CustomFiltersPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (scope is null)
+        {
+            // 只有离开自定义源根网格才清理；进目录已在上面返回。
+            if (_customFilterScope is not null)
+            {
+                _customFilterScope = null;
+                _customFiltersLoadedFor = null;
+                _customFilters = new List<FilterDefinitionDto>();
+                _customFilterValues.Clear();
+                _customFilterVersion++;
+                RenderCustomFilters();
+            }
+            return;
+        }
+
+        if (!string.Equals(_customFilterScope, scope, StringComparison.Ordinal))
+        {
+            _customFilterScope = scope;
+            _customFiltersLoadedFor = null;
+            _customFilters = new List<FilterDefinitionDto>();
+            _customFilterValues.Clear();
+            _customFilterVersion++;
+            RenderCustomFilters();
+        }
+
+        if (AppServices.Instance.Core is not { } core)
+        {
+            return;
+        }
+
+        // 只有上游键变化才重取定义；下游自身选择只重拉列表，避免无谓往返。
+        var requestKey = scope + "|" + UpstreamCustomFilterFingerprint();
+        if (_customFiltersLoadedFor == requestKey)
+        {
+            return;
+        }
+
+        _customFiltersLoadedFor = requestKey;
+        var requestVersion = ++_customFilterVersion;
+        var query = BuildQuery();
+        ApiResult<List<FilterDefinitionDto>> result;
+        try
+        {
+            result = await Task.Run(() => core.CustomFilters(sourceId!, parentId, query))
+                .ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException
+            or BadImageFormatException or EntryPointNotFoundException)
+        {
+            // 核心旧版本没有新入口、或重连时核心已释放：筛选能力缺失不阻断浏览。
+            if (requestVersion == _customFilterVersion)
+            {
+                _customFiltersLoadedFor = null;
+            }
+            return;
+        }
+
+        if (requestVersion != _customFilterVersion || scope != _customFilterScope ||
+            requestKey != _customFiltersLoadedFor)
+        {
+            return;
+        }
+
+        if (result.Ok && result.Data is not null)
+        {
+            _customFilters = result.Data;
+            PruneCustomFilterSelections();
+        }
+        // 失败、空定义都只影响筛选面板，列表仍按当前条件加载。
+        RenderCustomFilters();
+    }
+
+    private string UpstreamCustomFilterFingerprint()
+    {
+        var upstreamKeys = _customFilters
+            .Where(filter => filter.DependsOn is not null)
+            .Select(filter => filter.DependsOn!)
+            .ToHashSet(StringComparer.Ordinal);
+        return string.Join(",", _customFilterValues
+            .Where(pair => upstreamKeys.Contains(pair.Key))
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => pair.Key + "=" + pair.Value.GetRawText()));
+    }
+
+    private void PruneCustomFilterSelections()
+    {
+        var keys = _customFilters.Select(filter => filter.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _customFilterValues.Keys.Where(key => !keys.Contains(key)).ToList())
+        {
+            _customFilterValues.Remove(key);
+        }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var filter in _customFilters)
+            {
+                if (filter.DependsOn is not null &&
+                    !_customFilterValues.ContainsKey(filter.DependsOn) &&
+                    _customFilterValues.Remove(filter.Key))
+                {
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    private List<string> SelectedCustomFilterValues(string key)
+    {
+        var values = new List<string>();
+        if (!_customFilterValues.TryGetValue(key, out var value))
+        {
+            return values;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            if (value.GetString() is { } text)
+            {
+                values.Add(text);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } text)
+                {
+                    values.Add(text);
+                }
+            }
+        }
+        return values;
+    }
+
+    private void SelectCustomFilter(FilterDefinitionDto definition, string value)
+    {
+        var current = SelectedCustomFilterValues(definition.Key);
+        JsonElement? nextValue;
+        if (string.Equals(definition.Type, "multi", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!current.Remove(value))
+            {
+                current.Add(value);
+            }
+            nextValue = current.Count == 0 ? null : JsonSerializer.SerializeToElement(current);
+        }
+        else
+        {
+            nextValue = current.Count == 1 && current[0] == value
+                ? null
+                : JsonSerializer.SerializeToElement(value);
+        }
+
+        if (nextValue is { } selected)
+        {
+            _customFilterValues[definition.Key] = selected;
+        }
+        else
+        {
+            _customFilterValues.Remove(definition.Key);
+        }
+
+        // 上游只要变化，整条下游链都失效；visited 防止错误定义形成循环。
+        var pending = new Queue<string>();
+        var visited = new HashSet<string> { definition.Key };
+        pending.Enqueue(definition.Key);
+        while (pending.Count > 0)
+        {
+            var parent = pending.Dequeue();
+            foreach (var child in _customFilters.Where(f => f.DependsOn == parent))
+            {
+                if (!visited.Add(child.Key))
+                {
+                    continue;
+                }
+                _customFilterValues.Remove(child.Key);
+                pending.Enqueue(child.Key);
+            }
+        }
+        _nextCursor = null;
+    }
+
+    private void RenderCustomFilters()
+    {
+        CustomFiltersPanel.Children.Clear();
+        var any = false;
+        foreach (var definition in _customFilters)
+        {
+            if (definition.DependsOn is { } dependency &&
+                !_customFilterValues.ContainsKey(dependency))
+            {
+                continue;
+            }
+
+            any = true;
+            var group = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var label = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(definition.Label) ? definition.Key : definition.Label,
+                Margin = new Thickness(0, 0, 0, 4),
+            };
+            label.SetResourceReference(TextBlock.FontSizeProperty, "TokenTypeCaption");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            group.Children.Add(label);
+
+            var options = new WrapPanel();
+            var selected = SelectedCustomFilterValues(definition.Key);
+            foreach (var option in definition.Options)
+            {
+                var active = selected.Contains(option.Value);
+                var chip = new Border
+                {
+                    Tag = new CustomFilterChip(definition, option.Value),
+                    Cursor = Cursors.Hand,
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(12, 6, 12, 6),
+                    Margin = new Thickness(0, 0, 8, 6),
+                };
+                chip.SetResourceReference(Border.BackgroundProperty,
+                    active ? "AccentSoftBrush" : "SurfaceBrush");
+                chip.MouseLeftButtonUp += OnCustomFilterClick;
+                var text = new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(option.Label) ? option.Value : option.Label,
+                    FontSize = 13.5,
+                };
+                text.SetResourceReference(TextBlock.ForegroundProperty,
+                    active ? "AccentInkBrush" : "MutedBrush");
+                chip.Child = text;
+                options.Children.Add(chip);
+            }
+            group.Children.Add(options);
+            CustomFiltersPanel.Children.Add(group);
+        }
+        CustomFiltersPanel.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnCustomFilterClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Border { Tag: CustomFilterChip chip })
+        {
+            return;
+        }
+
+        SelectCustomFilter(chip.Definition, chip.Value);
+        RenderCustomFilters();
+        await ReloadBrowseAsync().ConfigureAwait(true);
+    }
 
     private async void OnCategoryChanged(object sender, RoutedEventArgs e)
     {
@@ -4155,6 +4844,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         return card;
     }
 
+    private sealed record CustomFilterChip(FilterDefinitionDto Definition, string Value);
+
     private sealed class GenreChip
     {
         public GenreChip(string id, string title, bool active)
@@ -4380,11 +5071,19 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         public int? Total { get; set; }
     }
 
+    /// <summary>栏目「更多」的分派结果：构建栏目时确定，点击时不再猜类型。</summary>
+    private sealed record SectionMoreAction(
+        string Id, bool IsLibrary, string? Title = null, string? SourceId = null);
+
     private sealed class LibrarySection
     {
         public string Id { get; init; } = "";
         public string Title { get; init; } = "";
+        public SectionMoreAction? MoreAction { get; init; }
+        public Visibility MoreVisibility => MoreAction is null
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         public string CountLabel { get; init; } = "";
-        public List<ItemCard> Items { get; init; } = new();
+        public ObservableCollection<ItemCard> Items { get; init; } = new();
     }
 }

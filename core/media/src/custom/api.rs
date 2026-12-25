@@ -89,14 +89,14 @@ pub fn call(op: &str, payload: &str, key: Option<&str>) -> Result<Value> {
         }
         "listAssets" => {
             let data_dir = data_dir_of(&value)?;
-            let assets: Vec<Value> = store::list_assets(&data_dir)
+            let assets: Vec<Value> = store::list_assets(&data_dir)?
                 .into_iter()
                 .map(|m| store::public_manifest(&m))
                 .collect();
             Ok(json!({ "assets": assets }))
         }
         "exportCustomSources" => export_custom_sources(&value),
-        "applyCustomSources" => apply_custom_sources(&value),
+        "applyCustomSources" => apply_custom_sources(&value, key.as_ref()),
         "diagnostics" => diagnostics(&value),
         "generateKey" => Ok(json!({ "key": crypto::generate_key_b64()? })),
         _ => Err(MediaError::Custom {
@@ -289,7 +289,7 @@ fn preview(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
             preview["locked"] = json!(false);
             preview["encrypted"] = json!(analysis.manifest.encrypted);
             preview["signaturePresent"] = json!(analysis.signature_present);
-            let duplicates: Vec<Value> = store::list_assets(&data_dir)
+            let duplicates: Vec<Value> = store::list_assets(&data_dir)?
                 .into_iter()
                 .filter(|asset| asset.fingerprint == analysis.manifest.fingerprint)
                 .map(|asset| json!({ "assetId": asset.asset_id, "displayName": asset.display_name }))
@@ -573,6 +573,7 @@ fn probe_payload(
         "dvplayer" => {
             let registered = js::inspect_registration(source_bytes, js::REGISTER_TIMEOUT)?;
             let definition = dvplayer::parse_definition(&registered.definition)?;
+            definition.ensure_supported()?;
             let state = Arc::new(Mutex::new(InstanceState::default()));
             let script = JsInstance::new(js::ScriptKind::DvPlayer, source_bytes.to_vec(), state.clone());
             script.ensure_started()?;
@@ -640,6 +641,13 @@ fn confirm(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
     let (meta, package) = store::read_stage(&data_dir, stage_id)?;
     let source_bytes = stage_source_bytes(&meta, &package, key)?;
     let mut manifest = meta.manifest.clone();
+    if manifest.format == "dvplayer" && !format::can_confirm(&manifest) {
+        return Err(MediaError::Custom {
+            code: "UNSUPPORTED".into(),
+            message: "自定义源协议版本或必需能力不受支持，仅可预览".into(),
+            retryable: false,
+        });
+    }
     let settings_map = value.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
     let settings = format::validate_settings(&manifest.settings_fields, &settings_map)?;
     let allow_http_confirmed = value.get("allowHttpConfirmed").and_then(Value::as_bool).unwrap_or(false)
@@ -845,15 +853,11 @@ fn confirm(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
     let asset_id = new_asset_id();
     manifest.asset_id = asset_id.clone();
     manifest.previous_fingerprint = None;
-    let asset_dir = store::asset_dir(&data_dir, &asset_id);
-    store::ensure_private_dir(&asset_dir)?;
-    if let Err(err) = store::write_atomic(&store::package_path(&data_dir, &asset_id), &package) {
-        let _ = std::fs::remove_dir_all(&asset_dir);
-        return Err(err);
-    }
-    if let Err(err) = store::write_manifest(&data_dir, &manifest) {
-        let _ = std::fs::remove_dir_all(&asset_dir);
-        return Err(err);
+    store::replace_asset(&data_dir, &asset_id, &manifest, &package)?;
+    if manifest.encrypted {
+        if let Some(key_text) = key {
+            crate::custom::source::register_unlocked_key(&asset_id, key_text.as_str());
+        }
     }
 
     let mut state = InstanceState::default();
@@ -864,7 +868,7 @@ fn confirm(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
     state.default_site = state.enabled_sites.first().cloned();
     state.last_accessed_ms = store::now_ms();
     if let Err(err) = store::save_state(&data_dir, &source_id, &state) {
-        let _ = std::fs::remove_dir_all(&asset_dir);
+        let _ = store::remove_asset(&data_dir, &asset_id);
         return Err(err);
     }
     store::bind_instance_asset(&data_dir, &source_id, &asset_id)?;
@@ -1202,6 +1206,13 @@ fn refresh(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
     let mut new_manifest = analysis.manifest;
     new_manifest.asset_id = old_manifest.asset_id.clone();
     new_manifest.display_name = old_manifest.display_name.clone();
+    if new_manifest.format == "dvplayer" && !format::can_confirm(&new_manifest) {
+        return Err(MediaError::Custom {
+            code: "UNSUPPORTED".into(),
+            message: "新版本协议或必需能力不受支持，已保留原源".into(),
+            retryable: false,
+        });
+    }
     let changes = diff_manifests(&old_manifest, &new_manifest);
     let confirm_changes = value.get("confirmChanges").and_then(Value::as_bool).unwrap_or(false);
     if !changes.is_empty() && !confirm_changes {
@@ -1276,15 +1287,8 @@ fn refresh(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
         }
     }
     new_manifest.previous_fingerprint = Some(old_manifest.fingerprint.clone());
-    // 原子替换：先保存新包再换 manifest；失败回滚旧包。
-    store::write_package(&data_dir, &asset_id, &analysis.package)?;
-    if let Err(err) = store::write_manifest(&data_dir, &new_manifest) {
-        let prev = store::asset_dir(&data_dir, &asset_id).join("package.prev");
-        if prev.exists() {
-            let _ = std::fs::copy(&prev, store::package_path(&data_dir, &asset_id));
-        }
-        return Err(err);
-    }
+    // 新包与 manifest 一起切换；失败时保留完整的旧目录。
+    store::replace_asset(&data_dir, &asset_id, &new_manifest, &analysis.package)?;
     Ok(json!({
         "upToDate": false,
         "updated": true,
@@ -1303,14 +1307,34 @@ fn diff_manifests(old: &AssetManifest, new: &AssetManifest) -> Vec<String> {
     if old.display_name != new.display_name || old.version != new.version {
         changes.push("名称或版本已变化".to_string());
     }
-    for domain in &new.permissions.domains {
-        if !old.permissions.domains.iter().any(|d| d.eq_ignore_ascii_case(domain)) {
-            changes.push(format!("新增域名权限：{domain}"));
+    if old.format != new.format || old.definition_id != new.definition_id {
+        changes.push("来源标识或格式已变化，请确认是否要替换原源".into());
+    }
+    if old.author != new.author {
+        changes.push("来源声明的发布者已变化，无法据此验证作者身份".into());
+    }
+    if (old.schema, old.revision) != (new.schema, new.revision) {
+        changes.push(format!("协议版本已变化：{}.{} → {}.{}", old.schema, old.revision, new.schema, new.revision));
+    }
+    for (label, previous, current) in [
+        ("域名", &old.permissions.domains, &new.permissions.domains),
+        ("媒体域名", &old.permissions.media_domains, &new.permissions.media_domains),
+        ("图片域名", &old.permissions.image_domains, &new.permissions.image_domains),
+    ] {
+        for domain in current {
+            if !previous.iter().any(|d| d.eq_ignore_ascii_case(domain)) {
+                changes.push(format!("新增{label}权限：{domain}"));
+            }
         }
     }
     for cap in &new.permissions.capabilities {
         if !old.permissions.capabilities.contains(cap) {
             changes.push(format!("新增能力声明：{cap}"));
+        }
+    }
+    for cap in &new.permissions.optional_capabilities {
+        if !old.permissions.optional_capabilities.contains(cap) {
+            changes.push(format!("新增可选能力：{cap}"));
         }
     }
     if !old.permissions.http && new.permissions.http {
@@ -1319,8 +1343,8 @@ fn diff_manifests(old: &AssetManifest, new: &AssetManifest) -> Vec<String> {
     if old.trust != new.trust || old.signature_present != new.signature_present {
         changes.push("签名/信任状态已变化".to_string());
     }
-    if old.encrypted != new.encrypted {
-        changes.push("加密状态已变化".to_string());
+    if old.encrypted != new.encrypted || old.container_version != new.container_version {
+        changes.push("加密状态或封装版本已变化".to_string());
     }
     if let (Some(old_tv), Some(new_tv)) = (&old.tvbox, &new.tvbox) {
         let old_keys: std::collections::BTreeSet<&str> = old_tv.sites.iter().map(|s| s.key.as_str()).collect();
@@ -1349,6 +1373,13 @@ fn update_asset(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value>
     let mut new_manifest = meta.manifest.clone();
     new_manifest.asset_id = asset_id.clone();
     new_manifest.display_name = old_manifest.display_name.clone();
+    if new_manifest.format == "dvplayer" && !format::can_confirm(&new_manifest) {
+        return Err(MediaError::Custom {
+            code: "UNSUPPORTED".into(),
+            message: "新版本协议或必需能力不受支持，已保留原源".into(),
+            retryable: false,
+        });
+    }
     let changes = diff_manifests(&old_manifest, &new_manifest);
     let confirm_changes = value.get("confirmChanges").and_then(Value::as_bool).unwrap_or(false);
     if !changes.is_empty() && !confirm_changes {
@@ -1357,17 +1388,11 @@ fn update_asset(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value>
             "requiresConfirmation": true,
             "changes": changes,
             "newFingerprint": new_manifest.fingerprint,
+            "newPermissions": new_manifest.permissions,
         }));
     }
     new_manifest.previous_fingerprint = Some(old_manifest.fingerprint.clone());
-    store::write_package(&data_dir, &asset_id, &package)?;
-    if let Err(err) = store::write_manifest(&data_dir, &new_manifest) {
-        let prev = store::asset_dir(&data_dir, &asset_id).join("package.prev");
-        if prev.exists() {
-            let _ = std::fs::copy(&prev, store::package_path(&data_dir, &asset_id));
-        }
-        return Err(err);
-    }
+    store::replace_asset(&data_dir, &asset_id, &new_manifest, &package)?;
     store::delete_stage(&data_dir, stage_id);
     Ok(json!({
         "updated": true,
@@ -1558,27 +1583,166 @@ fn export_custom_sources(value: &Value) -> Result<Value> {
     Ok(json!({ "items": items, "skipped": skipped }))
 }
 
-fn apply_custom_sources(value: &Value) -> Result<Value> {
+fn validate_sync_manifest(
+    manifest: &AssetManifest,
+    package: &[u8],
+    key: Option<&Zeroizing<String>>,
+) -> Result<AssetManifest> {
+    let source_url = (!manifest.source_url.trim().is_empty()).then(|| manifest.source_url.clone());
+    let outcome = match format::analyze_input(
+        &manifest.display_name,
+        package,
+        key,
+        manifest.permissions.http,
+        manifest.user_agent.clone(),
+        source_url.clone(),
+        manifest.etag.clone(),
+        manifest.last_modified.clone(),
+        source_url.as_deref(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(err)
+            if manifest.encrypted
+                && key.is_none()
+                && matches!(&err, MediaError::Custom { code, .. } if code == "DECRYPT_FAILED") =>
+        {
+            return Err(MediaError::Custom {
+                code: "KEY_REQUIRED".into(),
+                message: "同步内容包需要独立密钥或文件已损坏".into(),
+                retryable: false,
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    let Outcome::Ready(analysis) = outcome else {
+        return Err(MediaError::Custom {
+            code: "KEY_REQUIRED".into(),
+            message: "同步内容包需要密钥才能验证".into(),
+            retryable: false,
+        });
+    };
+    let analyzed = analysis.manifest;
+    // schema/revision 只属于 DVPlayer 协议；TVBox 和播放清单的旧清单
+    // 没有这些字段时，不能把 serde 的 v1 默认值当成包不匹配。
+    let protocol_matches = analyzed.format != "dvplayer"
+        || (analyzed.schema == manifest.schema && analyzed.revision == manifest.revision);
+    if analyzed.fingerprint != manifest.fingerprint
+        || analyzed.format != manifest.format
+        || !protocol_matches
+        || (!manifest.definition_id.is_empty() && analyzed.definition_id != manifest.definition_id)
+    {
+        return Err(MediaError::Custom {
+            code: "INVALID_PACKAGE".into(),
+            message: "同步内容包与清单不一致".into(),
+            retryable: false,
+        });
+    }
+    if !format::can_confirm(&analyzed) {
+        return Err(MediaError::Custom {
+            code: "UNSUPPORTED".into(),
+            message: "同步内容包的协议或必需能力不受支持".into(),
+            retryable: false,
+        });
+    }
+    let mut validated = analyzed;
+    validated.asset_id = manifest.asset_id.clone();
+    validated.display_name = manifest.display_name.clone();
+    validated.source_url = manifest.source_url.clone();
+    validated.user_agent = manifest.user_agent.clone();
+    validated.etag = manifest.etag.clone();
+    validated.last_modified = manifest.last_modified.clone();
+    validated.fetched_at_ms = manifest.fetched_at_ms;
+    validated.previous_fingerprint = manifest.previous_fingerprint.clone();
+    validated.live_source_urls = manifest.live_source_urls.clone();
+    restore_sync_confirmed_hosts(&mut validated, manifest);
+    Ok(validated)
+}
+
+fn restore_sync_confirmed_hosts(validated: &mut AssetManifest, confirmed: &AssetManifest) {
+    // customSources 是用户已确认的端到端加密快照。TVBox 确认时会把声明
+    // 域名收缩到已启用站点，必须原样恢复，不能用并集重新授权已禁用站点。
+    if validated.format == "tvbox"
+        && (!confirmed.allowed_hosts.is_empty() || !confirmed.permissions.domains.is_empty())
+    {
+        validated.allowed_hosts = confirmed.allowed_hosts.clone();
+        validated.permissions.domains = confirmed.permissions.domains.clone();
+        return;
+    }
+
+    // 其它格式的确认流程只会在包声明域名之外追加设置/手动授权域名。
+    // 能力、媒体/图片域名和协议字段仍以重新分析包内容的结果为准。
+    for host in confirmed.allowed_hosts.iter().chain(confirmed.permissions.domains.iter()) {
+        if !validated.allowed_hosts.iter().any(|known| known.eq_ignore_ascii_case(host)) {
+            validated.allowed_hosts.push(host.clone());
+        }
+        if !validated.permissions.domains.iter().any(|known| known.eq_ignore_ascii_case(host)) {
+            validated.permissions.domains.push(host.clone());
+        }
+    }
+    validated.allowed_hosts.sort();
+    validated.allowed_hosts.dedup();
+    validated.permissions.domains.sort();
+    validated.permissions.domains.dedup();
+}
+
+fn sync_restore_rejected(message: &str) -> MediaError {
+    MediaError::Custom {
+        code: "INVALID_PACKAGE".into(),
+        message: message.to_string(),
+        retryable: false,
+    }
+}
+
+fn apply_custom_sources(value: &Value, key: Option<&Zeroizing<String>>) -> Result<Value> {
     let data_dir = data_dir_of(value)?;
+    let strict = match value.get("strict") {
+        None => false,
+        Some(Value::Bool(strict)) => *strict,
+        Some(_) => {
+            return Err(MediaError::Custom {
+                code: "INVALID_ARGUMENT".into(),
+                message: "同步严格模式参数无效".into(),
+                retryable: false,
+            })
+        }
+    };
     let mut active_ids = std::collections::BTreeSet::new();
+    let mut instance_paths = BTreeMap::new();
+    let mut assets = BTreeMap::new();
     let mut valid = Vec::new();
     let mut skipped = Vec::new();
-    let items = value.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut key_errors = 0;
+    let items = match value.get("items") {
+        Some(Value::Array(items)) => items.as_slice(),
+        _ if strict => return Err(sync_restore_rejected("自定义源同步数据缺少条目列表")),
+        _ => &[],
+    };
     for item in items {
-        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).map(str::to_owned)
-            .filter(|id| !id.is_empty() && id.len() <= 512) else { continue };
-        if item.get("deleted").and_then(Value::as_bool).unwrap_or(false) {
+        let deleted = item.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim)
+            .filter(|id| !id.is_empty() && id.len() <= 512) else {
+            if deleted {
+                continue;
+            }
+            if strict {
+                return Err(sync_restore_rejected("自定义源同步条目标识无效"));
+            }
+            continue;
+        };
+        if strict && instance_paths.insert(store::safe_name(id).to_ascii_lowercase(), id).is_some() {
+            return Err(sync_restore_rejected("同步数据中有重复或冲突的自定义源标识"));
+        }
+        if deleted {
             continue;
         }
-        active_ids.insert(id.clone());
+        active_ids.insert(id);
         let Some(data) = item.get("data").and_then(Value::as_object) else {
             skipped.push(json!({ "id": id, "reason": "自定义源同步数据缺少字段" }));
             continue;
         };
         let asset_id = data.get("assetId").and_then(Value::as_str).map(str::trim).unwrap_or("");
         let manifest: AssetManifest = match data.get("manifest")
-            .cloned()
-            .map(serde_json::from_value::<AssetManifest>)
+            .map(|value| serde_json::from_value::<AssetManifest>(value.clone()))
             .transpose()
         {
             Ok(Some(manifest)) if !asset_id.is_empty() && manifest.asset_id == asset_id && asset_id.len() <= 512 => manifest,
@@ -1588,6 +1752,16 @@ fn apply_custom_sources(value: &Value) -> Result<Value> {
             }
         };
         let package_text = data.get("packageBase64").and_then(Value::as_str).unwrap_or("");
+        if strict {
+            let canonical_manifest = serde_json::to_value(&manifest)
+                .map_err(|_| sync_restore_rejected("自定义源清单序列化失败"))?;
+            let content = (canonical_manifest, package_text);
+            if let Some(previous) = assets.insert(store::safe_name(asset_id).to_ascii_lowercase(), content) {
+                if previous != (serde_json::to_value(&manifest).unwrap_or(Value::Null), package_text) {
+                    return Err(sync_restore_rejected("同一资产对应了不同的清单或内容包"));
+                }
+            }
+        }
         let package = base64::engine::general_purpose::STANDARD
             .decode(package_text)
             .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(package_text))
@@ -1596,8 +1770,23 @@ fn apply_custom_sources(value: &Value) -> Result<Value> {
             skipped.push(json!({ "id": id, "reason": "自定义源同步内容包无效或过大" }));
             continue;
         }
+        let manifest = match validate_sync_manifest(&manifest, &package, key) {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                let code = match &err {
+                    MediaError::Custom { code, .. } => code.clone(),
+                    MediaError::Provider { code, .. } => code.to_string(),
+                    _ => "INVALID_PACKAGE".to_string(),
+                };
+                if code == "KEY_REQUIRED" {
+                    key_errors += 1;
+                }
+                skipped.push(json!({ "id": id, "code": code, "reason": format!("自定义源同步内容包校验失败（{code}）") }));
+                continue;
+            }
+        };
         let state = match data.get("state") {
-            Some(value) if !value.is_null() => match serde_json::from_value::<InstanceState>(value.clone()) {
+            Some(value) if !value.is_null() => match <InstanceState as serde::Deserialize>::deserialize(value) {
                 Ok(state) => state,
                 Err(_) => {
                     skipped.push(json!({ "id": id, "reason": "自定义源同步实例状态无效" }));
@@ -1613,66 +1802,62 @@ fn apply_custom_sources(value: &Value) -> Result<Value> {
         }
         let incoming_name = data.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("");
         let name = if incoming_name.is_empty() { manifest.display_name.clone() } else { incoming_name.to_owned() };
-        valid.push((id, name, asset_id.to_owned(), manifest, package, state));
+        valid.push(store::RestoreItem { id, name, manifest, package, state });
     }
 
-    let mut sources = Vec::new();
-    for (id, name, asset_id, manifest, package, state) in valid {
-        let write = (|| -> Result<()> {
-            let asset_dir = store::asset_dir(&data_dir, &asset_id);
-            store::ensure_private_dir(&asset_dir)?;
-            let existing_package = std::fs::read(store::package_path(&data_dir, &asset_id)).ok();
-            if existing_package.as_deref() != Some(package.as_slice()) {
-                store::write_package(&data_dir, &asset_id, &package)?;
+    if strict && !skipped.is_empty() {
+        if key_errors == skipped.len() {
+            return Err(MediaError::Custom {
+                code: "KEY_REQUIRED".into(),
+                message: "同步包含需要来源包密钥的加密源，无法在本机校验".into(),
+                retryable: false,
+            });
+        }
+        return Err(sync_restore_rejected("自定义源同步数据校验失败，已取消本次恢复"));
+    }
+
+    let mut removed = Vec::new();
+    if let Some(local_ids) = value.get("localIds").and_then(Value::as_array) {
+        for local in local_ids {
+            let Some(id) = local.as_str().map(str::trim).filter(|id| !id.is_empty()) else { continue };
+            if active_ids.contains(id) {
+                continue;
             }
-            let manifest_value = serde_json::to_value(&manifest)
-                .map_err(|_| MediaError::Other("自定义源清单序列化失败".into()))?;
-            let existing_manifest = store::read_manifest(&data_dir, &asset_id)
-                .ok()
-                .and_then(|existing| serde_json::to_value(existing).ok());
-            if existing_manifest.as_ref() != Some(&manifest_value) {
-                store::write_manifest(&data_dir, &manifest)?;
+            if strict {
+                let path = store::safe_name(id).to_ascii_lowercase();
+                if instance_paths.insert(path, id).is_some_and(|previous| previous != id) {
+                    return Err(sync_restore_rejected("本地与同步来源的存储路径冲突"));
+                }
             }
-            let state_value = serde_json::to_value(&state)
-                .map_err(|_| MediaError::Other("自定义源状态序列化失败".into()))?;
-            let existing_state = store::load_state(&data_dir, &id)
-                .ok()
-                .and_then(|existing| serde_json::to_value(existing).ok());
-            if existing_state.as_ref() != Some(&state_value) {
-                store::save_state(&data_dir, &id, &state)?;
+            if active_ids.insert(id) {
+                removed.push(id);
             }
-            if store::instance_asset_id(&data_dir, &id).as_deref() != Some(asset_id.as_str()) {
-                store::bind_instance_asset(&data_dir, &id, &asset_id)?;
-            }
-            Ok(())
-        })();
-        match write {
-            Ok(()) => sources.push(json!({
-                "id": id,
-                "name": name,
-                "kind": "custom",
-                "base": asset_id,
-                "dataDir": data_dir,
-            })),
-            Err(_) => skipped.push(json!({ "id": id, "reason": "自定义源同步写入失败" })),
         }
     }
-
-    let local_ids = value.get("localIds").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut removed = Vec::new();
-    for local in local_ids {
-        let Some(id) = local.as_str().map(str::trim).filter(|id| !id.is_empty()) else { continue };
-        if active_ids.contains(id) {
+    // 只有整个批次提交后，才能发布实例引用和进程内解锁密钥。
+    if strict {
+        store::restore_batch(&data_dir, &valid, &removed)?;
+    }
+    let mut sources = Vec::with_capacity(valid.len());
+    for item in &valid {
+        if !strict && store::restore_batch(&data_dir, std::slice::from_ref(item), &[]).is_err() {
+            skipped.push(json!({ "id": item.id, "reason": "自定义源同步写入失败" }));
             continue;
         }
-        let asset_id = store::instance_asset_id(&data_dir, id);
-        store::delete_instance(&data_dir, id)?;
-        if let Some(asset_id) = asset_id {
-            if !store::asset_in_use(&data_dir, &asset_id) {
-                let _ = store::remove_asset(&data_dir, &asset_id);
+        let asset_id = &item.manifest.asset_id;
+        if item.manifest.encrypted {
+            if let Some(key_text) = key {
+                crate::custom::source::register_unlocked_key(asset_id, key_text.as_str());
             }
         }
-        removed.push(Value::String(id.to_owned()));
+        sources.push(json!({
+            "id": item.id, "name": item.name, "kind": "custom", "base": asset_id, "dataDir": data_dir,
+        }));
+    }
+    if !strict && !removed.is_empty() {
+        if let Err(err) = store::restore_batch(&data_dir, &[], &removed) {
+            skipped.push(json!({ "reason": format!("自定义源删除应用失败：{err}") }));
+        }
     }
     Ok(json!({ "sources": sources, "removed": removed, "skipped": skipped }))
 }

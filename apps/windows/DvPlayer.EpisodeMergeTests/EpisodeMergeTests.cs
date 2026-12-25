@@ -12,7 +12,7 @@ namespace DvPlayer.EpisodeMergeTests;
 public class EpisodeMergeTests
 {
     /// <summary>MediaItemDto 是 26 个位置参数的 record，测试里只关心 Id / 集号。</summary>
-    private static MediaItemDto Item(string id, int? episodeNumber = null) => new(
+    internal static MediaItemDto Item(string id, int? episodeNumber = null) => new(
         Id: id,
         Title: $"标题{id}",
         Kind: "episode",
@@ -38,6 +38,16 @@ public class EpisodeMergeTests
         Status: null,
         BackdropPath: null,
         SingleChildId: null);
+
+    [Theory]
+    [InlineData(true, 3, 3, null)]
+    [InlineData(false, 3, 6, null)]
+    [InlineData(false, 0, 0, null)]
+    [InlineData(false, 3, 3, "src:season%2F2%2F1")]
+    public void SeasonContinuationRequiresLastEpisode(bool more, int loaded, int total, string? expected)
+    {
+        Assert.Equal(expected, EpisodeContinuation.AfterSeason("src:season%2F2%2F1", more, loaded, total));
+    }
 
     [Fact]
     public void EntriesAlreadySeenAreDropped()
@@ -109,5 +119,135 @@ public class EpisodeMergeTests
 
         Assert.Equal(0, added);
         Assert.Single(all);
+    }
+}
+
+public class SeasonPageCollectorTests
+{
+    private static MediaItemDto Season(string id, int number) =>
+        EpisodeMergeTests.Item(id) with { Kind = "season", SeasonNumber = number };
+
+    private static PagedDto<MediaItemDto> Page(
+        int page, string? cursor, bool more, params MediaItemDto[] items) =>
+        new(items.ToList(), items.Length, page, 80, more, cursor);
+
+    private static SeasonPageCollector FirstPage() =>
+        new(Page(1, "cursor-1", true, Season("s1", 1)));
+
+    [Fact]
+    public void CursorPagesDeduplicateSeasonsAndComplete()
+    {
+        var collector = new SeasonPageCollector(Page(
+            1, "cursor-1", true, Season("s2", 2), Season("s1", 1)));
+
+        collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Success(Page(
+            2, null, false, Season("s2", 2), Season("s3", 3))), "cursor-1");
+
+        Assert.True(collector.Complete);
+        Assert.Equal(new[] { "s2", "s1", "s3" }, collector.Seasons.Select(item => item.Id));
+    }
+
+    [Fact]
+    public void ErrorStopsWithoutMarkingSeasonsComplete()
+    {
+        var collector = FirstPage();
+
+        collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Fail("boom"), "cursor-1");
+
+        Assert.Equal(SeasonPageStopReason.Error, collector.StopReason);
+        Assert.False(collector.Complete);
+        Assert.False(collector.CanContinue);
+    }
+
+    [Fact]
+    public void RepeatedCursorStopsWithoutMarkingSeasonsComplete()
+    {
+        var collector = FirstPage();
+
+        collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Success(Page(
+            2, "cursor-1", true, Season("s2", 2))), "cursor-1");
+
+        Assert.Equal(SeasonPageStopReason.RepeatedCursor, collector.StopReason);
+        Assert.False(collector.Complete);
+    }
+
+    [Fact]
+    public void NoNewSeasonStopsWithoutMarkingSeasonsComplete()
+    {
+        var collector = FirstPage();
+
+        collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Success(Page(
+            2, "cursor-2", true, Season("s1", 1))), "cursor-1");
+
+        Assert.Equal(SeasonPageStopReason.NoProgress, collector.StopReason);
+        Assert.False(collector.Complete);
+    }
+
+    [Fact]
+    public void EmptyPageStopsWithoutMarkingSeasonsComplete()
+    {
+        var collector = FirstPage();
+
+        collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Success(Page(2, "cursor-2", true)), "cursor-1");
+
+        Assert.Equal(SeasonPageStopReason.EmptyPage, collector.StopReason);
+        Assert.False(collector.Complete);
+    }
+
+    [Fact]
+    public void PageCapStopsWithoutMarkingSeasonsComplete()
+    {
+        var collector = FirstPage();
+        while (collector.CanContinue)
+        {
+            var page = collector.PageCount + 1;
+            collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Success(Page(
+                page, $"cursor-{page}", true, Season($"s{page}", page))), collector.NextCursor);
+        }
+
+        Assert.Equal(SeasonPageStopReason.PageCap, collector.StopReason);
+        Assert.Equal(SeasonPageCollector.MaxPageCount, collector.PageCount);
+        Assert.False(collector.Complete);
+    }
+
+    [Fact]
+    public void EpisodeCursorRestoreKeepsSavedStateAndFallsBackForOldSnapshots()
+    {
+        var saved = EpisodePageCursor.Restore("opaque", 7, 80, 80);
+        Assert.Equal("opaque", saved.NextCursor);
+        Assert.Equal(7, saved.NextPage);
+
+        var old = EpisodePageCursor.Restore(null, 0, 160, 80);
+        Assert.Null(old.NextCursor);
+        Assert.Equal(3, old.NextPage);
+
+        var actualPage = EpisodePageCursor.Restore(null, 4, 80, 80);
+        Assert.Equal(4, actualPage.NextPage);
+    }
+}
+
+public class DetailSnapshotTests
+{
+    [Fact]
+    public void SnapshotPreservesCursorAndActualNextPage()
+    {
+        var snapshot = new DetailSnapshot(
+            null!, new List<PersonDto>(), new List<MediaItemDto>(), null,
+            new List<MediaItemDto>(), 0, false, 0, 0, DateTime.UtcNow,
+            EpisodesNextCursor: "opaque", EpisodesNextPage: 6);
+
+        Assert.Equal("opaque", snapshot.EpisodesNextCursor);
+        Assert.Equal(6, snapshot.EpisodesNextPage);
+    }
+
+    [Fact]
+    public void OldSnapshotDefaultsNeedNumericPageFallback()
+    {
+        var snapshot = new DetailSnapshot(
+            null!, new List<PersonDto>(), new List<MediaItemDto>(), null,
+            new List<MediaItemDto>(), 0, false, 0, 0, DateTime.UtcNow);
+
+        Assert.Null(snapshot.EpisodesNextCursor);
+        Assert.Equal(0, snapshot.EpisodesNextPage);
     }
 }

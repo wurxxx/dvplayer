@@ -298,8 +298,18 @@ struct SyncSettingsCard: View {
             let data = result["data"] as? [String: Any] ?? [:]
             let currentSettings = await MainActor.run { state.settings }
             var updated = currentSettings
-            let applied = SyncCatalog.apply(package: data["package"], settings: &updated,
-                                            categories: categoriesSnapshot)
+            let applied: SyncCatalog.ApplyResult
+            do {
+                applied = try SyncCatalog.apply(package: data["package"], settings: &updated,
+                                                categories: categoriesSnapshot)
+            } catch {
+                await MainActor.run {
+                    busy = false
+                    statusIsError = true
+                    status = "应用远端数据失败，未推进同步基线：\(error.localizedDescription)"
+                }
+                return
+            }
             _ = updated.save()
             var commitError: String?
             if data["pending"] as? Bool == true,
@@ -617,7 +627,7 @@ enum SyncCatalog {
     /// 只应用勾选分区；未勾选分区原样不动。
     @discardableResult
     static func apply(package: Any?, settings: inout AppSettings,
-                      categories selectedCategories: Set<String>) -> ApplyResult {
+                      categories selectedCategories: Set<String>) throws -> ApplyResult {
         var result = ApplyResult()
         let categories = Set(enabledSections(selectedCategories))
         guard let package = package as? [String: Any],
@@ -662,56 +672,61 @@ enum SyncCatalog {
         }
 
         if categories.contains("customSources"), let section = sections["customSources"] as? [String: Any] {
-            let rawItems = section["items"] as? [[String: Any]] ?? []
-            let active = rawItems.filter { ($0["deleted"] as? Bool) != true }
+            guard let items = section["items"] as? [Any] else {
+                throw CustomSourceError(kind: .other, message: "自定义源同步数据缺少条目列表")
+            }
             let localCustom = settings.sources.filter { $0.kind == "custom" }
             let payload: [String: Any] = [
                 "dataDir": dir,
                 "localIds": localCustom.map(\.id),
-                "items": active,
+                "items": items,
+                "strict": true,
             ]
-            if let applyResult = try? CustomSourceClient.callSync(op: "applyCustomSources", payload: payload),
-               let appliedRows = applyResult["sources"] as? [[String: Any]] {
-                var appliedById: [String: SourceConfig] = [:]
-                var appliedOrder: [String] = []
-                for row in appliedRows {
-                    guard let id = row["id"] as? String, !id.isEmpty,
-                          let base = row["base"] as? String, !base.isEmpty else { continue }
-                    let incomingName = (row["name"] as? String)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let old = settings.sources.first { $0.id == id && $0.kind == "custom" }
-                    var updated = old ?? SourceConfig(
-                        id: id, name: incomingName.isEmpty ? "自定义源" : incomingName,
-                        kind: "custom", base: base, dataDir: dir)
-                    updated.kind = "custom"
-                    updated.base = base
-                    if !incomingName.isEmpty { updated.name = incomingName }
-                    updated.dataDir = old?.dataDir ?? dir
-                    appliedById[id] = updated
-                    appliedOrder.append(id)
+            let applyResult = try CustomSourceClient.callSync(op: "applyCustomSources", payload: payload)
+            let skipped = applyResult["skipped"] as? [[String: Any]] ?? []
+            if !skipped.isEmpty {
+                throw CustomSourceError(kind: .other, message: "部分自定义源同步数据校验失败，已取消本次恢复")
+            }
+            guard let appliedRows = applyResult["sources"] as? [[String: Any]] else {
+                throw CustomSourceError(kind: .other, message: "核心没有返回自定义源同步结果")
+            }
+            var appliedById: [String: SourceConfig] = [:]
+            var appliedOrder: [String] = []
+            for row in appliedRows {
+                guard let id = row["id"] as? String, !id.isEmpty,
+                      let base = row["base"] as? String, !base.isEmpty else {
+                    throw CustomSourceError(kind: .other, message: "核心返回了无效的自定义源同步条目")
                 }
-                let skippedIds = Set((applyResult["skipped"] as? [[String: Any]] ?? [])
-                    .compactMap { $0["id"] as? String })
-                let existingIds = Set(localCustom.map(\.id))
-                var next: [SourceConfig] = []
-                for local in settings.sources {
-                    if local.kind == "custom" {
-                        if let updated = appliedById[local.id] {
-                            next.append(updated)
-                        } else if skippedIds.contains(local.id) {
-                            next.append(local)
-                        }
-                    } else {
-                        next.append(local)
+                let incomingName = (row["name"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let old = settings.sources.first { $0.id == id && $0.kind == "custom" }
+                var updated = old ?? SourceConfig(
+                    id: id, name: incomingName.isEmpty ? "自定义源" : incomingName,
+                    kind: "custom", base: base, dataDir: dir)
+                updated.kind = "custom"
+                updated.base = base
+                if !incomingName.isEmpty { updated.name = incomingName }
+                updated.dataDir = old?.dataDir ?? dir
+                appliedById[id] = updated
+                appliedOrder.append(id)
+            }
+            let existingIds = Set(localCustom.map(\.id))
+            var next: [SourceConfig] = []
+            for local in settings.sources {
+                if local.kind == "custom" {
+                    if let updated = appliedById[local.id] {
+                        next.append(updated)
                     }
+                } else {
+                    next.append(local)
                 }
-                for id in appliedOrder where !existingIds.contains(id) {
-                    if let added = appliedById[id] { next.append(added) }
-                }
-                if next != settings.sources {
-                    settings.sources = next
-                    result.sourcesChanged = true
-                }
+            }
+            for id in appliedOrder where !existingIds.contains(id) {
+                if let added = appliedById[id] { next.append(added) }
+            }
+            if next != settings.sources {
+                settings.sources = next
+                result.sourcesChanged = true
             }
         }
 
@@ -1061,8 +1076,13 @@ enum SyncAutoRunner {
             let data = result["data"] as? [String: Any] ?? [:]
             let currentSettings = await MainActor.run { state.settings }
             var updated = currentSettings
-            let applied = SyncCatalog.apply(package: data["package"], settings: &updated,
-                                            categories: categories)
+            let applied: SyncCatalog.ApplyResult
+            do {
+                applied = try SyncCatalog.apply(package: data["package"], settings: &updated,
+                                                categories: categories)
+            } catch {
+                return
+            }
             _ = updated.save()
             var commitOK = true
             if data["pending"] as? Bool == true,

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -411,10 +411,10 @@ fn dvplayer_api_import_browse_search_detail_play_and_state() {
     let found = source.search("示例").unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "搜索 示例");
-    let paged_search = source.search_library(&featured, "示例", 1, 30).unwrap();
+    let paged_search = source.search_library(&featured, "示例", 1, 30, &query).unwrap();
     assert_eq!(paged_search.items.len(), 1);
     assert_eq!(paged_search.has_more(), true);
-    let paged_search2 = source.search_library(&featured, "示例", 2, 30).unwrap();
+    let paged_search2 = source.search_library(&featured, "示例", 2, 30, &query).unwrap();
     assert_eq!(paged_search2.items[0].title, "搜索第二页 示例");
     assert_eq!(paged_search2.has_more(), false);
 
@@ -905,6 +905,7 @@ fn dvplayer_adapter_http_crypto_store_and_media_proxy() {
             capabilities: vec!["http".into(), "crypto".into(), "storage".into(), "media".into()],
             unsupported: vec![],
             http: true,
+            ..Default::default()
         },
         allowed_hosts: vec!["127.0.0.1".into()],
         encrypted: false,
@@ -1316,6 +1317,72 @@ fn update_asset_settings_and_refresh_keep_old_state_and_rollback() {
 }
 
 #[test]
+fn v2_image_fetch_retries_one_transient_rejection() {
+    let _guard = LoopbackGuard::enter();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let sealed = crypto::aes(false, "cbc", &[0; 16], &[0; 16], b"\xff\xd8\xff", "pkcs7").unwrap();
+    let server = TestServer::start(Arc::new(move |method: &str, target: &str, _headers| {
+        if target != "/pic.jpg" {
+            return (404, vec![], b"not found".to_vec());
+        }
+        let seen = counted.fetch_add(1, Ordering::SeqCst);
+        // 第一枪是站点偶发的 403（签名 / 限流），同一个地址第二次就能拿到图。
+        if seen == 0 && method == "GET" {
+            return (403, vec![], b"forbidden".to_vec());
+        }
+        (200, vec![("Content-Type".into(), "image/jpeg".into())], sealed.clone())
+    }));
+    let script = r#"
+dvplayer.registerSource({
+  schema: 2, id: "dvplayer.test.image", name: "图片重试", version: "1",
+  features: ["libraries", "image"],
+  permissions: { domains: ["127.0.0.1"], imageDomains: ["127.0.0.1"], mediaDomains: [],
+    capabilities: ["http", "crypto"] },
+  libraries: async () => [],
+  list: async () => ({ items: [] }),
+  detail: async () => ({}),
+  play: async () => ({ sources: [] }),
+  image: async (ctx, req) => ({ url: req.url, decode: {
+    algorithm: "aes-cbc", key: "00000000000000000000000000000000",
+    iv: "00000000000000000000000000000000", padding: "pkcs7" } })
+});
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let manifest = AssetManifest {
+        asset_id: "cs-image".into(),
+        format: "dvplayer".into(),
+        display_name: "图片重试".into(),
+        version: "1".into(),
+        definition_id: "dvplayer.test.image".into(),
+        permissions: crate::custom::store::Permissions {
+            domains: vec!["127.0.0.1".into()],
+            image_domains: vec!["127.0.0.1".into()],
+            capabilities: vec!["http".into(), "crypto".into()],
+            http: true,
+            ..Default::default()
+        },
+        ..AssetManifest::default()
+    };
+    let mut state = InstanceState::default();
+    state.allow_http_confirmed = true;
+    write_asset(&data_dir, "img1", &manifest, script.as_bytes(), &state);
+    let mut source = CustomSource::new(&asset_config(&data_dir, "img1", "cs-image"));
+    source.login().unwrap();
+    let image = source.image_source(&format!("{}/pic.jpg", server.base())).unwrap();
+    assert!(image.url.starts_with("file://"), "{}", image.url);
+    let local = url::Url::parse(&image.url).unwrap().to_file_path().unwrap();
+    let bytes = std::fs::read(&local).unwrap();
+    assert_eq!(&bytes[..3], &[0xff, 0xd8, 0xff]);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    // 第二次命中磁盘缓存：不再发 HTTP，也不再解密。
+    let again = source.image_source(&format!("{}/pic.jpg", server.base())).unwrap();
+    assert_eq!(again.url, image.url);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn dvplayer_registration_allows_local_crypto_before_definition() {
     let script = r#"
 (function () {
@@ -1350,7 +1417,7 @@ dvplayer.registerSource({
   children: async () => ({ items: [] }),
   programmes: async () => ({ items: [
     { id: "p1", title: "正在播", startTime: 1000, endTime: 4600, catchup: true, playItemId: "catchup:tv:1:1000:4600" },
-    { id: "p2", title: "已结束", startTime: 100, endTime: 900, catchup: true, playItemId: "catchup:tv:1:100:900" },
+    { id: "p2", title: "已结束", startTime: 100, endTime: 900, catchup: true, playItemId: { kind: "episode", id: "catchup:tv:1:100:900" } },
     { id: "p3", title: "未开始", startTime: 9999999999, endTime: 10000000000, catchup: true }
   ] }),
   play: async (env, req) => ({ itemId: req.itemId, sources: [{
@@ -1371,6 +1438,7 @@ dvplayer.registerSource({
             capabilities: vec!["http".into(), "live".into()],
             unsupported: vec![],
             http: false,
+            ..Default::default()
         },
         ..AssetManifest::default()
     };
@@ -1434,6 +1502,7 @@ dvplayer.registerSource({
             capabilities: vec!["http".into(), "storage".into()],
             unsupported: vec![],
             http: false,
+            ..Default::default()
         },
         allowed_hosts: vec!["img.example.com".into()],
         ..AssetManifest::default()
@@ -1555,6 +1624,59 @@ dvplayer.registerSource({
 }
 
 #[test]
+fn cache_is_local_and_season_search_keeps_exact_counts_and_refs() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_str().unwrap();
+    let script = br#"
+dvplayer.registerSource({
+  schema:2, revision:1, id:"test.seasons", name:"Seasons", version:"1",
+  features:["libraries","search"], permissions:{domains:[],mediaDomains:[],imageDomains:[],capabilities:["storage"]},
+  async libraries(env) {
+    if (!await env.cache.get("index:0")) {
+      const chunk = "local-only-marker" + "x".repeat(1048576-17);
+      for (let i=0;i<10;i++) await env.cache.set("index:"+i,chunk,60000);
+    }
+    const stats = await env.cache.stats("index:");
+    if (stats.bytes < 10485760) throw Error("short cache");
+    return [{id:"all",title:"All",itemCount:stats.count},{id:"other",title:"Other"}];
+  },
+  list:async()=>({items:[]}),
+  search:async()=>({items:Array.from({length:10},(_,i)=>({
+    id:"s"+(10-i),title:"Season",kind:"series",groupKey:"a",seasonNumber:10-i
+  })),meta:{indexedCount:10,totalCount:12,indexing:true,degraded:false}}),
+  detail:async()=>({id:"s1",title:"First",nextItemId:{kind:"episode",id:"s2e1"}}),
+  play:async()=>({sources:[]})
+});
+"#;
+    let manifest = AssetManifest {
+        asset_id: "cs-seasons".into(), schema: 2, revision: 1,
+        definition_id: "test.seasons".into(),
+        permissions: store::Permissions { capabilities: vec!["storage".into()], ..Default::default() },
+        ..Default::default()
+    };
+    write_asset(data, "seasons", &manifest, script, &InstanceState::default());
+    let mut source = CustomSource::new(&asset_config(data, "seasons", "cs-seasons"));
+    source.login().unwrap();
+    let path = store::state_path(data, "seasons");
+    let before = std::fs::read(&path).unwrap();
+    let libs = source.libraries().unwrap();
+    assert_eq!(libs[0].item_count, Some(10));
+    assert_eq!(libs[1].item_count, None);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    let export = api::call("exportCustomSources", &json!({
+        "dataDir":data,"sources":[{"id":"seasons","name":"Seasons","base":"cs-seasons"}]
+    }).to_string(), None).unwrap();
+    let state = &export["items"][0]["data"]["state"];
+    assert!(state.is_object() && state.get("cache").is_none());
+    assert!(!export.to_string().contains("local-only-marker"));
+    let result = source.search_library(&libs[0].id, "Season", 1, 20, &ListQuery::default()).unwrap();
+    assert_eq!(result.items.iter().map(|i| i.season_number.unwrap()).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
+    assert_eq!(result.meta.unwrap().indexed_count, Some(10));
+    let next = source.detail(&result.items[0].id).unwrap().next_item_id.unwrap();
+    assert!(codec::decode(&next).unwrap().1.iter().any(|id| id == "s2e1"));
+}
+
+#[test]
 fn custom_sync_export_apply_roundtrip_and_deletes() {
     let from = tempfile::tempdir().unwrap();
     let from_dir = from.path().to_string_lossy().to_string();
@@ -1565,12 +1687,15 @@ fn custom_sync_export_apply_roundtrip_and_deletes() {
         format: "dvplayer".into(),
         display_name: "同步合成源".into(),
         version: "1.0.0".into(),
-        definition_id: "dvplayer.test.sync".into(),
+        definition_id: "dvplayer.test.unified".into(),
+        schema: 1,
+        revision: 1,
         permissions: crate::custom::store::Permissions {
             domains: vec!["example.com".into()],
             capabilities: vec!["http".into()],
             unsupported: vec![],
             http: false,
+            ..Default::default()
         },
         allowed_hosts: vec!["example.com".into()],
         source_url: "https://example.com/subscribe".into(),
@@ -1589,7 +1714,7 @@ fn custom_sync_export_apply_roundtrip_and_deletes() {
         position_seconds: 42,
         ..Default::default()
     });
-    write_asset(&from_dir, "sync1", &manifest, b"encrypted-package-bytes", &state);
+    write_asset(&from_dir, "sync1", &manifest, UNIFIED_TEST_SCRIPT.as_bytes(), &state);
 
     let exported = api::call(
         "exportCustomSources",
@@ -1626,8 +1751,12 @@ fn custom_sync_export_apply_roundtrip_and_deletes() {
     assert_eq!(applied["sources"][0]["base"], "asset-sync");
     assert_eq!(applied["sources"][0]["dataDir"], to_dir);
     assert!(store::has_asset(&to_dir, "asset-sync"));
-    assert_eq!(store::read_package(&to_dir, "asset-sync").unwrap(), b"encrypted-package-bytes");
-    assert_eq!(store::read_manifest(&to_dir, "asset-sync").unwrap().source_url, "https://example.com/subscribe");
+    assert_eq!(store::read_package(&to_dir, "asset-sync").unwrap(), UNIFIED_TEST_SCRIPT.as_bytes());
+    let restored_manifest = store::read_manifest(&to_dir, "asset-sync").unwrap();
+    assert_eq!(restored_manifest.source_url, "https://example.com/subscribe");
+    assert!(restored_manifest.allowed_hosts.iter().any(|host| host == "example.com"));
+    assert!(restored_manifest.allowed_hosts.iter().any(|host| host == "demo.example.com"));
+    assert!(restored_manifest.permissions.capabilities.iter().any(|capability| capability == "html"));
     let restored = store::load_state(&to_dir, "sync1").unwrap();
     assert_eq!(restored.settings["site"], json!("https://example.com"));
     assert_eq!(restored.store["token"], "kept-私密值");
@@ -1662,4 +1791,208 @@ fn custom_sync_export_apply_roundtrip_and_deletes() {
     assert_eq!(removed["removed"], json!(["sync1"]));
     assert!(!store::has_asset(&to_dir, "asset-sync"));
     assert!(store::instance_asset_id(&to_dir, "sync1").is_none());
+}
+
+#[test]
+fn sync_strict_apply_rejects_whole_batch_before_any_write() {
+    let to = tempfile::tempdir().unwrap();
+    let to_dir = to.path().to_string_lossy().to_string();
+    let manifest = AssetManifest {
+        asset_id: "asset-strict".into(),
+        format: "dvplayer".into(),
+        display_name: "严格源".into(),
+        version: "1.0.0".into(),
+        definition_id: "dvplayer.test.unified".into(),
+        schema: 1,
+        revision: 1,
+        fingerprint: store::sha256_hex(UNIFIED_TEST_SCRIPT.as_bytes()),
+        ..AssetManifest::default()
+    };
+    let good = json!({
+        "id": "good",
+        "data": {
+            "name": "好源", "assetId": "asset-strict", "manifest": manifest,
+            "packageBase64": b64(UNIFIED_TEST_SCRIPT.as_bytes()), "state": {},
+        }
+    });
+    // 空内容包：非严格模式按坏条目跳过，严格模式必须整批拒绝。
+    let bad = json!({
+        "id": "bad",
+        "data": { "name": "坏源", "assetId": "asset-bad", "manifest": manifest, "packageBase64": "", "state": {} }
+    });
+
+    let err = api::call(
+        "applyCustomSources",
+        &json!({
+            "dataDir": to_dir,
+            "localIds": [],
+            "items": [good.clone(), bad.clone()],
+            "strict": true,
+        })
+        .to_string(),
+        None,
+    )
+    .expect_err("严格模式必须拒绝含坏条目的批次");
+    assert!(format!("{err:?}").contains("INVALID_PACKAGE"), "unexpected error: {err:?}");
+    assert!(!store::has_asset(&to_dir, "asset-strict"));
+    assert!(!store::has_asset(&to_dir, "asset-bad"));
+    assert!(store::instance_asset_id(&to_dir, "good").is_none());
+
+    let applied = api::call(
+        "applyCustomSources",
+        &json!({
+            "dataDir": to_dir,
+            "localIds": [],
+            "items": [good, bad],
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(applied["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(applied["sources"][0]["id"], "good");
+    assert_eq!(applied["skipped"].as_array().unwrap().len(), 1);
+    assert!(store::has_asset(&to_dir, "asset-strict"));
+}
+
+#[test]
+fn sync_strict_encrypted_package_without_key_reports_key_required() {
+    let to = tempfile::tempdir().unwrap();
+    let to_dir = to.path().to_string_lossy().to_string();
+    let key_b64 = crypto::generate_key_b64().unwrap();
+    let key = crypto::parse_key(&key_b64).unwrap();
+    let script = UNIFIED_TEST_SCRIPT.as_bytes();
+    let package = crypto::seal_container_v3(
+        script,
+        FormatCode::DvPlayerJs,
+        b"",
+        &key,
+        Some([9u8; crypto::NONCE_LEN]),
+    )
+    .unwrap();
+    let manifest = AssetManifest {
+        asset_id: "asset-secret".into(),
+        format: "dvplayer".into(),
+        display_name: "私密源".into(),
+        version: "1.0.0".into(),
+        definition_id: "dvplayer.test.unified".into(),
+        schema: 1,
+        revision: 1,
+        encrypted: true,
+        container_version: 3,
+        fingerprint: store::sha256_hex(script),
+        ..AssetManifest::default()
+    };
+    let items = json!([{
+        "id": "secret1",
+        "data": {
+            "name": "私密源", "assetId": "asset-secret", "manifest": manifest,
+            "packageBase64": b64(&package), "state": {},
+        }
+    }]);
+    let err = api::call(
+        "applyCustomSources",
+        &json!({ "dataDir": to_dir, "localIds": [], "items": items, "strict": true }).to_string(),
+        None,
+    )
+    .expect_err("没有密钥时严格恢复必须拒绝");
+    assert!(
+        matches!(&err, crate::error::MediaError::Custom { code, .. } if code == "KEY_REQUIRED"),
+        "unexpected error: {err:?}"
+    );
+    assert!(!store::has_asset(&to_dir, "asset-secret"));
+    assert!(store::instance_asset_id(&to_dir, "secret1").is_none());
+
+    let applied = api::call(
+        "applyCustomSources",
+        &json!({ "dataDir": to_dir, "localIds": [], "items": items, "strict": true }).to_string(),
+        Some(&key_b64),
+    )
+    .unwrap();
+    assert_eq!(applied["sources"][0]["id"], "secret1");
+    assert!(store::has_asset(&to_dir, "asset-secret"));
+}
+
+#[test]
+fn sync_validation_accepts_legacy_non_dvplayer_manifests_and_preserves_host_grants() {
+    let from = tempfile::tempdir().unwrap();
+    let from_dir = from.path().to_string_lossy().to_string();
+    let to = tempfile::tempdir().unwrap();
+    let to_dir = to.path().to_string_lossy().to_string();
+
+    let tv_package = json!({
+        "sites": [
+            { "key": "s1", "name": "Enabled", "type": 1,
+              "api": "https://enabled.example.com/api.php", "searchable": 1, "quickSearch": 1 },
+            { "key": "s2", "name": "Disabled", "type": 1,
+              "api": "https://disabled.example.com/api.php", "searchable": 1, "quickSearch": 1 }
+        ]
+    })
+    .to_string()
+    .into_bytes();
+    let tv_manifest = AssetManifest {
+        asset_id: "legacy-tv".into(),
+        format: "tvbox".into(),
+        display_name: "Legacy TV".into(),
+        allowed_hosts: vec!["enabled.example.com".into()],
+        permissions: crate::custom::store::Permissions {
+            domains: vec!["enabled.example.com".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut tv_state = InstanceState::default();
+    tv_state.enabled_sites = vec!["s1".into()];
+    write_asset(&from_dir, "tv1", &tv_manifest, &tv_package, &tv_state);
+
+    let live_package = b"#EXTM3U\n#EXTINF:-1,One\nhttps://cdn.example.com/one.m3u8\n".to_vec();
+    let live_manifest = AssetManifest {
+        asset_id: "legacy-live".into(),
+        format: "playlist".into(),
+        display_name: "Legacy Live".into(),
+        source_url: "https://example.com/list.m3u".into(),
+        allowed_hosts: vec!["cdn.example.com".into()],
+        permissions: crate::custom::store::Permissions {
+            domains: vec!["cdn.example.com".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    write_asset(&from_dir, "live1", &live_manifest, &live_package, &InstanceState::default());
+
+    let exported = api::call(
+        "exportCustomSources",
+        &json!({
+            "dataDir": from_dir,
+            "sources": [
+                { "id": "tv1", "name": "Legacy TV", "base": "legacy-tv" },
+                { "id": "live1", "name": "Legacy Live", "base": "legacy-live" }
+            ],
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
+    let mut items = exported["items"].as_array().unwrap().clone();
+    for item in &mut items {
+        let manifest = item["data"]["manifest"].as_object_mut().unwrap();
+        manifest.remove("schema");
+        manifest.remove("revision");
+    }
+
+    let applied = api::call(
+        "applyCustomSources",
+        &json!({ "dataDir": to_dir, "localIds": [], "items": Value::Array(items) }).to_string(),
+        None,
+    )
+    .unwrap();
+    assert!(applied["skipped"].as_array().unwrap().is_empty(), "{applied}");
+    assert_eq!(applied["sources"].as_array().unwrap().len(), 2);
+
+    let tv = store::read_manifest(&to_dir, "legacy-tv").unwrap();
+    assert_eq!(tv.format, "tvbox");
+    assert!(tv.allowed_hosts.iter().any(|host| host == "enabled.example.com"));
+    assert!(!tv.allowed_hosts.iter().any(|host| host == "disabled.example.com"));
+    let live = store::read_manifest(&to_dir, "legacy-live").unwrap();
+    assert_eq!(live.format, "playlist");
 }

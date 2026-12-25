@@ -58,8 +58,11 @@ fn reply<T: Serialize>(result: Result<T, MediaError>) -> *mut c_char {
         // （Android JNI 只转发）。code 原样保留：外壳的重试 / 登录失效判断靠它，
         // 不靠文本；核心内部匹配也只看 code，清洗不影响。
         Err(MediaError::Api { code, msg }) => Envelope::err(sanitize_error_text(&msg), Some(code)),
-        Err(MediaError::Custom { code, message, .. }) => {
-            Envelope::err_with_code(sanitize_error_text(&message), None, Some(code))
+        Err(MediaError::Custom { code, message, retryable }) => {
+            Envelope::err_with_retryable(sanitize_error_text(&message), None, Some(code), retryable)
+        }
+        Err(MediaError::Provider { code, message, retryable }) => {
+            Envelope::err_with_retryable(sanitize_error_text(message), None, Some(code.to_string()), retryable)
         }
         Err(err) => Envelope::err(sanitize_error_text(&err.to_string()), None),
     };
@@ -1050,11 +1053,45 @@ pub extern "C" fn dv_hub_sources(handle: *const HubHandle) -> *mut c_char {
     })
 }
 
-/// 筛选参数是可选 JSON；空指针或解析失败都退回默认值。
+/// 旧接口保留宽松解析：空指针或非法 JSON 都使用默认查询。
 fn read_query(ptr: *const c_char) -> ListQuery {
     read_cstr(ptr)
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+fn invalid_query() -> MediaError {
+    MediaError::Custom {
+        code: "INVALID_REQUEST".into(),
+        message: "筛选参数不是合法 JSON".into(),
+        retryable: false,
+    }
+}
+
+/// v2 scoped 接口只把空指针和空字符串视为未传；非空非法 JSON 必须显式失败。
+fn read_query_strict(ptr: *const c_char) -> std::result::Result<ListQuery, MediaError> {
+    if ptr.is_null() {
+        return Ok(ListQuery::default());
+    }
+    let text = read_cstr(ptr).ok_or_else(invalid_query)?;
+    if text.is_empty() {
+        return Ok(ListQuery::default());
+    }
+    serde_json::from_str(&text).map_err(|_| invalid_query())
+}
+
+#[no_mangle]
+pub extern "C" fn dv_hub_source_libraries(handle: *const HubHandle, source_id: *const c_char) -> *mut c_char {
+    guard("dv_hub_source_libraries", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<Vec<MediaLibrary>>(Err(MediaError::Other("null handle".into())));
+        };
+        let Some(id) = read_cstr(source_id) else {
+            return reply::<Vec<MediaLibrary>>(Err(MediaError::Other("null source id".into())));
+        };
+        let _gate = h.queries.enter();
+        reply(h.read().source_libraries(&id))
+    })
 }
 
 #[no_mangle]
@@ -1216,6 +1253,61 @@ pub extern "C" fn dv_hub_genres(handle: *const HubHandle, scope_id: *const c_cha
         };
         let _gate = h.queries.enter();
         reply(h.read().genres(&id))
+    })
+}
+
+/// 自定义源 v2 首页：只取 source_id 指定的已连接源，返回的 ID 已带源前缀。
+#[no_mangle]
+pub extern "C" fn dv_hub_custom_home(handle: *const HubHandle, source_id: *const c_char) -> *mut c_char {
+    guard("dv_hub_custom_home", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<crate::models::HomeFeed>(Err(MediaError::Other("null handle".into())));
+        };
+        let Some(id) = read_cstr(source_id) else {
+            return reply::<crate::models::HomeFeed>(Err(MediaError::Other("null source id".into())));
+        };
+        let _gate = h.queries.enter();
+        reply(h.read().custom_home(&id))
+    })
+}
+
+/// 自定义源 v2 动态筛选定义；没有此能力的源返回错误而不是空数组。
+#[no_mangle]
+pub extern "C" fn dv_hub_custom_filters(handle: *const HubHandle, source_id: *const c_char) -> *mut c_char {
+    guard("dv_hub_custom_filters", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<Vec<crate::models::FilterDefinition>>(Err(MediaError::Other("null handle".into())));
+        };
+        let Some(id) = read_cstr(source_id) else {
+            return reply::<Vec<crate::models::FilterDefinition>>(Err(MediaError::Other("null source id".into())));
+        };
+        let _gate = h.queries.enter();
+        reply(h.read().custom_filters(&id))
+    })
+}
+
+/// 带浏览范围和已选条件的自定义源筛选定义；旧 dv_hub_custom_filters 保持 ABI 不变。
+#[no_mangle]
+pub extern "C" fn dv_hub_custom_filters_scoped(
+    handle: *const HubHandle,
+    source_id: *const c_char,
+    scope_id: *const c_char,
+    query: *const c_char,
+) -> *mut c_char {
+    guard("dv_hub_custom_filters_scoped", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<Vec<crate::models::FilterDefinition>>(Err(MediaError::Other("null handle".into())));
+        };
+        let Some(id) = read_cstr(source_id) else {
+            return reply::<Vec<crate::models::FilterDefinition>>(Err(MediaError::Other("null source id".into())));
+        };
+        let scope = read_cstr(scope_id);
+        let opts = match read_query_strict(query) {
+            Ok(opts) => opts,
+            Err(err) => return reply::<Vec<crate::models::FilterDefinition>>(Err(err)),
+        };
+        let _gate = h.queries.enter();
+        reply(h.read().custom_filters_scoped(&id, scope.as_deref(), &opts))
     })
 }
 
@@ -1787,6 +1879,66 @@ mod tests {
         }
         let value = read(dv_cloud_login_cancel(ptr::null()));
         assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn reply_preserves_structured_error_retryable() {
+        let read = |text: *mut c_char| -> serde_json::Value {
+            assert!(!text.is_null(), "FFI 必须返回 JSON 而不是空指针");
+            let parsed = unsafe { CStr::from_ptr(text) }.to_str().expect("UTF-8").to_owned();
+            dv_string_free(text);
+            serde_json::from_str(&parsed).expect("返回值必须是合法 JSON")
+        };
+        let custom = read(reply::<serde_json::Value>(Err(MediaError::Custom {
+            code: "RATE_LIMITED".into(),
+            message: "请稍后重试".into(),
+            retryable: true,
+        })));
+        assert_eq!(custom["errorCode"], "RATE_LIMITED");
+        assert_eq!(custom["retryable"], true);
+
+        let provider = read(reply::<serde_json::Value>(Err(MediaError::Provider {
+            code: "NOT_ALLOWED",
+            message: "无权访问",
+            retryable: false,
+        })));
+        assert_eq!(provider["errorCode"], "NOT_ALLOWED");
+        assert_eq!(provider["retryable"], false);
+    }
+
+    #[test]
+    fn scoped_query_rejects_nonempty_invalid_json() {
+        let malformed = CString::new("{").unwrap();
+        let error = read_query_strict(malformed.as_ptr()).unwrap_err();
+        assert!(matches!(&error, MediaError::Custom { code, .. } if code == "INVALID_REQUEST"));
+        assert!(read_query(malformed.as_ptr()).filters.is_empty());
+
+        let empty = CString::new("").unwrap();
+        assert!(read_query_strict(empty.as_ptr()).is_ok());
+        assert!(read_query_strict(ptr::null()).is_ok());
+        let valid = CString::new(r#"{"filters":{"genre":"drama"}}"#).unwrap();
+        let parsed = read_query_strict(valid.as_ptr()).unwrap();
+        assert_eq!(parsed.filters.get("genre").and_then(|value| value.as_str()), Some("drama"));
+
+        let hub = dv_hub_new();
+        assert!(!hub.is_null());
+        let source = CString::new("missing").unwrap();
+        let scope = CString::new("").unwrap();
+        let read = |text: *mut c_char| -> serde_json::Value {
+            assert!(!text.is_null(), "FFI 必须返回 JSON 而不是空指针");
+            let parsed = unsafe { CStr::from_ptr(text) }.to_str().expect("UTF-8").to_owned();
+            dv_string_free(text);
+            serde_json::from_str(&parsed).expect("返回值必须是合法 JSON")
+        };
+        let value = read(dv_hub_custom_filters_scoped(
+            hub,
+            source.as_ptr(),
+            scope.as_ptr(),
+            malformed.as_ptr(),
+        ));
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["errorCode"], "INVALID_REQUEST");
+        dv_hub_free(hub);
     }
 
     /// reply() 出口不变量：服务器文本在出口统一清洗、code 原样保留。

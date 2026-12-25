@@ -14,6 +14,23 @@ struct PlayerEpisode: Identifiable, Hashable {
     /// 服务器标记已看（Emby / 飞牛 watched 透传）；选集列表画「已看」角标，
     /// 和详情页同一条口径。
     let watched: Bool
+    var nextItemId: String?
+    /// 分页尚未取全时，列表末尾不一定是本季末集。
+    var isContainerEnd = false
+
+    enum Continuation: Equatable {
+        case episode(String)
+        case followingItem(String)
+    }
+
+    static func continuation(after id: String, in playlist: [PlayerEpisode],
+                             detailNext: String? = nil) -> Continuation? {
+        let index = playlist.firstIndex { $0.id == id }
+        if let index, index + 1 < playlist.count { return .episode(playlist[index + 1].id) }
+        guard let next = index.flatMap({ playlist[$0].nextItemId }) ?? detailNext,
+              !next.isEmpty, next != id, !playlist.contains(where: { $0.id == next }) else { return nil }
+        return .followingItem(next)
+    }
 
     init(id: String, badge: String, meta: String, posterPath: String?, title: String,
          watched: Bool = false) {
@@ -407,6 +424,7 @@ final class PlayerSession: ObservableObject {
     private let discSource: DiscPlayback?
     private var initialStart: Double?
     private var loadToken = 0
+    private var continuationTask: Task<Void, Never>?
 
     /// loadURL 之后到新文件的 `file-loaded` 之前为 true：切集复用同一个 mpv，
     /// 旧文件的 time-pos 回调这时还在路上。放过去会把刚重置的播放位置盖成
@@ -814,7 +832,9 @@ final class PlayerSession: ObservableObject {
         startLoadTimeout(token: token)
     }
 
-    private func begin(itemId: String, startSeconds: Double?) async {
+    private func begin(itemId: String, startSeconds: Double?, followingSeason: Bool = false) async {
+        continuationTask?.cancel()
+        continuationTask = nil
         // 错误面板的「重试」按这次参数再来一遍。
         retryItemId = itemId
         retryStartSeconds = startSeconds
@@ -941,6 +961,18 @@ final class PlayerSession: ObservableObject {
             startLoadTimeout(token: token)
 
             Task { await loadMediaInfo(itemId: itemId) }
+            if followingSeason {
+                continuationTask = Task { [weak self] in
+                    do {
+                        let episodes = try await PlaylistLoader.loadFollowingSeason(core: core, itemId: itemId)
+                        guard let self, !Task.isCancelled, token == self.loadToken,
+                              !self.isStopped, !episodes.isEmpty else { return }
+                        self.setPlaylist(episodes, seriesTitle: nil)
+                    } catch {
+                        if !Task.isCancelled { NSLog("[Play] following season playlist unavailable") }
+                    }
+                }
+            }
         } catch {
             guard token == loadToken, !isStopped else { return }
             loading = false
@@ -1285,16 +1317,56 @@ final class PlayerSession: ObservableObject {
             return
         }
 
-        let index = playlist.firstIndex { $0.id == itemId }
-        if let index, index + 1 < playlist.count {
-            let next = playlist[index + 1]
-            NSLog("[Play] eof \(itemId) -> next \(next.id)")
-            switchTo(itemId: next.id)
+        if let next = PlayerEpisode.continuation(after: itemId, in: playlist) {
+            advance(to: next)
             return
         }
 
-        NSLog("[Play] eof \(itemId) -> close (playlist=\(playlist.count))")
-        requestClose()
+        let state = AppState.shared
+        guard canLoadInPlace, let core = state.core,
+              state.settings.sources.contains(where: { $0.kind == "custom" && itemId.hasPrefix($0.id + ":") }) else {
+            requestClose()
+            return
+        }
+        let token = loadToken
+        let current = itemId
+        continuationTask?.cancel()
+        continuationTask = Task { [weak self] in
+            var target: String?
+            do {
+                let detail = try await core.detail(current)
+                target = detail.nextItemId
+                if target == nil, let parent = detail.parentId, !parent.isEmpty, parent != current,
+                   !Task.isCancelled, let last = self?.playlist.last, last.id == current, last.isContainerEnd {
+                    target = try await core.detail(parent).nextItemId
+                }
+            } catch {
+                if !Task.isCancelled { NSLog("[Play] continuation detail unavailable") }
+            }
+            guard let self, !Task.isCancelled, token == self.loadToken, self.eof, !self.isStopped else { return }
+            // 详情请求期间，补页可能已把本季的下一集送到。
+            if let next = PlayerEpisode.continuation(after: current, in: self.playlist, detailNext: target) {
+                self.advance(to: next)
+            } else {
+                self.requestClose()
+            }
+        }
+    }
+
+    private func advance(to next: PlayerEpisode.Continuation) {
+        switch next {
+        case .episode(let id):
+            switchTo(itemId: id)
+        case .followingItem(let id):
+            traktResetForNextItem()
+            playlist = []
+            seriesTitle = nil
+            seriesYear = nil
+            seriesTmdbId = nil
+            seriesImdbId = nil
+            hintTitle = ""
+            Task { await begin(itemId: id, startSeconds: 0, followingSeason: true) }
+        }
     }
 
     private func handleTracks(_ audio: [RawTrack],
@@ -3054,6 +3126,8 @@ final class PlayerSession: ObservableObject {
     func stop(flush: Bool = false) -> Task<Void, Never>? {
         guard !isStopped else { return nil }
         isStopped = true
+        continuationTask?.cancel()
+        continuationTask = nil
 
         // 音量 / 字幕外观去抖还没落盘的话，关窗这一刻补存（和 Windows 对齐）。
         flushVolume()

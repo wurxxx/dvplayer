@@ -950,17 +950,17 @@ internal fun applyCustomSourcesSection(
     section: JsonElement,
 ): Boolean {
     val items = (section as? JsonObject)?.get("items")?.jsonArray ?: return false
-    val active = JsonArray(items.filter { element ->
-        val obj = element as? JsonObject ?: return@filter false
-        obj["deleted"]?.jsonPrimitive?.booleanOrNull != true
-    })
     val localCustom = repo.configs.filter { it.kind == "custom" }
     val payload = buildJsonObject {
         put("dataDir", dataDir)
         putJsonArray("localIds") { localCustom.forEach { add(JsonPrimitive(it.id)) } }
-        put("items", active)
+        put("items", items)
+        put("strict", true)
     }
     val data = DvCore.customCall("applyCustomSources", payload.toString()).jsonObject
+    if ((data["skipped"] as? JsonArray)?.isNotEmpty() == true) {
+        throw IllegalStateException("部分自定义源同步数据校验失败，已取消本次恢复")
+    }
     val appliedRows = (data["sources"] as? JsonArray)
         ?.mapNotNull { it as? JsonObject }
         .orEmpty()

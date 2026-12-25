@@ -100,8 +100,6 @@ struct CustomLiveView: View {
 
 /// 直播页文案与频道徽标：和 Windows 版同一套标题规范化 / 技术码隐藏规则。
 private enum LiveText {
-    private static let placeholderChannelLogo = "7kv0qw0c3af3x"
-
     private static let badgeColors: [Color] = [
         Color(hex: 0x2D7BE4), Color(hex: 0xF26B38), Color(hex: 0xD43C4C), Color(hex: 0xA653D6),
         Color(hex: 0x1FA096), Color(hex: 0xCC8223), Color(hex: 0x5174E8), Color(hex: 0x1297A5),
@@ -116,19 +114,18 @@ private enum LiveText {
     }
 
     static func isUsefulChannelLogo(_ path: String?) -> Bool {
-        guard let path, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return !path.localizedCaseInsensitiveContains(placeholderChannelLogo)
+        path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     static func badgeLabel(_ title: String?) -> String {
         let value = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let upper = value.uppercased()
-        if upper.hasPrefix("CCTV") {
-            let rest = String(value.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-            let token = String(rest.prefix { $0.isNumber || $0 == "+" || $0 == "K" || $0 == "k" })
-            return token.isEmpty ? "CCTV" : ("C" + token).uppercased()
+        let prefix = value.prefix { $0.isASCII && $0.isLetter }
+        if !prefix.isEmpty {
+            let number = value.dropFirst(prefix.count).drop(while: { $0.isWhitespace || $0 == "-" })
+                .prefix { $0.isNumber || $0 == "+" }
+            if !number.isEmpty { return (String(prefix.prefix(1)) + number.prefix(3)).uppercased() }
+            return prefix.prefix(4).uppercased()
         }
-        if upper.hasPrefix("CGTN") { return "CGTN" }
         let cjk = String(value.prefix { ch in
             guard let scalar = ch.unicodeScalars.first else { return false }
             return scalar.value >= 0x3400 && scalar.value <= 0x9FFF
@@ -277,7 +274,7 @@ private struct LiveChannels: View {
                                          onCurrentProgramme: { title in
                                              subtitleCache[channel.id] = title ?? ""
                                          },
-                                         onWatch: { play(channel) })
+                                         onWatch: play)
                                 .id("\(channel.id)|\(scheduleRevision)|\(channel.id == refreshChannelId ? 1 : 0)")
                         } else if loading && channels.isEmpty {
                             ProgressView("正在读取频道…")
@@ -508,7 +505,7 @@ private struct LiveChannels: View {
                         if needSubtitle, let rows = try? await core.liveProgrammes(id, refresh: false) {
                             let sorted = rows.sorted { $0.startMs < $1.startMs }
                             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                            if let current = Self.currentProgramme(sorted, nowMs: nowMs) {
+                            if let current = LiveSchedule.currentProgramme(sorted, nowMs: nowMs) {
                                 subtitle = LiveText.displayTitle(current.title)
                             } else {
                                 subtitle = ""
@@ -536,15 +533,12 @@ private struct LiveChannels: View {
         playError = nil
     }
 
-    /// 只播频道直播源：节目单为空 / 节目卡片本身不参与播放链路。
-    private func play(_ channel: MediaItem) {
+    private func play(itemId: String, title: String) {
         cancelPlaybackRequest()
         guard let core = state.core else {
             playError = "未连接"
             return
         }
-        let itemId = channel.id
-        let title = channel.title
         playTask = Task {
             do {
                 let source = try await core.playSource(itemId)
@@ -557,26 +551,36 @@ private struct LiveChannels: View {
             }
         }
     }
+}
 
-    /// 当前正在直播的节目：优先取已到结束时间的区间，其次取 `isLive` 标记。
-    nonisolated fileprivate static func currentProgramme(_ rows: [LiveProgramme], nowMs: Int64) -> LiveProgramme? {
+/// 节目单已按开始时间升序排列。只有缺少结束时间时才用直播标记补充判断。
+enum LiveSchedule {
+    static func currentProgramme(_ rows: [LiveProgramme], nowMs: Int64) -> LiveProgramme? {
         let timed = rows.last { row in
             guard row.startMs <= nowMs, let end = row.endMs else { return false }
             return nowMs < end
         }
         if let timed { return timed }
-        return rows.first { $0.isLive }
+        return rows.first { $0.isLive && $0.startMs <= nowMs && $0.endMs == nil }
+    }
+
+    static func catchups(_ rows: [LiveProgramme], channelId: String, nowMs: Int64)
+        -> [(programme: LiveProgramme, itemId: String)] {
+        rows.reversed().compactMap { row in
+            guard row.canCatchup, !row.isLive, let end = row.endMs, row.startMs < end, end <= nowMs,
+                  let itemId = row.playItemId, itemId != channelId,
+                  !itemId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return (row, itemId)
+        }
     }
 }
 
-/// 右侧主区：Hero 当前节目 + 接下来列表。只展示当前直播与未来节目，
-/// 不提供日期、回看或重播入口；节目单读取失败 / 无节目时只保留「当前暂无节目」。
 private struct LiveNowPanel: View {
     @EnvironmentObject private var state: AppState
     let channel: MediaItem
     let refresh: Bool
     let onCurrentProgramme: (String?) -> Void
-    let onWatch: () -> Void
+    let onWatch: (String, String) -> Void
 
     @State private var programmes: [LiveProgramme] = []
     @State private var loading = true
@@ -592,12 +596,17 @@ private struct LiveNowPanel: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
-            let snapshot = Self.snapshot(programmes, nowMs: nowMs)
+            let current = LiveSchedule.currentProgramme(programmes, nowMs: nowMs)
+            let upcoming = programmes.filter { $0.startMs > nowMs && $0.id != current?.id }
+            let catchups = LiveSchedule.catchups(programmes, channelId: channel.id, nowMs: nowMs)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    hero(current: snapshot.current, nowMs: nowMs)
-                    if !snapshot.upcoming.isEmpty {
-                        upcomingSection(snapshot.upcoming)
+                    hero(current: current, nowMs: nowMs)
+                    if !upcoming.isEmpty {
+                        upcomingSection(upcoming)
+                    }
+                    if !catchups.isEmpty {
+                        catchupSection(catchups)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -622,7 +631,7 @@ private struct LiveNowPanel: View {
             let sorted = rows.sorted { $0.startMs < $1.startMs }
             programmes = sorted
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            if let current = Self.snapshot(sorted, nowMs: nowMs).current {
+            if let current = LiveSchedule.currentProgramme(sorted, nowMs: nowMs) {
                 onCurrentProgramme(LiveText.displayTitle(current.title))
             } else {
                 onCurrentProgramme(nil)
@@ -635,8 +644,7 @@ private struct LiveNowPanel: View {
         loading = false
     }
 
-    private var heroPath: String? {
-        let current = Self.snapshot(programmes, nowMs: Int64(Date().timeIntervalSince1970 * 1000)).current
+    private func heroPath(for current: LiveProgramme?) -> String? {
         if let poster = current?.posterPath, !poster.isEmpty { return poster }
         return LiveText.isUsefulChannelLogo(channel.posterPath) ? channel.posterPath : nil
     }
@@ -650,6 +658,7 @@ private struct LiveNowPanel: View {
         } else {
             subtitle = loading ? "正在读取节目单…" : "当前暂无节目"
         }
+        let heroPath = heroPath(for: current)
         return ZStack(alignment: .bottomLeading) {
             LiveHeroBackground(path: heroPath)
                 .id(heroPath ?? "")
@@ -667,7 +676,9 @@ private struct LiveNowPanel: View {
                     .padding(.vertical, 5)
                     .background(Theme.onImagePillBg, in: Capsule())
                     Spacer(minLength: 8)
-                    Button(action: onWatch) {
+                    Button {
+                        onWatch(channel.id, channel.title)
+                    } label: {
                         Label("立即观看", systemImage: "play.fill")
                     }
                     .buttonStyle(PrimaryButtonStyle())
@@ -763,14 +774,40 @@ private struct LiveNowPanel: View {
         .padding(.bottom, 10)
     }
 
-    private static func snapshot(_ rows: [LiveProgramme], nowMs: Int64)
-        -> (current: LiveProgramme?, upcoming: [LiveProgramme]) {
-        let sorted = rows.sorted { $0.startMs < $1.startMs }
-        let current = LiveChannels.currentProgramme(sorted, nowMs: nowMs)
-        let upcoming = sorted.filter { row in
-            row.startMs > nowMs && row.id != current?.id
+    private func catchupSection(_ rows: [(programme: LiveProgramme, itemId: String)]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 2) {
+            Text("节目回看")
+                .font(.system(size: Tokens.caption, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            ForEach(rows, id: \.programme.id) { entry in
+                let row = entry.programme
+                Button {
+                    onWatch(entry.itemId, row.title)
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+                             format: .dateTime.month().day().hour().minute())
+                            .font(.system(size: Tokens.caption))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.muted)
+                        Text(LiveText.displayTitle(row.title))
+                            .font(.system(size: Tokens.control))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Label("回看", systemImage: "play.fill")
+                            .font(.system(size: Tokens.caption))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(LiveText.displayTitle(row.title))
+            }
         }
-        return (current, upcoming)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
     }
 
     private static func startTime(_ row: LiveProgramme) -> String {

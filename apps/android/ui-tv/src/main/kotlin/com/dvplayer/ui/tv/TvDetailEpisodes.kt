@@ -186,8 +186,10 @@ internal suspend fun loadDetailEpisodes(
     pendingSeasonId: String?,
     keptSelectionId: String?,
 ): EpisodeLists {
+    // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
+    // 只取第一页会静默丢集。
     val kids = runCatchingNoCancellation {
-        repo.children(detail.singleChildId ?: detail.id, pageSize = 200).items
+        repo.childrenAll(detail.singleChildId ?: detail.id, pageSize = 200)
     }.getOrDefault(emptyList())
     val outSeasons: List<MediaItem>
     val chosen: String?

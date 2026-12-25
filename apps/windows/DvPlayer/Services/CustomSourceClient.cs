@@ -150,7 +150,11 @@ internal sealed record CustomPermissions(
     IReadOnlyList<string> Domains,
     IReadOnlyList<string> Capabilities,
     IReadOnlyList<string> Unsupported,
-    bool Http);
+    bool Http,
+    IReadOnlyList<string> MediaDomains,
+    IReadOnlyList<string> ImageDomains,
+    IReadOnlyList<string> OptionalCapabilities,
+    IReadOnlyList<string> RequiredUnsupported);
 
 internal sealed record CustomFieldOption(string Label, JsonElement Value, bool Home);
 
@@ -247,7 +251,11 @@ internal sealed record CustomManifest(
     IReadOnlyList<CustomDuplicateAsset> Duplicates,
     long? Size,
     IReadOnlyList<string> WarehouseParent,
-    string? IconPng)
+    string? IconPng,
+    int Schema,
+    int Revision,
+    IReadOnlyList<string> Features,
+    int ContainerVersion)
 {
     public bool IsEncryptedPlaceholder => Locked || (Format == "encrypted" && string.IsNullOrEmpty(StagingId));
 }
@@ -693,14 +701,19 @@ internal static class CustomSourceClient
     private static CustomManifest ParseManifest(JsonElement e)
     {
         var permissions = new CustomPermissions(
-            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), false);
+            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), false,
+            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
         if (e.TryGetProperty("permissions", out var p) && p.ValueKind == JsonValueKind.Object)
         {
             permissions = new CustomPermissions(
                 CustomJson.StringList(p, "domains"),
                 CustomJson.StringList(p, "capabilities"),
                 CustomJson.StringList(p, "unsupported"),
-                CustomJson.Bool(p, "http"));
+                CustomJson.Bool(p, "http"),
+                CustomJson.StringList(p, "mediaDomains"),
+                CustomJson.StringList(p, "imageDomains"),
+                CustomJson.StringList(p, "optionalCapabilities"),
+                CustomJson.StringList(p, "requiredUnsupported"));
         }
 
         var fields = new List<CustomSettingField>();
@@ -896,7 +909,11 @@ internal static class CustomSourceClient
             duplicates,
             size,
             CustomJson.StringList(e, "warehouseParent"),
-            CustomJson.StrOrNull(e, "iconPng"));
+            CustomJson.StrOrNull(e, "iconPng"),
+            CustomJson.Int(e, "schema", 1),
+            CustomJson.Int(e, "revision", 1),
+            CustomJson.StringList(e, "features"),
+            CustomJson.Int(e, "containerVersion"));
     }
 
     private static CustomInstanceInfo ParseInstanceInfo(JsonElement e)

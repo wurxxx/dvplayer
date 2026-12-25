@@ -547,6 +547,63 @@ pub extern "system" fn Java_com_dvplayer_core_Native_hubLibraries<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_hubCustomHome<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    handle: jlong,
+    source_id: JString<'l>,
+) -> jstring {
+    let id = read(&mut env, &source_id);
+    unsafe {
+        take(
+            &mut env,
+            core::dv_hub_custom_home(handle as *const core::HubHandle, cstr(&id)),
+        )
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_hubCustomFilters<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    handle: jlong,
+    source_id: JString<'l>,
+) -> jstring {
+    let id = read(&mut env, &source_id);
+    unsafe {
+        take(
+            &mut env,
+            core::dv_hub_custom_filters(handle as *const core::HubHandle, cstr(&id)),
+        )
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_hubCustomFiltersScoped<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    handle: jlong,
+    source_id: JString<'l>,
+    scope_id: JString<'l>,
+    query: JString<'l>,
+) -> jstring {
+    let id = read(&mut env, &source_id);
+    let scope = read(&mut env, &scope_id);
+    let q = read(&mut env, &query);
+    unsafe {
+        take(
+            &mut env,
+            core::dv_hub_custom_filters_scoped(
+                handle as *const core::HubHandle,
+                cstr(&id),
+                cstr(&scope),
+                cstr(&q),
+            ),
+        )
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dvplayer_core_Native_hubItems<'l>(
     mut env: JNIEnv<'l>,
     _this: JObject<'l>,

@@ -60,7 +60,7 @@ object PlayerUiModelFactory {
         /** 菜单 / 媒体信息里对内核的补充，如「DV 整形」。 */
         engineNote: String? = null,
         episodes: List<PlayerEpisode> = emptyList(),
-        hasNext: Boolean = false,
+        containerNextItemId: String? = null,
         /**
          * 剧名（剧集才有）：顶栏标题用它和当前集号拼「剧名 + 第 N 集」。
          * 电影 / 单集为 null。多季时调用方应传整部剧名（rootSeriesTitle）。
@@ -75,6 +75,13 @@ object PlayerUiModelFactory {
             .takeIf { it > 0 }
             ?: (detail?.runtimeSeconds ?: 0) * 1000
         val positionMs = play.positionSeconds.coerceAtLeast(0) * 1000
+        // 季内按选集顺序播放；只有确认是末集，才使用容器的跨季关系。
+        val index = episodes.indexOfFirst { it.current }
+        val next = when {
+            index < 0 -> detail?.nextItemId
+            index < episodes.lastIndex -> episodes[index + 1].id
+            else -> detail?.nextItemId ?: containerNextItemId
+        }
 
         return PlayerUiModel(
             title = displayTitle(play, detail, seriesTitle, episodes, currentEpisodeNumber),
@@ -88,7 +95,7 @@ object PlayerUiModelFactory {
             paused = false,
             speed = 1f,
             videoAspect = aspect(video),
-            hasNext = hasNext,
+            nextItemId = next?.takeIf { it.isNotBlank() && it != play.itemId && it != detail?.id },
             episodes = episodes,
             video = videoSheet(video, play, engine, engineNote),
             audios = audioTracks(play, info),

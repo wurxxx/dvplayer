@@ -24,8 +24,12 @@ import kotlinx.serialization.json.put
 @Serializable
 data class CustomPermissions(
     val domains: List<String> = emptyList(),
+    val mediaDomains: List<String> = emptyList(),
+    val imageDomains: List<String> = emptyList(),
     val capabilities: List<String> = emptyList(),
+    val optionalCapabilities: List<String> = emptyList(),
     val unsupported: List<String> = emptyList(),
+    val requiredUnsupported: List<String> = emptyList(),
     val http: Boolean = false,
 )
 
@@ -132,6 +136,10 @@ data class CustomManifest(
     val author: String = "",
     val definitionId: String = "",
     val api: String = "",
+    val schema: Int = 1,
+    val revision: Int = 1,
+    val features: List<String> = emptyList(),
+    val containerVersion: Int = 0,
     val requires: List<String> = emptyList(),
     val allowHttpDeclared: Boolean = false,
     val permissions: CustomPermissions = CustomPermissions(),
@@ -157,6 +165,10 @@ data class CustomPreview(
     val author: String = "",
     val definitionId: String = "",
     val api: String = "",
+    val schema: Int = 1,
+    val revision: Int = 1,
+    val features: List<String> = emptyList(),
+    val containerVersion: Int = 0,
     val requires: List<String> = emptyList(),
     val allowHttpDeclared: Boolean = false,
     val permissions: CustomPermissions = CustomPermissions(),

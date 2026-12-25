@@ -1,0 +1,64 @@
+{
+  "http": [],
+  "cases": [
+    {
+      "method": "list",
+      "request": {},
+      "expect": {
+        "items": [
+          {
+            "ref": {
+              "kind": "movie",
+              "id": "item-1"
+            },
+            "title": "合成加密海报影片",
+            "kind": "movie",
+            "posterPath": "https://img.example.com/posters/p1.enc"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "item-1"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "main",
+            "name": "主线路",
+            "url": "https://media.example.com/decode/item-1.m3u8"
+          }
+        ],
+        "defaultSourceId": "main"
+      }
+    },
+    {
+      "method": "image",
+      "request": {
+        "url": "https://img.example.com/posters/p1.enc"
+      },
+      "expect": {
+        "url": "https://img.example.com/posters/p1.enc",
+        "headers": {
+          "Referer": "https://img.example.com/"
+        },
+        "decode": {
+          "algorithm": "aes-cbc",
+          "key": "00000000000000000000000000000000",
+          "iv": "00000000000000000000000000000000",
+          "padding": "pkcs7"
+        }
+      }
+    },
+    {
+      "method": "image",
+      "request": {
+        "url": "https://other.example.com/posters/p1.enc"
+      },
+      "expectError": "NOT_ALLOWED"
+    }
+  ]
+}

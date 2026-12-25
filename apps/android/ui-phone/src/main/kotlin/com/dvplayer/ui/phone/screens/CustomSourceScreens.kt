@@ -72,6 +72,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+internal const val ENABLE_URL_IMPORT = false
+
 /** 手机端自定义源：导入（文件 / 订阅地址）与管理（设置 / 刷新 / 替换 / 删除）。 */
 
 internal fun customFormatLabel(format: String): String = when (format) {
@@ -721,21 +723,23 @@ fun CustomSourceImportSheet(
 
             val current = preview
             if (current == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DvPill("本地文件", selected = mode == "file", onClick = {
-                        if (mode != "file") {
-                            mode = "file"
-                            schedulePreview()
-                        }
-                    })
-                    DvPill("在线地址", selected = mode == "url", onClick = {
-                        if (mode != "url") {
-                            mode = "url"
-                            schedulePreview()
-                        }
-                    })
+                if (ENABLE_URL_IMPORT) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DvPill("本地文件", selected = mode == "file", onClick = {
+                            if (mode != "file") {
+                                mode = "file"
+                                schedulePreview()
+                            }
+                        })
+                        DvPill("在线地址", selected = mode == "url", onClick = {
+                            if (mode != "url") {
+                                mode = "url"
+                                schedulePreview()
+                            }
+                        })
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
-                Spacer(Modifier.height(6.dp))
                 if (mode == "file") {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1113,23 +1117,11 @@ fun CustomSourceManageSheet(
                 CustomSection("来源信息")
                 CustomCard {
                     CustomInfoRow("名称", currentManifest.displayName)
-                    CustomInfoRow(
-                        "作者 / 版本",
-                        listOf(currentManifest.author, currentManifest.version)
-                            .filter { it.isNotBlank() }.joinToString(" · "),
-                    )
                     CustomInfoRow("格式", customFormatLabel(currentManifest.format))
-                    CustomInfoRow("协议", currentManifest.api)
-                    CustomInfoRow("信任状态", customTrustLabel(currentManifest.trust, currentManifest.signaturePresent))
-                    CustomInfoRow("指纹", currentManifest.fingerprint)
-                    CustomInfoRow("允许域名", currentManifest.permissions.domains.joinToString("、"))
-                    CustomInfoRow(
-                        "不支持项",
-                        currentManifest.permissions.unsupported.joinToString("、"),
-                        danger = currentManifest.permissions.unsupported.isNotEmpty(),
-                    )
-                    CustomInfoRow("已确认明文 HTTP", if (allowHttp) "是" else "否")
-                    CustomInfoRow("会话状态", instanceSummary)
+                    if (currentManifest.version.isNotBlank()) {
+                        val ver = currentManifest.version.trim()
+                        CustomInfoRow("版本", if (ver.startsWith('v')) ver else "v$ver")
+                    }
                 }
             } else {
                 CustomHintText(loadError ?: "正在读取来源信息…")
@@ -1236,12 +1228,6 @@ fun CustomSourceManageSheet(
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CustomButton(
-                    text = "刷新订阅",
-                    onClick = { doRefresh() },
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy,
-                )
                 CustomButton(
                     text = "替换文件…",
                     onClick = ::doReplacePicked,

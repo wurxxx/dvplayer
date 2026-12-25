@@ -15,6 +15,7 @@ class CoreException(
     message: String,
     val code: Long? = null,
     val errorCode: String? = null,
+    val retryable: Boolean = false,
 ) : Exception(message)
 
 /**
@@ -43,7 +44,7 @@ private inline fun <reified T> decodeEnvelope(text: String): T {
         throw CoreException("核心响应解析失败：${err.message}（原文：${text.take(200)}）")
     }
     if (!envelope.ok) {
-        throw CoreException(envelope.error ?: "核心返回失败", envelope.code, envelope.errorCode)
+        throw CoreException(envelope.error ?: "核心返回失败", envelope.code, envelope.errorCode, envelope.retryable ?: false)
     }
     return envelope.data ?: throw CoreException("核心响应缺少 data")
 }
@@ -62,7 +63,7 @@ private fun expectOk(text: String) {
         throw CoreException("核心响应解析失败：${err.message}（原文：${text.take(200)}）")
     }
     if (!envelope.ok) {
-        throw CoreException(envelope.error ?: "核心返回失败", envelope.code, envelope.errorCode)
+        throw CoreException(envelope.error ?: "核心返回失败", envelope.code, envelope.errorCode, envelope.retryable ?: false)
     }
 }
 
@@ -297,6 +298,33 @@ class MediaHub private constructor(private var handle: Long) : Closeable {
 
     fun libraries(): List<MediaLibrary> = decodeEnvelope(Native.hubLibraries(raw()))
 
+    /** 自定义源 v2 首页；只查询指定源，返回的条目 ID 已带源前缀。 */
+    fun customHome(sourceId: String): HomeFeed =
+        decodeEnvelope(Native.hubCustomHome(raw(), sourceId))
+
+    /** 自定义源 v2 动态筛选定义；没有此能力时抛错，不返回伪造的空列表。 */
+    fun customFilters(sourceId: String): List<FilterDefinition> =
+        decodeEnvelope(Native.hubCustomFilters(raw(), sourceId))
+
+    /**
+     * 按浏览范围与已选条件取动态筛选定义。[scopeId] 传限定过的不透明 ID
+     * （空 = 不限范围），[query] 携带当前已选条件（null = 默认）。
+     * scope 必须属于 [sourceId]，没有此能力时抛错。
+     */
+    fun customFiltersScoped(
+        sourceId: String,
+        scopeId: String = "",
+        query: ListQuery? = null,
+    ): List<FilterDefinition> =
+        decodeEnvelope(
+            Native.hubCustomFiltersScoped(
+                raw(),
+                sourceId,
+                scopeId,
+                query?.let { CoreJson.format.encodeToString(ListQuery.serializer(), it) }.orEmpty(),
+            ),
+        )
+
     fun items(
         libraryId: String,
         page: Int = 1,
@@ -319,12 +347,26 @@ class MediaHub private constructor(private var handle: Long) : Closeable {
         libraries: List<String> = emptyList(),
         offset: Int = 0,
         limit: Int = 60,
+        filters: Map<String, JsonElement> = emptyMap(),
+        sort: String? = null,
+        descending: Boolean = false,
+        cursor: String? = null,
     ): DiscoveryResult = decodeEnvelope(
         Native.hubDiscover(
             raw(),
             CoreJson.format.encodeToString(
                 DiscoverRequest.serializer(),
-                DiscoverRequest(query = query, sources = sources, libraries = libraries, offset = offset, limit = limit),
+                DiscoverRequest(
+                    query = query,
+                    sources = sources,
+                    libraries = libraries,
+                    offset = offset,
+                    limit = limit,
+                    filters = filters,
+                    sort = sort,
+                    descending = descending,
+                    cursor = cursor,
+                ),
             ),
         ),
     )
@@ -340,6 +382,10 @@ class MediaHub private constructor(private var handle: Long) : Closeable {
         val libraries: List<String>,
         val offset: Int,
         val limit: Int,
+        val filters: Map<String, JsonElement>,
+        val sort: String?,
+        val descending: Boolean,
+        val cursor: String?,
     )
 
     /** 同一部片在各源的条目（搜索结果切源用）。 */

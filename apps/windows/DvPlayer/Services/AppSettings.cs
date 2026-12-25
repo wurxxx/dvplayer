@@ -29,6 +29,9 @@ public sealed class AppSettings
 
     public string? LastSourceId { get; set; }
 
+    /// <summary>上次选择自定义源文件的目录（导入与替换共用）。</summary>
+    public string? LastCustomSourceFolder { get; set; }
+
     public Dictionary<string, LibraryCollageOptions> LibraryCollages { get; set; } = new();
 
     public LibraryCollageOptions CollageFor(string? sourceId) =>

@@ -29,7 +29,7 @@
         <StackPanel x:Name="ScopeBar" Orientation="Horizontal" />
       </ScrollViewer>
 
-      <TextBlock x:Name="StatusText" Style="{StaticResource Caption}"
+      <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" TextWrapping="Wrap"
                  Margin="2,10,0,0" Visibility="Collapsed" />
 
       <!-- 最近搜索：输入框为空（空态）时贴在标题下方，位置和 macOS 一致。

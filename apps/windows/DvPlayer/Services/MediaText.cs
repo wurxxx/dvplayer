@@ -52,6 +52,9 @@ public static class MediaText
         "season" => "季",
         "episode" => "单集",
         "folder" => "剧集",
+        "collection" => "合集",
+        "channel" => "频道",
+        "programme" => "节目",
         "video" => "视频",
         _ => kind,
     };
@@ -74,7 +77,7 @@ public static class MediaText
     /// <summary>能直接交给播放器的类型；其余（剧集 / 季 / 目录）要先看详情。</summary>
     public static bool IsPlayable(string kind) => kind switch
     {
-        "movie" or "episode" or "video" => true,
+        "movie" or "episode" or "video" or "channel" => true,
         _ => false,
     };
 

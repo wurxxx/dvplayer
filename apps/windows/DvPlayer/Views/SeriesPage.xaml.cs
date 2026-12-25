@@ -63,6 +63,10 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     private int _episodeTotal;
     /// <summary>核心是否明确给了下一集页（自定义源拿不到总数时靠它续页）。</summary>
     private bool _episodesMore;
+    /// <summary>自定义源 v2 的不透明续页游标；普通源始终为 null，按数字页码翻。</summary>
+    private string? _nextCursor;
+    /// <summary>集列表下一个实际数字页码；游标分页也保留它，供缓存恢复和旧源回退。</summary>
+    private int _episodesNextPage = 2;
     /// <summary>当前 _episodeTotal 是否是真实总数；未知时界面显示“已加载 N 集”。</summary>
     private bool _episodeTotalKnown = true;
 
@@ -635,7 +639,38 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                     $"children={kids.Count}/{childTotal} detailMs={detailMs} childrenMs={clock.ElapsedMilliseconds}" +
                     (detail.Ok ? "" : $" err={detail.Error}"));
 
-        var seasons = kids.Where(k => k.Kind == "season").OrderBy(k => k.SeasonNumber ?? 0).ToList();
+        var seasons = kids.Where(SeasonPageCollector.IsSeason).ToList();
+        if (seasons.Count > 0 && childData is not null &&
+            (childMore || !string.IsNullOrEmpty(childData.NextCursor)))
+        {
+            // 季分页有自己的游标和页码，不能污染后面的跨季/单季集游标。
+            var collected = await CollectSeasonPagesAsync(core, _itemId, childData).ConfigureAwait(true);
+            if (!collected.Complete)
+            {
+                Trace.Write($"seasons incomplete id={_itemId} stop={collected.StopReason} " +
+                            $"pages={collected.PageCount} seasons={collected.Seasons.Count}");
+                // 不把已收集的部分季渲染成完整季表，也不写进详情缓存。
+                _episodesError = "季列表未完整加载，请刷新重试";
+                _localSeasonCount = 0;
+                _localEpisodeCount = 0;
+                _crossSeason = false;
+                _seasonItems = new List<MediaItemDto>();
+                _seasons = new List<SeasonChip>();
+                _currentSeasonId = null;
+                _episodesParentId = null;
+                _nextCursor = null;
+                _episodesNextPage = 2;
+                UpdateSeasonPicker();
+                await RenderEpisodesAsync(new List<MediaItemDto>(), 0, totalKnown: false)
+                    .ConfigureAwait(true);
+                return;
+            }
+
+            seasons = collected.Seasons.ToList();
+        }
+
+        // 只有收集结束（或首页明确没有下一页）才排序并选择默认季。
+        seasons = seasons.OrderBy(k => k.SeasonNumber ?? 0).ToList();
         _localSeasonCount = seasons.Count;
 
         // 未刮削目录：子项就是每一集，文件数才是真实集数。
@@ -702,11 +737,13 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 _episodesAreFlat = false;
                 _episodesError = null;
                 _episodesParentId = _itemId;
+                _nextCursor = allData?.NextCursor;
+                _episodesNextPage = 2;
                 await RenderEpisodesAsync(allItems, allTotal, allData?.KnownTotal is not null, allMore).ConfigureAwait(true);
 
                 if (allMore && allItems.Count > 0)
                 {
-                    _ = FillEpisodesAsync(_itemId, 2);
+                    _ = FillEpisodesAsync(_itemId, _episodesNextPage);
                 }
                 else
                 {
@@ -729,11 +766,13 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         // 这一分支也要记归属：点「1-30 / 31-60」靠它判断，漏了就会高亮变了但不滚；
         // 后台补页的循环条件也用它。缓存恢复那条路径一直是设的，所以以前只在这条路径上坏。
         _episodesParentId = _itemId;
+        _nextCursor = childData?.NextCursor;
+        _episodesNextPage = 2;
         await RenderEpisodesAsync(kids, childTotal, childData?.KnownTotal is not null, childMore).ConfigureAwait(true);
 
         if (childMore && kids.Count > 0)
         {
-            _ = FillEpisodesAsync(_itemId, 2);
+            _ = FillEpisodesAsync(_itemId, _episodesNextPage);
         }
         else
         {
@@ -798,6 +837,31 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         return false;
     }
 
+    private async Task<SeasonPageCollector> CollectSeasonPagesAsync(
+        MediaCore core, string parentId, PagedDto<MediaItemDto> firstPage)
+    {
+        var collector = new SeasonPageCollector(firstPage);
+        while (collector.CanContinue)
+        {
+            var requestCursor = collector.NextCursor;
+            var page = collector.NextPage;
+            ListQuery? query = requestCursor is null ? null : new ListQuery { Cursor = requestCursor };
+            try
+            {
+                var result = await Task.Run(() => core.Children(parentId, page, EpisodePageSize, query))
+                    .ConfigureAwait(true);
+                collector.AddPage(result, requestCursor);
+            }
+            catch (Exception ex)
+            {
+                Trace.Write($"seasons page error id={parentId} page={page} err={ex.Message}");
+                collector.AddPage(ApiResult<PagedDto<MediaItemDto>>.Fail(ex.Message), requestCursor);
+            }
+        }
+
+        return collector;
+    }
+
     /// <summary>缓存命中：把上次的详情、演职、季、集直接铺回去。</summary>
     private async Task ApplySnapshotAsync(DetailSnapshot snapshot, string? preferredSeasonId = null)
     {
@@ -834,6 +898,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         }
 
         _episodesParentId = snapshot.CrossSeason ? _itemId : seasonId ?? _itemId;
+        // 在 RenderEpisodesAsync 写缓存前恢复游标和实际下一页；旧快照没有这些字段时按数字页回退。
+        var restoredCursor = EpisodePageCursor.Restore(
+            snapshot.EpisodesNextCursor,
+            snapshot.EpisodesNextPage,
+            snapshot.Episodes.Count,
+            EpisodePageSize);
+        _nextCursor = restoredCursor.NextCursor;
+        _episodesNextPage = restoredCursor.NextPage;
 
         RenderHeader();
         ApplyPeople(snapshot.People);
@@ -844,8 +916,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         if (snapshot.EpisodesMore ||
             (snapshot.EpisodesTotalKnown && snapshot.Episodes.Count < snapshot.EpisodesTotal))
         {
-            _ = FillEpisodesAsync(_episodesParentId ?? _itemId,
-                Math.Max(2, snapshot.Episodes.Count / EpisodePageSize + 1));
+            _ = FillEpisodesAsync(_episodesParentId ?? _itemId, _episodesNextPage);
         }
         else
         {
@@ -884,6 +955,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         }
 
         _episodesParentId = parentId;
+        _nextCursor = null;
+        _episodesNextPage = 2;
         _activeSeason = 0;
         _activeEpisode = 0;
         _rangePicked = false;
@@ -908,16 +981,20 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         var total = firstData?.KnownTotal ?? items.Count;
         var totalKnown = firstData?.KnownTotal is not null;
         var more = firstData?.More == true;
+        if (result.Ok)
+        {
+            _nextCursor = firstData?.NextCursor;
+        }
 
         Trace.Write($"episodes first parent={parentId} ok={result.Ok} n={items.Count} " +
                     $"total={firstData?.KnownTotal?.ToString() ?? "?"} more={more} " +
-                    $"ms={clock.ElapsedMilliseconds}");
+                    $"cursor={_nextCursor is not null} ms={clock.ElapsedMilliseconds}");
 
         await RenderEpisodesAsync(items, total, totalKnown, more).ConfigureAwait(true);
 
         if (result.Ok && more && items.Count > 0)
         {
-            _ = FillEpisodesAsync(parentId, 2);
+            _ = FillEpisodesAsync(parentId, _episodesNextPage);
         }
         else
         {
@@ -964,7 +1041,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return false;
         }
 
-        var query = _crossSeason ? CrossSeasonQuery() : null;
+        var baseQuery = _crossSeason ? CrossSeasonQuery() : new ListQuery();
+        var requestCursor = _nextCursor;
+        var query = baseQuery with { Cursor = requestCursor };
         var result = await Task.Run(() => core.Children(parentId, page, EpisodePageSize, query))
             .ConfigureAwait(true);
         var items = result.Ok
@@ -978,6 +1057,18 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
         if (result.Ok && result.Data is { } data)
         {
+            // 游标原样续传；服务器返回重复游标说明分页没有进展，
+            // 可诊断地停止，别原地空转。
+            if (requestCursor is not null && data.NextCursor == requestCursor)
+            {
+                Trace.Write($"episodes cursor stalled parent={parentId} page={page} " +
+                            $"cursor={requestCursor}");
+                _episodesMore = false;
+                _nextCursor = null;
+                return false;
+            }
+
+            _episodesNextPage = page + 1;
             if (data.KnownTotal is int knownTotal)
             {
                 _episodeTotalKnown = true;
@@ -985,6 +1076,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             }
 
             _episodesMore = data.More;
+            _nextCursor = data.NextCursor;
         }
 
         var added = await AppendEpisodesAsync(items).ConfigureAwait(true);
@@ -1007,7 +1099,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         await _fillGate.WaitAsync().ConfigureAwait(true);
         try
         {
-            var next = Math.Max(2, _episodeTiles.Count / EpisodePageSize + 1);
+            var next = _episodesNextPage;
             while (_episodesParentId == parentId && _episodeTiles.Count < need)
             {
                 if (!await LoadEpisodePageAsync(parentId, next).ConfigureAwait(true))
@@ -1865,7 +1957,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             _localEpisodeCount,
             DateTime.UtcNow,
             _episodesMore,
-            _episodeTotalKnown));
+            _episodeTotalKnown,
+            EpisodesNextCursor: _nextCursor,
+            EpisodesNextPage: _episodesNextPage));
     }
 
     private void RenderHeader()
@@ -2599,9 +2693,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             ? MediaText.Clean(_detail?.Title)
             : null;
 
-    /// <summary>没有「子项」的条目：电影、单集、视频。目录（folder）仍是容器。</summary>
+    /// <summary>没有「子项」的条目：电影、单集、视频、频道。目录和合集仍是容器。</summary>
     private static bool IsLeafKind(string? kind) =>
-        kind?.ToLowerInvariant() is "movie" or "video" or "episode";
+        kind?.ToLowerInvariant() is "movie" or "video" or "episode" or "channel";
 
     /// <summary>已观看 / 收藏的图标状态：亮起 = 已标记。</summary>
     private void UpdateStateButtons()
@@ -2632,8 +2726,11 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return new List<PlayEpisode>();
         }
 
+        var next = EpisodeContinuation.AfterSeason(_detail?.NextItemId,
+            _episodesMore || (!_crossSeason && _seasonItems.Count > 1 && _currentSeasonId != _seasonItems[^1].Id),
+            tiles.Count, _episodeTotal);
         return tiles
-            .Select(t => new PlayEpisode(
+            .Select((t, index) => new PlayEpisode(
                 t.Id,
                 t.Badge,
                 string.Join(" · ", new[] { t.Resolution, t.Duration }
@@ -2643,7 +2740,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 t.SeasonNumber,
                 t.EpisodeNumber,
                 AbsoluteEpisode(t),
-                t.IsWatched))
+                t.IsWatched) { NextItemId = index == tiles.Count - 1 ? next : null })
             .ToList();
     }
 

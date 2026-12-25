@@ -111,7 +111,7 @@ impl MediaSource for PlexSource {
         Ok(rows(container(&response)?, "Directory")?.iter().filter_map(|value| {
             let category = match value["type"].as_str()? { "movie" => "movie", "show" => "tv", _ => return None };
             Some(MediaLibrary { id: identifier(&value["key"])?, title: required(value, "title")?.into(),
-                source_id: self.id.clone(), poster_path: text(value, "composite").or_else(|| text(value, "thumb")), category: category.into() })
+                source_id: self.id.clone(), poster_path: text(value, "composite").or_else(|| text(value, "thumb")), item_count: None, category: category.into() })
         }).collect())
     }
 
@@ -172,6 +172,7 @@ impl MediaSource for PlexSource {
             season_count:if kind == MediaKind::Series { positive_int(item, "childCount") } else { None },
             local_season_count:None, episode_count:positive_int(item, "leafCount"), local_episode_count:None,
             status:None, resolution:None, audio_type:None, color_range:None,
+            next_item_id: None,
             play_item_id:playable.then(|| id.to_owned()), single_child_id:None,
             parent_id:identifier(&item["parentRatingKey"]), is_favorite:None,
             is_watched:number(&item["viewCount"]).map(|count| count > 0),
@@ -499,7 +500,7 @@ impl PlexSource {
         let size = size.clamp(1, 200);
         let offset = i64::from(page - 1) * i64::from(size);
         let window = fetch_page(&self.routes,&self.id,target,offset,size,query).map_err(ApiError::into_media)?;
-        Ok(Paged { items:window.items,total:window.total.unwrap_or(window.next.unwrap_or(offset)),page,page_size:size,has_more:None })
+        Ok(Paged { items:window.items,total:window.total.unwrap_or(window.next.unwrap_or(offset)),page,page_size:size,has_more: None, next_cursor: None, meta: None })
     }
 
 }
@@ -570,7 +571,7 @@ fn item(source_id: &str, row: &Value) -> Option<MediaItem> {
             episode_count:positive_int(row,"leafCount"), local_episode_count:None,
             season_count:if kind == MediaKind::Series { positive_int(row,"childCount") } else { None },
             rating:rating(row), release_date:text(row,"originallyAvailableAt"), status:None,
-            backdrop_path:text(row,"art"), single_child_id:None, sources:Vec::new() })
+            backdrop_path:text(row,"art"), group_key: None, single_child_id:None, sources:Vec::new() })
     }
 
 fn kind(value: &Value) -> MediaKind {

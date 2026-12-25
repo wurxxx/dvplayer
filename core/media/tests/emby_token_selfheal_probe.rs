@@ -277,6 +277,8 @@ fn probe_one(cfg: &SourceConfig) {
                 sort: None,
                 descending: false,
                 recursive: false,
+                filters: Default::default(),
+                cursor: None,
             };
             match a.items(&first.id, 1, 5, &q) {
                 Ok(page) => println!(

@@ -373,6 +373,7 @@ impl JellyfinSource {
             .into_iter()
             .map(|v| MediaLibrary {
                 poster_path: has_image(&v, "Primary").then(|| format!("{}/Primary", v.id)),
+                item_count: None,
                 category: v.collection_type.unwrap_or_default(),
                 id: v.id,
                 title: v.name,
@@ -526,7 +527,7 @@ impl JellyfinSource {
             items: dto.items.iter().map(|d| self.map_item(d)).collect(),
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -650,7 +651,7 @@ impl JellyfinSource {
             total: dto.total_record_count,
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -721,7 +722,7 @@ impl JellyfinSource {
             items: dto.items.iter().map(|d| self.map_item(d)).collect(),
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -756,6 +757,7 @@ impl JellyfinSource {
             resolution: item.resolution.clone(),
             audio_type: None,
             color_range: None,
+            next_item_id: None,
             play_item_id: playable.then(|| item_id.to_owned()),
             single_child_id: item.single_child_id,
             parent_id: item.parent_id.clone(),
@@ -1424,6 +1426,7 @@ impl JellyfinSource {
             release_date: d.premiere_date.as_deref().map(|s| s.chars().take(10).collect()),
             status: d.status.clone().filter(|s| !s.is_empty()),
             backdrop_path: has_backdrop(d).then(|| format!("{}/Backdrop/0", d.id)),
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -1658,7 +1661,7 @@ impl JellyfinSource {
             items: dto.items.iter().map(|d| self.map_item(d)).collect(),
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -1769,6 +1772,7 @@ impl MediaSource for JellyfinSource {
         query: &str,
         page: i32,
         page_size: i32,
+        _options: &ListQuery,
     ) -> Result<Paged<MediaItem>> {
         JellyfinSource::search_library(self, library_id, query, page, page_size)
     }

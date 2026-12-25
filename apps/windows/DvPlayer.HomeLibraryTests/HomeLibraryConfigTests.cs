@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using DvPlayer.Services;
 using Xunit;
 
@@ -19,6 +20,16 @@ public class HomeLibraryConfigTests
         IReadOnlyList<MediaLibraryDto> libs,
         IEnumerable<HomeLibraryEntry>? entries) =>
         HomeLibraryConfig.Resolve(libs, entries);
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData(-1, "")]
+    [InlineData(0, "0")]
+    [InlineData(125, "125")]
+    public void CountHidesUnknownButShowsEmptyLibraries(int? count, string expected)
+    {
+        Assert.Equal(expected, HomeLibraryConfig.CountLabel(count));
+    }
 
     [Fact]
     public void DefaultOrderAndVisible()
@@ -139,6 +150,108 @@ public class HomeLibraryConfigTests
         var builder = new StringBuilder();
         for (var i = 0; i < count; i++) builder.Append(value);
         return builder.ToString();
+    }
+}
+
+/// <summary>首页栏目显式 list/item 与旧版回退分派。</summary>
+public class HomeSectionMoreResolverTests
+{
+    private static HomeSectionDto Section(string? moreId, string? moreTarget) =>
+        new("section", "Section title", "custom", moreId, new List<MediaItemDto>(), moreTarget);
+
+    private static MediaLibraryDto Library(string id) =>
+        new(id, "Real library", "src", null, "movie");
+
+    private static ResolvedHomeLibrary Resolved(MediaLibraryDto library, bool hidden = false) =>
+        new(library, library.Title, hidden);
+
+    [Fact]
+    public void MissingMoreTargetDeserializesAsNull()
+    {
+        const string json = """
+            {"id":"section","title":"Section","kind":"custom","moreId":"src:item","items":[]}
+            """;
+        var section = JsonSerializer.Deserialize<HomeSectionDto>(json,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.NotNull(section);
+        Assert.Null(section!.MoreTarget);
+    }
+
+    [Fact]
+    public void ExplicitListOpensVirtualGridWithSectionContext()
+    {
+        var decision = HomeSectionMoreResolver.Resolve(
+            Section("src:virtual", "list"), "src",
+            Array.Empty<MediaLibraryDto>(), Array.Empty<ResolvedHomeLibrary>());
+
+        Assert.NotNull(decision);
+        Assert.Equal(HomeSectionMoreKind.List, decision!.Kind);
+        Assert.Equal("src:virtual", decision!.Id);
+        Assert.Equal("Section title", decision!.Title);
+        Assert.Equal("src", decision!.SourceId);
+    }
+
+    [Fact]
+    public void ExplicitItemAndLegacyFallbackOpenDetailForVirtualId()
+    {
+        var explicitItem = HomeSectionMoreResolver.Resolve(
+            Section("src:virtual", "item"), "src",
+            Array.Empty<MediaLibraryDto>(), Array.Empty<ResolvedHomeLibrary>());
+        var legacy = HomeSectionMoreResolver.Resolve(
+            Section("src:virtual", null), "src",
+            Array.Empty<MediaLibraryDto>(), Array.Empty<ResolvedHomeLibrary>());
+
+        Assert.Equal(HomeSectionMoreKind.Item, explicitItem!.Kind);
+        Assert.Equal(HomeSectionMoreKind.Item, legacy!.Kind);
+    }
+
+    [Fact]
+    public void HiddenRealLibraryBlocksBothExplicitTargets()
+    {
+        var library = Library("src:real");
+        var resolved = Resolved(library, hidden: true);
+
+        Assert.Null(HomeSectionMoreResolver.Resolve(
+            Section(library.Id, "list"), "src", new[] { library }, new[] { resolved }));
+        Assert.Null(HomeSectionMoreResolver.Resolve(
+            Section(library.Id, "item"), "src", new[] { library }, new[] { resolved }));
+    }
+
+    [Fact]
+    public void HiddenCategoryRealLibraryBlocksBothExplicitTargets()
+    {
+        var library = Library("src:real") with { Category = "hidden" };
+        var resolved = Resolved(library);
+
+        Assert.Null(HomeSectionMoreResolver.Resolve(
+            Section(library.Id, "list"), "src", new[] { library }, new[] { resolved }));
+        Assert.Null(HomeSectionMoreResolver.Resolve(
+            Section(library.Id, "item"), "src", new[] { library }, new[] { resolved }));
+    }
+
+    [Fact]
+    public void VisibleRealLibraryHonorsItemAndLegacyList()
+    {
+        var library = Library("src:real");
+        var resolved = Resolved(library);
+
+        var item = HomeSectionMoreResolver.Resolve(
+            Section(library.Id, "item"), "src", new[] { library }, new[] { resolved });
+        var legacy = HomeSectionMoreResolver.Resolve(
+            Section(library.Id, null), "src", new[] { library }, new[] { resolved });
+
+        Assert.Equal(HomeSectionMoreKind.Item, item!.Kind);
+        Assert.Equal(HomeSectionMoreKind.List, legacy!.Kind);
+        Assert.Equal(library.Title, legacy!.Title);
+    }
+
+    [Fact]
+    public void BlankMoreIdNeverCreatesAnAction()
+    {
+        Assert.Null(HomeSectionMoreResolver.Resolve(
+            Section(" ", "list"), "src",
+            Array.Empty<MediaLibraryDto>(), Array.Empty<ResolvedHomeLibrary>()));
     }
 }
 

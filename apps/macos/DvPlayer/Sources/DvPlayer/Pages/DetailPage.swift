@@ -99,6 +99,25 @@ struct EpisodeRow: Identifiable {
     }
 }
 
+/// 分集补页止损：正常页继续，零新增或达到 30 页后停止。
+enum EpisodeFillStop: Equatable {
+    case noProgress
+    case pageCap
+}
+
+struct EpisodeFillGuard {
+    static let maxPages = 30
+    private(set) var pages = 0
+
+    var canFetchPage: Bool { pages < Self.maxPages }
+
+    mutating func recordPage(newIDs: Int) -> EpisodeFillStop? {
+        pages += 1
+        if newIDs == 0 { return .noProgress }
+        return pages >= Self.maxPages ? .pageCap : nil
+    }
+}
+
 /// 详情页：整块横版图铺满 + 信息叠加，下面是动作按钮、选集、演职人员、
 /// 链接和媒体信息（和 Windows 的 `SeriesPage` 一一对应）。
 struct DetailPage: View {
@@ -1601,9 +1620,16 @@ struct DetailPage: View {
 
     /// 播放窗的选集列表：和 Windows 的 `BuildPlaylist()` 同一口径。
     private var playerPlaylist: [PlayerEpisode] {
-        episodes.map { row in
+        var list = episodes.map { row in
             PlayerEpisode(item: row.item, number: row.number, season: currentSeasonNumber)
         }
+        if !list.isEmpty, !episodesHaveMore, list.count >= episodeTotal {
+            list[list.count - 1].isContainerEnd = true
+            if seasons.isEmpty || seasonId == seasons.last?.id {
+                list[list.count - 1].nextItemId = detail?.nextItemId
+            }
+        }
+        return list
     }
 
     /// 补页收尾后给播放窗补全量选集（与 Windows 同缺口）：
@@ -1991,6 +2017,8 @@ struct DetailPage: View {
     @State private var episodeTotal = 0
     /// 还有下一页可补（核心 hasMore；自定义源可能没有真实 total）。
     @State private var episodesHaveMore = false
+    /// 自定义源分集续页的不透明游标：普通源为 nil，走数字分页。
+    @State private var episodesNextCursor: String?
 
     /// 快捷选集：一段多少集（「1-30」「31-60」），以及当前高亮段的起点。
     private let episodeRangeSize = 30
@@ -2058,6 +2086,7 @@ struct DetailPage: View {
             episodes = []
             episodeTotal = 0
             episodesHaveMore = false
+            episodesNextCursor = nil
             people = []
             mediaInfo = nil
             selectedEpisodeId = nil
@@ -2113,6 +2142,7 @@ struct DetailPage: View {
                 episodes = cached.episodes
                 episodeTotal = max(cached.total, cached.episodes.count)
                 episodesHaveMore = cached.hasMore
+                episodesNextCursor = cached.nextCursor
                 pendingSeasonId = nil
                 loading = false
 
@@ -2205,6 +2235,7 @@ struct DetailPage: View {
             episodes = makeRows(children)
             episodeTotal = max(flat?.total ?? 0, episodes.count)
             episodesHaveMore = flat?.more ?? false
+            episodesNextCursor = flat?.nextCursor
 
             // 无季的长剧（目录里直接几百集）：第一页之后继续后台补，
             // 以前只显示前 100 集，total 再大也翻不到。
@@ -2289,6 +2320,7 @@ struct DetailPage: View {
         episodes = makeRows(paged?.items ?? [])
         episodeTotal = max(paged?.total ?? 0, episodes.count)
         episodesHaveMore = paged?.more ?? false
+        episodesNextCursor = paged?.nextCursor
 
         if episodesHaveMore {
             Task { await fillEpisodes(season, from: 2) }
@@ -2327,24 +2359,50 @@ struct DetailPage: View {
         guard let core = state.core else { return }
 
         var next = start ?? max(2, episodes.count / episodePageSize + 1)
+        var fillGuard = EpisodeFillGuard()
         while seasonId == season {
             if let need, episodes.count >= need {
                 return
             }
+            guard fillGuard.canFetchPage else { return }
 
+            // 自定义源游标分页：有 nextCursor 就随查询传回，核心优先用游标；
+            // 普通源 nextCursor 为 nil，回退数字页码。
+            let requestCursor = episodesNextCursor
+            let query = ListQuery(cursor: requestCursor)
             guard let paged = try? await core.children(season, page: next,
-                                                      pageSize: episodePageSize),
+                                                          pageSize: episodePageSize,
+                                                          query: query),
                   !paged.items.isEmpty else { return }
             guard seasonId == season else { return }
 
             // 分批合并去重（与 Windows _episodeItems / tiles 同口径）：分页不稳时
             // 同一份条目可能跨页重复返回，先按条目 Id 过滤再合并，否则出现重复集卡。
             let fresh = DetailPage.episodesWithoutSeen(paged.items, seenRows: episodes)
+            let fillStop = fillGuard.recordPage(newIDs: fresh.count)
+            if fillStop == .noProgress {
+                // 游标在走但没有任何新条目：停下，别继续拉同一批集。
+                episodesHaveMore = false
+                episodesNextCursor = nil
+                saveCache()
+                return
+            }
             let rows = makeRows(fresh, used: Set(episodes.map(\.number)))
             episodes.append(contentsOf: rows)
             episodes.sort { $0.number < $1.number }
             episodeTotal = max(episodes.count, max(episodeTotal, paged.total))
+
+            // 游标没有进展（源把下一页游标设成与本次请求相同）：条目照常合并，
+            // 之后停止续页，避免死循环重复拉同一页。
+            if requestCursor != nil && paged.nextCursor == requestCursor {
+                episodesHaveMore = false
+                episodesNextCursor = nil
+                saveCache()
+                return
+            }
+
             episodesHaveMore = paged.more
+            episodesNextCursor = paged.nextCursor
             saveCache()
 
             // 以核心 hasMore 为准（自定义源可能没有总数）；老核心缺字段时
@@ -2357,6 +2415,7 @@ struct DetailPage: View {
                 return
             }
 
+            if fillStop == .pageCap { return }
             next += 1
         }
     }
@@ -2364,6 +2423,7 @@ struct DetailPage: View {
     private func loadEpisodes(_ season: String) async {
         let version = loadVersion
         seasonId = season
+        episodesNextCursor = nil
         selectedRangeStart = 0
         collapsedRangeStart = 0
         didAutoJumpResume = false
@@ -2432,6 +2492,7 @@ struct DetailPage: View {
                                             seasons: seasons, seasonId: seasonId,
                                             episodes: episodes, total: episodeTotal,
                                             hasMore: episodesHaveMore,
+                                            nextCursor: episodesNextCursor,
                                             at: Date())
         // 入口 id 也要一份：「继续观看」进来时入口是季 id，上溯后 effectiveId
         // 是剧 id，只按剧 id 写的话重进永远不命中，又走一遍网络 + 上溯。

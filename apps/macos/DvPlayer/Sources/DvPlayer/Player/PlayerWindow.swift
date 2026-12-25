@@ -17,6 +17,21 @@ enum PlaylistLoader {
 
     private static let pageSize = 100
 
+    /// 跨季先起播，随后按新条目的父级补选集，不沿用上一季的剧名或集号。
+    static func loadFollowingSeason(core: Core, itemId: String) async throws -> [PlayerEpisode] {
+        let detail = try await core.detail(itemId)
+        guard let parent = detail.parentId, !parent.isEmpty, parent != itemId else { return [] }
+        let (items, complete) = await fetchAll(core, parent)
+        guard items.contains(where: { $0.id == itemId }) else { return [] }
+        return episodes(from: items, season: detail.seasonNumber, complete: complete)
+    }
+
+    private static func episodes(from items: [MediaItem], season: Int?, complete: Bool) -> [PlayerEpisode] {
+        var list = PlayerEpisode.list(from: items, season: season)
+        if complete, !list.isEmpty { list[list.count - 1].isContainerEnd = true }
+        return list
+    }
+
     static func load(core: Core, record: PlayRecord) async -> Result? {
         // 1) 记录的父条目能直接列出集。
         if let parentId = withSource(record.parentId, sourceId: record.sourceId),
@@ -60,7 +75,7 @@ enum PlaylistLoader {
         }
 
         let season = target.seasonNumber ?? record.seasonNumber
-        let episodes = PlayerEpisode.list(from: items, season: season)
+        let episodes = Self.episodes(from: items, season: season, complete: complete)
 
         var title = record.seriesTitle
         if title?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {
@@ -82,8 +97,11 @@ enum PlaylistLoader {
         var seenIds = Set<String>()
         var complete = true
 
+        var cursor: String?
         for page in 1...30 {
-            guard let result = try? await core.children(id, page: page, pageSize: pageSize) else {
+            guard !Task.isCancelled else { return (all, false) }
+            let query = cursor.map { ListQuery(cursor: $0) }
+            guard let result = try? await core.children(id, page: page, pageSize: pageSize, query: query) else {
                 // 中途失败：已拿到的几页照用，但要标出没取全。
                 NSLog("[Play] children failed id=\(id) page=\(page)")
                 complete = false
@@ -98,6 +116,7 @@ enum PlaylistLoader {
             if !result.more || (result.hasMore == nil && result.items.count < pageSize) {
                 break
             }
+            cursor = result.nextCursor
             if page == 30 {
                 // 服务端 Total 异常时别无限翻页，但让调用方知道没取全。
                 complete = false

@@ -624,19 +624,11 @@ struct SourcesPage: View {
     /// 自定义源卡片副标题：格式 / 版本；不显示 cs-xxx 本机资产引用。
     private func customSubtitle(_ manifest: CustomManifest?) -> String {
         guard let manifest else { return "自定义源" }
-        var text = manifest.formatLabel
-        switch manifest.format.lowercased() {
-        case "dvplayer":
-            if !manifest.version.isEmpty { text += " · v\(manifest.version)" }
-        case "tvbox":
-            if let counts = manifest.tvbox?.sites {
-                let supported = counts.filter { $0.status == "supported" }.count
-                text += " · \(supported) 个可用站点"
-            }
-        default:
-            break
+        let raw = manifest.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            return raw.hasPrefix("v") ? raw : "v\(raw)"
         }
-        return text
+        return "自定义源"
     }
 
     @ViewBuilder

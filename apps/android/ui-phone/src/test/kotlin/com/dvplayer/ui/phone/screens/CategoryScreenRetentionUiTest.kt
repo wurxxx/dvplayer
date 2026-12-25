@@ -8,7 +8,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.dvplayer.core.FilterDefinition
 import com.dvplayer.core.ListQuery
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertTrue
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.Page
 import com.dvplayer.data.DvRepository
@@ -165,5 +169,106 @@ class CategoryScreenRetentionUiTest {
 
         assertEquals(2, repo.requests.size)
         compose.onNodeWithText("条目1").assertExists()
+    }
+
+    @Test
+    fun `silent refresh deduplicates overlapping pages by id`() {
+        val firstPage = listOf(
+            MediaItem(id = "same", title = "新首屏", kind = "movie", sourceId = "src"),
+            MediaItem(id = "new", title = "新增", kind = "movie", sourceId = "src"),
+        )
+        val tail = listOf(
+            MediaItem(id = "same", title = "旧尾页", kind = "movie", sourceId = "src"),
+            MediaItem(id = "old", title = "保留", kind = "movie", sourceId = "src"),
+        )
+
+        val merged = mergeRefreshedCategoryItems(firstPage, tail)
+
+        assertEquals(listOf("same", "new", "old"), merged.map { it.id })
+        assertEquals("新首屏", merged.first().title)
+    }
+
+    @Test
+    fun `changing an upstream value clears the whole downstream chain`() {
+        val filters = listOf(
+            FilterDefinition(key = "genre", label = "题材"),
+            FilterDefinition(key = "year", label = "年份", dependsOn = "genre"),
+            FilterDefinition(key = "region", label = "地区", dependsOn = "year"),
+        )
+        val current = mapOf(
+            "genre" to listOf("drama"),
+            "year" to listOf("2024"),
+            "region" to listOf("us"),
+        )
+
+        val next = updatedFilterSelection(current, filters, "genre", "comedy")
+
+        assertEquals(mapOf("genre" to listOf("comedy")), next)
+    }
+
+    @Test
+    fun `multi filter toggles values without clearing on re-select`() {
+        val filters = listOf(
+            FilterDefinition(key = "genre", label = "题材", type = "multi"),
+        )
+        // 多选：依次加入两个值，再取消其中一个。
+        val step1 = updatedFilterSelection(emptyMap(), filters, "genre", "drama")
+        assertEquals(mapOf("genre" to listOf("drama")), step1)
+        val step2 = updatedFilterSelection(step1, filters, "genre", "comedy")
+        assertEquals(mapOf("genre" to listOf("drama", "comedy")), step2)
+        val step3 = updatedFilterSelection(step2, filters, "genre", "drama")
+        assertEquals(mapOf("genre" to listOf("comedy")), step3)
+        // 取消最后一个值 → 键移除。
+        val step4 = updatedFilterSelection(step3, filters, "genre", "comedy")
+        assertEquals(emptyMap<String, List<String>>(), step4)
+    }
+
+    @Test
+    fun `single filter replaces and deselects`() {
+        val filters = listOf(
+            FilterDefinition(key = "genre", label = "题材"),
+        )
+        val step1 = updatedFilterSelection(emptyMap(), filters, "genre", "drama")
+        assertEquals(mapOf("genre" to listOf("drama")), step1)
+        // 单选换值：直接替换，不是追加。
+        val step2 = updatedFilterSelection(step1, filters, "genre", "comedy")
+        assertEquals(mapOf("genre" to listOf("comedy")), step2)
+        // 点已选中的值 → 取消。
+        val step3 = updatedFilterSelection(step2, filters, "genre", "comedy")
+        assertEquals(emptyMap<String, List<String>>(), step3)
+    }
+
+    @Test
+    fun `multi upstream change clears downstream chain`() {
+        val filters = listOf(
+            FilterDefinition(key = "genre", label = "题材", type = "multi"),
+            FilterDefinition(key = "year", label = "年份", dependsOn = "genre"),
+        )
+        val current = mapOf("genre" to listOf("drama"), "year" to listOf("2024"))
+        // 多选父条件增加一个值也算变化 → 清下游。
+        val next = updatedFilterSelection(current, filters, "genre", "comedy")
+        assertEquals(mapOf("genre" to listOf("drama", "comedy")), next)
+    }
+
+    @Test
+    fun `buildFilterQuery encodes single as string and multi as array`() {
+        val definitions = listOf(
+            FilterDefinition(key = "genre", label = "题材"),
+            FilterDefinition(key = "tags", label = "标签", type = "multi"),
+        )
+        val selected = mapOf(
+            "genre" to listOf("drama"),
+            "tags" to listOf("a", "b"),
+        )
+        val query = buildFilterQuery(selected, definitions)
+        assertEquals(JsonPrimitive("drama"), query["genre"])
+        assertEquals(
+            JsonArray(listOf(JsonPrimitive("a"), JsonPrimitive("b"))),
+            query["tags"],
+        )
+        // 未选中的键不发送。
+        assertTrue(!query.containsKey("missing"))
+        // 空列表不发送。
+        assertTrue(buildFilterQuery(mapOf("genre" to emptyList()), definitions).isEmpty())
     }
 }

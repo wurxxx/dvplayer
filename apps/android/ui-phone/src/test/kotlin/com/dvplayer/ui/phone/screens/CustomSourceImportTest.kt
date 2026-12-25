@@ -34,7 +34,7 @@ class CustomSourceImportTest {
     }
 
     @Test
-    fun `import sheet has no key fields and keeps online mode and preview`() {
+    fun `import sheet has no key fields and follows url import flag`() {
         val repo = DvRepository(RuntimeEnvironment.getApplication())
         compose.setContent {
             CompositionLocalProvider(LocalRepo provides repo) {
@@ -47,13 +47,23 @@ class CustomSourceImportTest {
                 }
             }
         }
-        compose.onNodeWithText("在线地址").assertExists()
+        // 在线地址入口受 ENABLE_URL_IMPORT 控制：隐藏态下入口与地址输入都不应出现，
+        // 开启后再校验可切到在线模式。
+        if (ENABLE_URL_IMPORT) {
+            compose.onNodeWithText("在线地址").assertExists()
+        } else {
+            compose.onNodeWithText("在线地址").assertDoesNotExist()
+        }
         compose.onNodeWithText("解析预览").assertDoesNotExist()
         compose.onNodeWithText("识别来源").assertDoesNotExist()
         compose.onNodeWithText("探测所选").assertDoesNotExist()
         compose.onNodeWithText("导入密钥").assertDoesNotExist()
         compose.onNodeWithText("记住导入密钥").assertDoesNotExist()
-        compose.onNodeWithText("在线地址").performClick()
-        compose.onNodeWithText("订阅地址").assertExists()
+        if (ENABLE_URL_IMPORT) {
+            compose.onNodeWithText("在线地址").performClick()
+            compose.onNodeWithText("订阅地址").assertExists()
+        } else {
+            compose.onNodeWithText("订阅地址").assertDoesNotExist()
+        }
     }
 }

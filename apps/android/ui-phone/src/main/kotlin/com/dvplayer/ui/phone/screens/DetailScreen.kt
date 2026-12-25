@@ -414,8 +414,10 @@ private fun DetailBody(
 
             // 选集：先列季，再拿选中那一季的集；单季（singleChildId）少走一步。
             // 每次都重取：播放结束后集的 progress 变了，续播集要跟着换。
+            // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
+            // 只取第一页会静默丢集。
             val kids = runCatchingNoCancellation {
-                repo.children(d.singleChildId ?: d.id, pageSize = 200).items
+                repo.childrenAll(d.singleChildId ?: d.id, pageSize = 200)
             }.getOrDefault(emptyList())
             if (kids.any { it.kind == "season" }) {
                 // 多季：按季号排，默认停在入口那一季（从继续观看进来时是 S02）。

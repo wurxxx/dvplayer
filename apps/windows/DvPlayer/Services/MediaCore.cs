@@ -290,7 +290,14 @@ public sealed partial class MediaCore : IDisposable
             {
                 var error = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown error";
                 var code = root.TryGetProperty("code", out var c) ? c.GetString() : null;
-                return ApiResult<T>.Fail(string.IsNullOrEmpty(code) ? error ?? "unknown error" : $"{code}: {error}");
+                var errorCode = root.TryGetProperty("errorCode", out var ec) && ec.ValueKind == JsonValueKind.String
+                    ? ec.GetString()
+                    : null;
+                var retryable = root.TryGetProperty("retryable", out var r) && r.ValueKind == JsonValueKind.True;
+                return ApiResult<T>.Fail(
+                    string.IsNullOrEmpty(code) ? error ?? "unknown error" : $"{code}: {error}",
+                    errorCode ?? code,
+                    retryable);
             }
 
             if (!root.TryGetProperty("data", out var data) || data.ValueKind == JsonValueKind.Null)
@@ -399,10 +406,38 @@ public sealed partial class MediaCore : IDisposable
         return Read(ptr, root => root.Deserialize<List<SourceInfoDto>>(Json) ?? new());
     }
 
+    public ApiResult<List<MediaLibraryDto>> SourceLibraries(string sourceId)
+    {
+        var ptr = dv_hub_source_libraries(_handle, sourceId);
+        return Read(ptr, root => root.Deserialize<List<MediaLibraryDto>>(Json) ?? new());
+    }
+
     public ApiResult<List<MediaLibraryDto>> Libraries()
     {
         var ptr = dv_hub_libraries(_handle);
         return Read(ptr, root => root.Deserialize<List<MediaLibraryDto>>(Json) ?? new());
+    }
+
+    /// <summary>自定义源 v2 首页；只查询指定源，条目 ID 已带源前缀。</summary>
+    public ApiResult<HomeFeedDto> CustomHome(string sourceId)
+    {
+        var ptr = dv_hub_custom_home(_handle, sourceId);
+        return Read(ptr, root => root.Deserialize<HomeFeedDto>(Json)!);
+    }
+
+    /// <summary>自定义源 v2 动态筛选定义；没有此能力时返回失败而不是空列表。</summary>
+    public ApiResult<List<FilterDefinitionDto>> CustomFilters(string sourceId)
+    {
+        var ptr = dv_hub_custom_filters(_handle, sourceId);
+        return Read(ptr, root => root.Deserialize<List<FilterDefinitionDto>>(Json) ?? new());
+    }
+
+    /// <summary>按浏览范围和当前条件取自定义源筛选定义；scopeId 为空字符串表示不限定范围。</summary>
+    public ApiResult<List<FilterDefinitionDto>> CustomFilters(
+        string sourceId, string? scopeId, ListQuery? query = null)
+    {
+        var ptr = dv_hub_custom_filters_scoped(_handle, sourceId, scopeId ?? "", QueryJson(query));
+        return Read(ptr, root => root.Deserialize<List<FilterDefinitionDto>>(Json) ?? new());
     }
 
     public ApiResult<PagedDto<MediaItemDto>> Items(
@@ -526,9 +561,29 @@ public sealed partial class MediaCore : IDisposable
         return Read(ptr, root => root.Deserialize<PlaySourceDto>(Json)!);
     }
 
-    public ApiResult<DiscoveryDto> Discover(string query, string[] sources, string[] libraries, int offset, int limit)
+    public ApiResult<DiscoveryDto> Discover(
+        string query,
+        string[] sources,
+        string[] libraries,
+        int offset,
+        int limit,
+        Dictionary<string, JsonElement>? filters = null,
+        string? sort = null,
+        bool descending = false,
+        string? cursor = null)
     {
-        var payload = JsonSerializer.Serialize(new { query, sources, libraries, offset, limit });
+        var payload = JsonSerializer.Serialize(new
+        {
+            query,
+            sources,
+            libraries,
+            offset,
+            limit,
+            filters = filters ?? new Dictionary<string, JsonElement>(),
+            sort,
+            descending,
+            cursor
+        }, Json);
         return Read(dv_hub_discover(_handle, payload), root => root.Deserialize<DiscoveryDto>(Json)!);
     }
 
@@ -599,7 +654,11 @@ public sealed partial class MediaCore : IDisposable
             }
 
             var error = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown error";
-            return ApiResult<bool>.Fail(error ?? "unknown error");
+            var errorCode = root.TryGetProperty("errorCode", out var ec) && ec.ValueKind == JsonValueKind.String
+                ? ec.GetString()
+                : null;
+            var retryable = root.TryGetProperty("retryable", out var r) && r.ValueKind == JsonValueKind.True;
+            return ApiResult<bool>.Fail(error ?? "unknown error", errorCode, retryable);
         }
         catch (JsonException ex)
         {
@@ -634,7 +693,11 @@ public sealed partial class MediaCore : IDisposable
             if (!ok)
             {
                 var error = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown error";
-                return ApiResult<T>.Fail(error ?? "unknown error");
+                var errorCode = root.TryGetProperty("errorCode", out var ec) && ec.ValueKind == JsonValueKind.String
+                    ? ec.GetString()
+                    : null;
+                var retryable = root.TryGetProperty("retryable", out var r) && r.ValueKind == JsonValueKind.True;
+                return ApiResult<T>.Fail(error ?? "unknown error", errorCode, retryable);
             }
 
             if (!root.TryGetProperty("data", out var data) || data.ValueKind == JsonValueKind.Null)
@@ -737,8 +800,30 @@ public sealed partial class MediaCore : IDisposable
     [DllImport(Lib, EntryPoint = "dv_string_free", CallingConvention = CallingConvention.Cdecl)]
     private static extern void dv_string_free(IntPtr text);
 
+    [DllImport(Lib, EntryPoint = "dv_hub_source_libraries", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_hub_source_libraries(
+        HubHandle handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sourceId);
+
     [DllImport(Lib, EntryPoint = "dv_hub_libraries", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr dv_hub_libraries(HubHandle handle);
+
+    [DllImport(Lib, EntryPoint = "dv_hub_custom_home", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_hub_custom_home(
+        HubHandle handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sourceId);
+
+    [DllImport(Lib, EntryPoint = "dv_hub_custom_filters", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_hub_custom_filters(
+        HubHandle handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sourceId);
+
+    [DllImport(Lib, EntryPoint = "dv_hub_custom_filters_scoped", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_hub_custom_filters_scoped(
+        HubHandle handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sourceId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string scopeId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string query);
 
     [DllImport(Lib, EntryPoint = "dv_hub_items", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr dv_hub_items(
@@ -1151,7 +1236,28 @@ public sealed record MediaLibraryDto(
     string Title,
     string SourceId,
     string? PosterPath,
-    string Category);
+    string Category,
+    int? ItemCount = null);
+
+public sealed record HomeFeedDto(List<HomeSectionDto> Sections);
+
+public sealed record HomeSectionDto(
+    string Id,
+    string Title,
+    string Kind,
+    string? MoreId,
+    List<MediaItemDto> Items,
+    string? MoreTarget = null,
+    int? ItemCount = null);
+
+public sealed record FilterOptionDto(string Value, string Label);
+
+public sealed record FilterDefinitionDto(
+    string Key,
+    string Label,
+    string Type,
+    List<FilterOptionDto> Options,
+    string? DependsOn);
 
 public sealed record LiveProgrammeDto(
     string Id,
@@ -1162,9 +1268,21 @@ public sealed record LiveProgrammeDto(
     long? EndMs,
     bool CanCatchup,
     bool IsLive,
-    string? PlayItemId);
+    string? PlayItemId)
+{
+    internal static LiveProgrammeDto? Current(IReadOnlyList<LiveProgrammeDto> programmes, long nowMs) =>
+        programmes.LastOrDefault(p => p.StartMs <= nowMs && p.EndMs > nowMs)
+        ?? programmes.FirstOrDefault(p => p.IsLive && p.StartMs <= nowMs && p.EndMs is null);
 
-public sealed record PagedDto<T>(List<T> Items, int Total, int Page, int PageSize, bool? HasMore = null)
+    internal string? CatchupItemId(string channelId, long nowMs) =>
+        CanCatchup && !IsLive && EndMs is { } end && StartMs < end && end <= nowMs &&
+        !string.IsNullOrWhiteSpace(PlayItemId) && PlayItemId != channelId
+            ? PlayItemId
+            : null;
+}
+
+public sealed record PagedDto<T>(List<T> Items, int Total, int Page, int PageSize, bool? HasMore = null,
+    string? NextCursor = null, SearchMetaDto? Meta = null)
 {
     /// <summary>
     /// 是否还有下一页。新核心显式给 <see cref="HasMore"/>（自定义源拿不到总数，
@@ -1192,6 +1310,12 @@ public sealed record ListQuery
 
     /// <summary>是否穿过中间层级递归取子项（整部剧一次列出所有集）。</summary>
     public bool Recursive { get; init; }
+
+    /// <summary>自定义源 v2 的动态筛选值；普通适配器忽略。</summary>
+    public Dictionary<string, JsonElement> Filters { get; init; } = new();
+
+    /// <summary>自定义源 v2 的不透明分页游标。</summary>
+    public string? Cursor { get; init; }
 }
 
 public sealed record GenreDto(string Id, string Title);
@@ -1226,7 +1350,8 @@ public sealed record MediaItemDto(
     /// <summary>同一部片在各源的条目；聚合搜索填，其它地方是空数组。</summary>
     List<ItemSourceDto>? Sources = null,
     string? TmdbId = null,
-    string? ImdbId = null);
+    string? ImdbId = null,
+    string? GroupKey = null);
 
 /// <summary>同一部片在某个源里的条目（搜索结果的多来源）。</summary>
 public sealed record ItemSourceDto(
@@ -1238,7 +1363,11 @@ public sealed record ItemSourceDto(
     string? Label = null,
     bool Available = true);
 
-public sealed record DiscoveryDto(List<MediaItemDto> Items, int Total, List<string> Errors, bool More);
+public sealed record SearchMetaDto(int? IndexedCount = null, int? TotalCount = null,
+    bool? Indexing = null, bool? Degraded = null);
+
+public sealed record DiscoveryDto(List<MediaItemDto> Items, int Total, List<string> Errors, bool More,
+    string? NextCursor = null, SearchMetaDto? Meta = null);
 
 /// <summary>搜索时没有响应的源。</summary>
 public sealed record SourceFailureDto(
@@ -1281,7 +1410,8 @@ public sealed record MediaDetailDto(
     /// <summary>Per-item 风格标签：服务器给了就提取，源没有数据时为 null。</summary>
     string[]? Genres,
     /// <summary>上一级条目 id：季 → 剧集。播放记录只带季 id 时靠它上溯整部剧。</summary>
-    string? ParentId);
+    string? ParentId,
+    string? NextItemId = null);
 
 public sealed record PersonDto(
     string Id,
@@ -1536,9 +1666,14 @@ public sealed record CustomCallResponse(
 
 public readonly record struct ApiResult<T>(bool Ok, T? Data, string? Error)
 {
+    public string? ErrorCode { get; init; }
+
+    public bool Retryable { get; init; }
+
     public static ApiResult<T> Success(T data) => new(true, data, null);
 
-    public static ApiResult<T> Fail(string error) => new(false, default, error);
+    public static ApiResult<T> Fail(string error, string? errorCode = null, bool retryable = false) =>
+        new(false, default, error) { ErrorCode = errorCode, Retryable = retryable };
 
     public T Value => Ok && Data is not null ? Data : throw new InvalidOperationException(Error);
 }

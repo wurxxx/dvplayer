@@ -90,6 +90,7 @@ internal fun TvHubLibrary(
     var total by remember(libraryId) { mutableStateOf<Long?>(null) }
     var more by remember(libraryId) { mutableStateOf(false) }
     var page by remember(libraryId) { mutableIntStateOf(1) }
+    var nextCursor by remember(libraryId) { mutableStateOf<String?>(null) }
     var loading by remember(libraryId) { mutableStateOf(true) }
     var loadingMore by remember(libraryId) { mutableStateOf(false) }
     var error by remember(libraryId) { mutableStateOf<String?>(null) }
@@ -104,6 +105,7 @@ internal fun TvHubLibrary(
     LaunchedEffect(libraryId, refreshTick) {
         loading = true
         error = null
+        nextCursor = null
         runCatchingNoCancellation {
             repo.items(
                 libraryId,
@@ -115,11 +117,13 @@ internal fun TvHubLibrary(
             items = it.items
             total = it.total
             more = it.more
+            nextCursor = it.nextCursor
             page = 1
         }.onFailure {
             items = emptyList()
             total = null
             more = false
+            nextCursor = null
             error = it.message
         }
         loading = false
@@ -142,21 +146,28 @@ internal fun TvHubLibrary(
     }
 
     fun loadMore() {
-        if (loadingMore) return
+        if (loadingMore || !more) return
         loadingMore = true
         scope.launch {
+            val cursor = nextCursor
             runCatchingNoCancellation {
                 repo.items(
                     libraryId,
                     page = page + 1,
                     pageSize = TvHubLibraryPageSize,
-                    query = ListQuery(sort = "added", descending = true),
+                    query = ListQuery(sort = "added", descending = true, cursor = cursor),
                 )
             }.onSuccess {
-                items = items + it.items
-                total = it.total
-                more = it.more
-                page += 1
+                if (cursor != null && it.nextCursor == cursor) {
+                    more = false
+                    error = "分页游标没有进展"
+                } else {
+                    items = (items + it.items).distinctBy { item -> item.id }
+                    total = it.total
+                    more = it.more
+                    nextCursor = it.nextCursor
+                    page += 1
+                }
             }.onFailure { error = it.message }
             loadingMore = false
         }

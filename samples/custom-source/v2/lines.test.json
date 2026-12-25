@@ -1,0 +1,138 @@
+{
+  "http": [
+    {
+      "method": "GET",
+      "url": "https://api.example.com/lines/detail/item-1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "ref": {
+          "kind": "movie",
+          "id": "item-1"
+        },
+        "title": "合成多线路电影",
+        "kind": "movie",
+        "playItemId": {
+          "kind": "movie",
+          "id": "item-1"
+        },
+        "lines": [
+          { "id": "line-1", "name": "线路一" },
+          { "id": "line-2", "name": "线路二" }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/lines/play/item-1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sources": [
+          {
+            "id": "line-1",
+            "name": "线路一",
+            "url": "https://media.example.com/item-1/line-1.m3u8"
+          },
+          {
+            "id": "line-2",
+            "name": "线路二",
+            "url": "https://media.example.com/item-1/line-2.m3u8"
+          }
+        ],
+        "defaultSourceId": "line-1"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "method": "list",
+      "request": {},
+      "expect": {
+        "items": [
+          {
+            "ref": {
+              "kind": "movie",
+              "id": "item-1"
+            },
+            "title": "合成多线路电影",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "detail",
+      "request": {
+        "id": "item-1"
+      },
+      "expect": {
+        "ref": {
+          "kind": "movie",
+          "id": "item-1"
+        },
+        "title": "合成多线路电影",
+        "kind": "movie",
+        "playItemId": {
+          "kind": "movie",
+          "id": "item-1"
+        },
+        "lines": [
+          { "id": "line-1", "name": "线路一" },
+          { "id": "line-2", "name": "线路二" }
+        ]
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "item-1"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "line-1",
+            "name": "线路一",
+            "url": "https://media.example.com/item-1/line-1.m3u8"
+          },
+          {
+            "id": "line-2",
+            "name": "线路二",
+            "url": "https://media.example.com/item-1/line-2.m3u8"
+          }
+        ],
+        "defaultSourceId": "line-1"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "item-1",
+        "lineId": "line-2"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "line-2",
+            "name": "线路二",
+            "url": "https://media.example.com/item-1/line-2.m3u8"
+          }
+        ],
+        "defaultSourceId": "line-2"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "item-1",
+        "lineId": "line-missing"
+      },
+      "expectError": "NOT_FOUND"
+    }
+  ]
+}

@@ -18,6 +18,17 @@ namespace DvPlayer.Views;
 /// </summary>
 internal static class Playlists
 {
+    internal static bool IsCustomItem(string id)
+    {
+        var colon = id.IndexOf(':');
+        if (colon <= 0) return false;
+        var sourceId = id[..colon];
+        var services = AppServices.Instance;
+        var kind = services.Connections.FirstOrDefault(c => c.Id == sourceId)?.Kind
+            ?? services.Settings.Sources.FirstOrDefault(s => s.Id == sourceId)?.Kind;
+        return string.Equals(kind, "custom", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>从剧集 / 季 / 单集的 id 读出可播放的集列表。</summary>
     /// <param name="id">剧集 id（会再下一层挑一季）、季 id 或目录 id。</param>
     /// <param name="seasonNumber">剧集有多季时挑哪一季；0 / null = 第一季。</param>
@@ -31,8 +42,8 @@ internal static class Playlists
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        // 详情只是为了补剧名，和列集互不依赖，一起发出去省一个来回。
-        var detailTask = string.IsNullOrWhiteSpace(title)
+        // 自定义源还要从详情取末集的续播目标。详情和列集互不依赖。
+        var detailTask = string.IsNullOrWhiteSpace(title) || IsCustomItem(id)
             ? Task.Run(() => core.ItemDetail(id))
             : null;
 
@@ -42,6 +53,7 @@ internal static class Playlists
         // 整部剧的绝对集号：只知道季内集号的话，单作品连续编号的剧
         // （弹弹play 里「遮天」一整部 196 话）会取到第一季的那一话。
         int? absoluteOffset = null;
+        var lastSeason = true;
 
         // 传进来的是剧集本身：直接子项是「季」，要再下一层才是集。
         if (items.Count > 0 && IsSeason(items[0]))
@@ -55,6 +67,7 @@ internal static class Playlists
                          ?? seasons.FirstOrDefault(item => item.SeasonNumber is > 0)
                          ?? seasons[0];
 
+            lastSeason = complete && season.Id == seasons[^1].Id;
             absoluteOffset = AbsoluteOffset(seasons, season);
             (items, complete) = await FetchAllChildrenAsync(core, season.Id).ConfigureAwait(true);
         }
@@ -66,19 +79,27 @@ internal static class Playlists
             .ThenBy(item => item.EpisodeNumber ?? 0)
             .ToList();
 
+        string? nextItemId = null;
         if (detailTask is not null)
         {
             var detailClock = System.Diagnostics.Stopwatch.StartNew();
             var detail = await detailTask.ConfigureAwait(true);
             Trace.Write($"playlist detail id={id} ok={detail.Ok} " +
                         $"ms={detailClock.ElapsedMilliseconds} sinceStart={clock.ElapsedMilliseconds}");
-            title = detail.Ok ? MediaText.Clean(detail.Data?.Title) : null;
+            if (detail.Ok && detail.Data is { } data)
+            {
+                if (string.IsNullOrWhiteSpace(title)) title = MediaText.Clean(data.Title);
+                nextItemId = EpisodeContinuation.AfterSeason(data.NextItemId, !complete || !lastSeason,
+                    items.Count, data.EpisodeCount ?? 0);
+            }
         }
 
         Trace.Write($"playlist id={id} n={items.Count} childrenMs={childrenMs} " +
                     $"totalMs={clock.ElapsedMilliseconds}");
 
-        return (ToEpisodes(items, absoluteOffset), title, complete);
+        var episodes = ToEpisodes(items, absoluteOffset);
+        if (nextItemId is not null) episodes[^1] = episodes[^1] with { NextItemId = nextItemId };
+        return (episodes, title, complete);
     }
 
     /// <summary>
@@ -118,15 +139,21 @@ internal static class Playlists
         var all = new List<MediaItemDto>();
         var seenIds = new HashSet<string>();
         var complete = true;
+        string? nextCursor = null;
 
         for (var page = 1; page <= ChildrenMaxPages; page++)
         {
             var pageClock = System.Diagnostics.Stopwatch.StartNew();
-            var result = await Task.Run(() => core.Children(id, page, ChildrenPageSize, query))
+            var requestCursor = nextCursor;
+            var pageQuery = query is null
+                ? new ListQuery { Cursor = requestCursor }
+                : query with { Cursor = requestCursor };
+            var result = await Task.Run(() => core.Children(id, page, ChildrenPageSize, pageQuery))
                 .ConfigureAwait(true);
             Trace.Write($"playlist page={page} id={id} ok={result.Ok} " +
                         $"n={result.Data?.Items?.Count ?? 0} total={result.Data?.KnownTotal?.ToString() ?? "?"} " +
-                        $"more={result.Data?.More} ms={pageClock.ElapsedMilliseconds}");
+                        $"more={result.Data?.More} cursor={requestCursor is not null} " +
+                        $"ms={pageClock.ElapsedMilliseconds}");
             if (!result.Ok)
             {
                 // 中途失败：已拿到的几页照用，但要标出来，别让界面以为这就是全部。
@@ -141,9 +168,19 @@ internal static class Playlists
                 break;
             }
 
+            // 游标原样续传；服务器返回重复游标说明分页没有进展，
+            // 可诊断地停止，别原地空转。
+            if (requestCursor is not null && result.Data?.NextCursor == requestCursor)
+            {
+                complete = false;
+                Trace.Write($"playlist cursor stalled id={id} page={page} cursor={requestCursor}");
+                break;
+            }
+
             // 分批合并去重（与详情页同口径）：分页不稳时同一份条目可能跨页重复
             // 返回，按 Id 过滤再合并，否则选集列表重复、缺集号的兜底编号错位。
             EpisodeMerge.MergeById(all, items, seenIds);
+            nextCursor = result.Data?.NextCursor;
 
             // 以核心的 hasMore 为准（自定义源拿不到总数，短页也可能还有下一页）。
             if (result.Data?.More != true)
@@ -286,7 +323,7 @@ internal static class Playlists
     {
         var (items, seriesTitle, complete) =
             await LoadAsync(core, containerId, title, record.SeasonNumber);
-        if (items.Count < 2)
+        if (items.Count == 0 || (items.Count == 1 && items[0].NextItemId is null))
         {
             return null;
         }

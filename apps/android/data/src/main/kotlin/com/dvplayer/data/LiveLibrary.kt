@@ -94,19 +94,13 @@ fun liveUsefulPoster(path: String?): String? {
     return value
 }
 
-/** 频道无图时的双字徽标：CCTV1→C1、CGTN→CGTN、北京卫视→北京。 */
+/** 频道无图时取名称前两个字符，避免截断代理对。 */
 fun liveBadgeLabel(raw: String?): String {
     val value = raw.orEmpty().trim()
     if (value.isEmpty()) return "直播"
-    if (value.startsWith("CCTV", ignoreCase = true)) {
-        val tail = value.substring(4).trimStart('-', ' ', '_', '·')
-        val token = tail.takeWhile { it.isDigit() || it == '+' || it == 'K' || it == 'k' }
-        return if (token.isNotEmpty()) "C$token".uppercase() else "CCTV"
-    }
-    if (value.startsWith("CGTN", ignoreCase = true)) return "CGTN"
-    val cjk = value.takeWhile { it in '\u3400'..'\u9fff' }.take(2)
-    if (cjk.isNotEmpty()) return cjk
-    return if (value.length <= 2) value.uppercase() else value.take(2).uppercase()
+    val first = Character.offsetByCodePoints(value, 0, 1)
+    val end = if (first == value.length) first else Character.offsetByCodePoints(value, first, 1)
+    return value.substring(0, end).uppercase()
 }
 
 /** 徽标调色索引：同名频道稳定落在同一档（对齐 Windows `StableColor`）。 */

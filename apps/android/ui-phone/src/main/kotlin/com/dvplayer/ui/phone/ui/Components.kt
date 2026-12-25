@@ -559,6 +559,9 @@ private fun kindLabel(kind: String): String = when (kind.lowercase()) {
     "season" -> "季"
     "episode" -> "单集"
     "folder" -> "目录"
+    "collection" -> "合集"
+    "channel" -> "频道"
+    "programme" -> "节目"
     "video" -> "视频"
     else -> kind
 }
@@ -840,6 +843,20 @@ fun SourceConfigIcon(config: SourceConfig, size: Dp, modifier: Modifier = Modifi
         }.getOrNull()
     }
     SourceIcon(kind = config.kind, size = size, modifier = modifier, iconPng = iconPng)
+}
+
+@Composable
+fun rememberCustomSourceVersion(config: SourceConfig): String? {
+    val context = LocalContext.current
+    return remember(config.id, config.base, config.kind) {
+        if (config.kind != "custom") null
+        else runCatching {
+            val dir = config.dataDir.ifBlank { context.filesDir.absolutePath }
+            val file = java.io.File(dir, "custom-sources/assets/${config.base}/manifest.json")
+            val raw = org.json.JSONObject(file.readText()).optString("version").trim()
+            raw.takeIf { it.isNotEmpty() }?.let { if (it.startsWith('v')) it else "v$it" }
+        }.getOrNull()
+    }
 }
 
 // ------------------------------------------------------------------ 空态

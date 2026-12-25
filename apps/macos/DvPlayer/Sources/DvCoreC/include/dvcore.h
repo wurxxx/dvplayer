@@ -25,6 +25,11 @@ char *dv_hub_add_many_stream(DVHub handle, const char *configs,
                              dv_connect_callback callback, void *user_data);
 char *dv_hub_sources(const DVHub handle);
 char *dv_hub_libraries(const DVHub handle);
+/* 自定义源 v2：只取指定源的首页 / 动态筛选定义。 */
+char *dv_hub_custom_home(const DVHub handle, const char *source_id);
+char *dv_hub_custom_filters(const DVHub handle, const char *source_id);
+char *dv_hub_custom_filters_scoped(const DVHub handle, const char *source_id,
+                                   const char *scope_id, const char *query);
 
 char *dv_hub_items(const DVHub handle, const char *library_id,
                    int32_t page, int32_t page_size, const char *query);

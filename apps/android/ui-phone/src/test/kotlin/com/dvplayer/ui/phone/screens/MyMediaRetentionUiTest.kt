@@ -14,8 +14,6 @@ import com.dvplayer.core.MediaLibrary
 import com.dvplayer.data.DvRepository
 import com.dvplayer.design.DvTheme
 import com.dvplayer.ui.phone.data.HomeLibraryPrefs
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +24,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * 「管理我的媒体」页的状态保留：进分类页返回后滚动位置、「已隐藏」展开态、
- * 编辑态都保住；条目数补拉保持「每次进入缺就补」的既有自愈语义。
+ * 编辑态都保住；只展示源明确给出的条目数。
  *
  * 「进分类页再返回」用把 MyMediaScreen 移出组合再放回模拟——与媒体栈
  * AnimatedContent 压栈 / 退栈同一机制（下层页离开组合，remember 全丢）。
@@ -42,23 +40,19 @@ class MyMediaRetentionUiTest {
     @get:Rule
     val compose = createComposeRule()
 
-    /** 取数替身：固定库数的清单；记录 refreshCounts 调用次数。 */
     private class FakeRepo(context: Context, private val libraryCount: Int) : DvRepository(context) {
         var sourceId: String = ""
 
-        /** refreshCounts 计次（事件驱动等待用）。 */
-        val refreshGate = RequestGate()
+        var counts: List<Int?> = emptyList()
 
         override fun libraryOf(sourceId: String): List<MediaLibrary> =
             if (sourceId == this.sourceId) {
-                (1..libraryCount).map { MediaLibrary(id = "$sourceId-lib$it", title = "库$it", sourceId = sourceId) }
+                (1..libraryCount).map {
+                    MediaLibrary("$sourceId-lib$it", "库$it", sourceId, itemCount = counts.getOrNull(it - 1))
+                }
             } else {
                 emptyList()
             }
-
-        override suspend fun refreshCounts(sourceId: String) {
-            refreshGate.record()
-        }
     }
 
     private fun render(repo: FakeRepo, prefs: HomeLibraryPrefs, showing: () -> Boolean) {
@@ -132,24 +126,15 @@ class MyMediaRetentionUiTest {
     }
 
     @Test
-    fun `missing counts are retried on every entry`() {
+    fun `only exact counts are visible including zero`() {
         val context = RuntimeEnvironment.getApplication()
-        val repo = FakeRepo(context, 20).also { it.sourceId = "src-counts-mm" }
-        val prefs = HomeLibraryPrefs(context)
-        var showing by mutableStateOf(true)
-        render(repo, prefs) { showing }
-        compose.waitForIdle()
-        // 首次进入补拉一次（counts 缺失）。
-        assertTrue("首次进入应补拉一次计数", repo.refreshGate.awaitAtLeast(compose, 1))
-        assertEquals(1, repo.refreshGate.count())
-
-        showing = false
-        compose.waitForIdle()
-        showing = true
-        compose.waitForIdle()
-        // counts 在仓库层本就保留不了（JVM 替身没写回），每次进入重试是
-        // 既有自愈语义——不做寄存守卫，离线 / 失败后回来还能再补。
-        assertTrue("返回应再补拉一次计数", repo.refreshGate.awaitAtLeast(compose, 2))
-        assertEquals(2, repo.refreshGate.count())
+        val repo = FakeRepo(context, 3).also {
+            it.sourceId = "src-counts-mm"
+            it.counts = listOf(null, -1, 0)
+        }
+        render(repo, HomeLibraryPrefs(context)) { true }
+        awaitText(compose, "0 个")
+        compose.onNodeWithText("-1 个").assertDoesNotExist()
+        compose.onNodeWithText("—").assertDoesNotExist()
     }
 }

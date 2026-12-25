@@ -1022,18 +1022,11 @@ class PlaybackActivity : ComponentActivity() {
                 session.importDanmaku(loaded.first, loaded.second)
             }
         }
-        // 播完自动下一集：设置里打开后，内核报结束后按选集顺序起下一集；
-        // 最后一集 / 电影就停住（和之前一样停在最后一帧）。只读一次设置，
-        // 播放中进不了设置页，不用热切换。
+        // 自动连播和跳过片尾共用同一个目标，包括源指定的下一季首集。
         val autoNext = remember { PlaybackPrefs(context).autoNext }
         LaunchedEffect(playback.ended) {
             if (!playback.ended || !autoNext) return@LaunchedEffect
-            val index = model.episodes.indexOfFirst { it.current }
-            if (index < 0) return@LaunchedEffect
-            val next = model.episodes.getOrNull(index + 1) ?: return@LaunchedEffect
-            val nextId = next.id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-            android.util.Log.i(TAG, "播完自动下一集：$nextId")
-            onPlayEpisode(nextId)
+            model.nextItemId?.let(onPlayEpisode)
         }
 
         // 片头片尾：按剧记在本地 json 里（同一部剧所有集通用，电影用条目 id）。
@@ -1045,10 +1038,8 @@ class PlaybackActivity : ComponentActivity() {
         // 跳过片尾：有下一集就直接切（和桌面端一致），没有就跳到接近末尾，
         // 交给正常的「播完」逻辑停在最后一帧。
         val skipOutro: () -> Unit = {
-            val index = model.episodes.indexOfFirst { it.current }
-            val nextId = model.episodes.getOrNull(index + 1)?.id?.takeIf { it.isNotBlank() }
-            if (index >= 0 && nextId != null) {
-                android.util.Log.i(TAG, "跳过片尾 → 下一集：$nextId")
+            val nextId = model.nextItemId
+            if (nextId != null) {
                 onPlayEpisode(nextId)
             } else {
                 val duration = playback.durationMs
@@ -1457,7 +1448,10 @@ class PlaybackActivity : ComponentActivity() {
                 // 依赖 detail，观看记录链依赖 detail + 选集，串在依赖后面；DV 探测
                 // 与引擎路由依赖 playSource，在各自协程里 await。引擎 / DV 的定案
                 // 在返回前完成（会话在 [Load.Ready] 之后才打开，起播前定案不变）。
-                val seriesId = intent.getStringExtra("series")?.takeIf { it.isNotBlank() }
+                // 启动参数只描述首播条目；跨季切集后不能继续读取旧季的选集表。
+                val seriesId = intent.getStringExtra("series")?.takeIf {
+                    it.isNotBlank() && itemId == intent.getStringExtra("item")
+                }
                 val playDeferred = async {
                     timed { media.playSource(itemId) }
                 }
@@ -1574,8 +1568,7 @@ class PlaybackActivity : ComponentActivity() {
                         subtitle = subtitleOf(detail),
                         engine = if (engineId == EngineId.MPV) "mpv" else "Media3",
                         episodes = episodes,
-                        hasNext = episodes.indexOfFirst { it.current }
-                            .let { it in 0 until episodes.size - 1 },
+                        containerNextItemId = episodeList.containerNextItemId,
                         // 顶栏标题：剧集拼「剧名 + 第 N 集」。多季时 seriesTitle 是季名，
                         // 优先用整部剧名（和弹幕匹配同一口径）。
                         seriesTitle = episodeList.rootSeriesTitle
@@ -1633,6 +1626,7 @@ class PlaybackActivity : ComponentActivity() {
         val seriesTitle: String?,
         /** `seriesTitle` 取自哪个容器：`series` 是剧名，`season` 是季名，空是未知。 */
         val containerKind: String? = null,
+        val containerNextItemId: String? = null,
         /** 当前这一集的集号（弹幕按「剧名 + 集号」匹配时用）。 */
         val currentEpisodeNumber: Int? = null,
         /**
@@ -1659,6 +1653,9 @@ class PlaybackActivity : ComponentActivity() {
         detail: MediaDetail?,
         itemId: String,
     ): EpisodeList {
+        if (detail?.kind?.equals("channel", ignoreCase = true) == true) {
+            return EpisodeList(emptyList(), null)
+        }
         // 单集的 detail 自己没有子节点：上溯一级（parentId = 季 / 剧）再取分集，
         // 不然切集后选集面板会空着（「这部片没有分集」）。
         val first = seriesId
@@ -1671,7 +1668,8 @@ class PlaybackActivity : ComponentActivity() {
         val firstDetail = runCatching { media.detail(first) }.getOrNull()
         val seriesTitle = firstDetail?.title ?: detail?.title
         val containerKind = firstDetail?.kind
-        val kids = media.children(first, pageSize = 200).items
+        // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页。
+        val kids = media.childrenAll(first, pageSize = 200)
         val list = if (kids.any { it.kind == "season" }) {
             // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
             media.childrenAll(kids.first().id)
@@ -1713,6 +1711,7 @@ class PlaybackActivity : ComponentActivity() {
             items = items,
             seriesTitle = seriesTitle?.takeIf { items.isNotEmpty() },
             containerKind = containerKind,
+            containerNextItemId = firstDetail?.nextItemId,
             currentEpisodeNumber = currentEpisodeNumber,
             rootSeriesTitle = rootSeriesTitle,
             // 弹幕按集对齐用媒体库的原始集标题（综艺的日期 / 期号 / 上/下标记）。

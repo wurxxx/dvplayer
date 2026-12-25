@@ -1,0 +1,344 @@
+{
+  "http": [
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/home",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sections": [
+          {
+            "id": "channels",
+            "title": "频道",
+            "kind": "row",
+            "items": [
+              {
+                "ref": {
+                  "kind": "channel",
+                  "id": "news"
+                },
+                "title": "合成新闻台",
+                "kind": "channel"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/channels/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "news",
+            "title": "合成新闻台",
+            "kind": "channel"
+          }
+        ],
+        "nextCursor": "2"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/channels/2",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "sports",
+            "title": "合成体育台",
+            "kind": "channel"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/detail/news",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "ref": {
+          "kind": "channel",
+          "id": "news"
+        },
+        "title": "合成新闻台",
+        "kind": "channel",
+        "playItemId": "news-live"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/play/news-live",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sources": [
+          {
+            "id": "live",
+            "name": "直播线路",
+            "url": "https://media.example.com/live/news.m3u8"
+          }
+        ],
+        "defaultSourceId": "live"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/play/news-catchup-p0",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sources": [
+          {
+            "id": "catchup",
+            "name": "回看线路",
+            "url": "https://media.example.com/catchup/news-p0.m3u8"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/play/news-catchup-p1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sources": [
+          {
+            "id": "catchup",
+            "name": "回看线路",
+            "url": "https://media.example.com/catchup/news-p1.m3u8"
+          }
+        ],
+        "defaultSourceId": "catchup"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/live/programmes/news",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "p0",
+            "title": "跨日回顾",
+            "startMs": 1767225600000,
+            "endMs": 1767229200000,
+            "canCatchup": true,
+            "playItemId": "news-catchup-p0"
+          },
+          {
+            "id": "p1",
+            "title": "合成新闻",
+            "startMs": 1767229200000,
+            "endMs": 1767232800000,
+            "canCatchup": true,
+            "playItemId": "news-catchup-p1"
+          },
+          {
+            "id": "p2",
+            "title": "次日节目",
+            "startMs": 1767312000000,
+            "endMs": 1767315600000,
+            "canCatchup": false
+          }
+        ]
+      }
+    }
+  ],
+  "cases": [
+    {
+      "method": "home",
+      "request": {},
+      "expect": {
+        "sections": [
+          {
+            "id": "channels",
+            "title": "频道",
+            "kind": "row",
+            "items": [
+              {
+                "ref": {
+                  "kind": "channel",
+                  "id": "news"
+                },
+                "title": "合成新闻台",
+                "kind": "channel"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "method": "list",
+      "request": {
+        "page": 1,
+        "pageSize": 1
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "news",
+            "title": "合成新闻台",
+            "kind": "channel"
+          }
+        ],
+        "nextCursor": "2"
+      }
+    },
+    {
+      "method": "list",
+      "request": {
+        "page": 2,
+        "pageSize": 1,
+        "cursor": "2"
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "sports",
+            "title": "合成体育台",
+            "kind": "channel"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "detail",
+      "request": {
+        "id": "news"
+      },
+      "expect": {
+        "ref": {
+          "kind": "channel",
+          "id": "news"
+        },
+        "title": "合成新闻台",
+        "kind": "channel",
+        "playItemId": "news-live"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "news-live",
+        "purpose": "live"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "live",
+            "name": "直播线路",
+            "url": "https://media.example.com/live/news.m3u8"
+          }
+        ],
+        "defaultSourceId": "live"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "news-catchup-p1",
+        "purpose": "catchup"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "catchup",
+            "name": "回看线路",
+            "url": "https://media.example.com/catchup/news-p1.m3u8"
+          }
+        ],
+        "defaultSourceId": "catchup"
+      }
+    },
+    {
+      "method": "programmes",
+      "request": {
+        "channelId": "news"
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "p0",
+            "title": "跨日回顾",
+            "startMs": 1767225600000,
+            "endMs": 1767229200000,
+            "canCatchup": true,
+            "playItemId": "news-catchup-p0"
+          },
+          {
+            "id": "p1",
+            "title": "合成新闻",
+            "startMs": 1767229200000,
+            "endMs": 1767232800000,
+            "canCatchup": true,
+            "playItemId": "news-catchup-p1"
+          },
+          {
+            "id": "p2",
+            "title": "次日节目",
+            "startMs": 1767312000000,
+            "endMs": 1767315600000,
+            "canCatchup": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "resolveMeta",
+      "request": {
+        "itemId": "news"
+      },
+      "expect": {
+        "ref": {
+          "kind": "channel",
+          "id": "news"
+        },
+        "title": "合成新闻台",
+        "kind": "channel",
+        "playItemId": "news-live"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "news-future",
+        "purpose": "catchup"
+      },
+      "expectError": "NOT_ALLOWED"
+    },
+    {
+      "method": "programmes",
+      "request": {
+        "channelId": "missing"
+      },
+      "expectError": "FIXTURE_MISS"
+    }
+  ]
+}

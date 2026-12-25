@@ -104,6 +104,7 @@ import com.dvplayer.data.SourceState
 import com.dvplayer.data.sourceErrorLine
 import com.dvplayer.data.sourceBrandColor
 import com.dvplayer.data.runCatchingNoCancellation
+import com.dvplayer.ui.phone.ui.rememberCustomSourceVersion
 import com.dvplayer.data.sourceOfflineIndexText
 import com.dvplayer.data.sourceSubtitle
 import com.dvplayer.data.sourceState
@@ -1256,9 +1257,13 @@ private fun SourceGridCard(
                     lineHeight = GridMetaLineHeight,
                 )
             } else {
+                val customVersion = rememberCustomSourceVersion(config)
                 Text(
-                    if (SourceAddress.supportsLines(config.kind)) subtitle
-                    else sourceSubtitle(config.kind, config.base, config.paths),
+                    when {
+                        config.kind == "custom" -> customVersion ?: "自定义源"
+                        SourceAddress.supportsLines(config.kind) -> subtitle
+                        else -> sourceSubtitle(config.kind, config.base, config.paths)
+                    },
                     fontSize = DvType.Micro.fontSize,
                     color = p.faint,
                     maxLines = 1,

@@ -197,7 +197,7 @@ data class PlayerUiModel(
     val paused: Boolean = false,
     val speed: Float = 1f,
     val videoAspect: Float = 16f / 9f,
-    val hasNext: Boolean = false,
+    val nextItemId: String? = null,
     val episodes: List<PlayerEpisode> = emptyList(),
     val video: VideoSheet,
     val audios: List<PlayerTrack>,
@@ -245,7 +245,6 @@ object PlayerDemo {
         bufferedMs = 40 * 60_000L,
         paused = false,
         videoAspect = 2.39f,
-        hasNext = false,
         video = VideoSheet(
             codec = "HEVC Main 10",
             resolution = "3840 × 2160",
@@ -288,7 +287,6 @@ object PlayerDemo {
         bufferedMs = 24 * 60_000L,
         paused = false,
         videoAspect = 16f / 9f,
-        hasNext = true,
         episodes = listOf(
             "桦林钢厂", "失踪的工人", "十八年前", "旧案重提",
             "王响的执念", "一辆出租车", "冬天的河", "沉默的证人",

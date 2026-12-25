@@ -148,15 +148,31 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
         }
         val fetched = mutableListOf<MediaItem>()
         var offset = 0
+        var cursor: String? = null
         var anyPage = false
         while (fetched.size < INITIAL_INDEX_ITEM_LIMIT) {
+            val requestCursor = cursor
             val page = runCatchingNoCancellation {
-                repo.discover("", plan.sources, plan.libraries, offset, INITIAL_INDEX_PAGE_SIZE)
+                repo.discover(
+                    query = "",
+                    sources = plan.sources,
+                    libraries = plan.libraries,
+                    offset = if (requestCursor == null) offset else 0,
+                    limit = INITIAL_INDEX_PAGE_SIZE,
+                    cursor = requestCursor,
+                )
             }.getOrNull() ?: break
             anyPage = true
             if (page.items.isEmpty()) break
             fetched += page.items
-            offset += page.items.size
+            val nextCursor = page.nextCursor
+            if (nextCursor != null) {
+                if (nextCursor == requestCursor) break
+                cursor = nextCursor
+            } else {
+                cursor = null
+                offset += page.items.size
+            }
             if (!page.more) break
         }
         val deduped = fetched.distinctBy { it.id }

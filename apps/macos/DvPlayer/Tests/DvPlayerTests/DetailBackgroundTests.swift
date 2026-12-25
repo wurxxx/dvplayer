@@ -26,7 +26,7 @@ final class DetailBackgroundTests: XCTestCase {
 
     /// 背景派生用例用的最小详情：只关心海报 / 横版图两个字段。
     private func detail(backdrop: String?, poster: String?) -> MediaDetail {
-        MediaDetail(id: "series", title: "详情", kind: "series",
+        MediaDetail(nextItemId: nil, id: "series", title: "详情", kind: "series",
                     originalTitle: nil, overview: nil, posterPath: poster,
                     backdropPath: backdrop, logoPath: nil, rating: nil,
                     releaseDate: nil, runtimeSeconds: nil, seasonCount: nil,

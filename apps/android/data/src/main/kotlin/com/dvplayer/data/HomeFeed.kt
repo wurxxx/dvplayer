@@ -394,6 +394,9 @@ internal fun heroOf(item: MediaItem, d: MediaDetail?): HeroEntry {
 private fun kindLabel(kind: String): String = when (kind.lowercase()) {
     "movie" -> "电影"
     "tv", "series", "episode" -> "剧集"
+    "collection" -> "合集"
+    "channel" -> "频道"
+    "programme" -> "节目"
     "video" -> "视频"
     else -> ""
 }

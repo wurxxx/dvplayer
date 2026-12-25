@@ -203,6 +203,11 @@
                 </DockPanel>
                 <StackPanel x:Name="ProgrammesHost" />
               </StackPanel>
+              <StackPanel x:Name="CatchupSection" Visibility="Collapsed" Margin="18,14,18,10">
+                <TextBlock Text="节目回看" FontSize="{StaticResource TokenTypeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,2" />
+                <StackPanel x:Name="CatchupHost" />
+              </StackPanel>
             </StackPanel>
           </ScrollViewer>
         </DockPanel>

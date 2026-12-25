@@ -2,6 +2,11 @@ import Foundation
 import SwiftUI
 import DvCore
 
+func homeCountText(_ count: Int?, hasMoreAction: Bool) -> String? {
+    if let count, count >= 0 { return String(count) }
+    return hasMoreAction ? "查看全部" : nil
+}
+
 /// 一个媒体库的首页数据：库本身 + 第一页条目（用来铺横向行）。
 struct LibrarySection: Identifiable, Equatable {
     let library: MediaLibrary
@@ -13,11 +18,40 @@ struct LibrarySection: Identifiable, Equatable {
     var id: String { library.id }
 }
 
+/// 自定义源 v2 首页的一个栏目。栏目 ID 与 moreId 都由核心编码（带源前缀），
+/// 客户端不解析。栏目不是媒体库：独立于库行状态保存，不伪造 MediaLibrary，
+/// 也不进 HomeDataCache 按 library.id 的二次投影（那会丢掉不对应真实库的栏目）。
+struct CustomHomeSection: Identifiable, Equatable, Sendable {
+    let id: String
+    /// 所属源 id：customHome 按源调用一次，栏目随源存取。
+    let sourceId: String
+    let title: String
+    /// 「更多」目标 ID（已带源前缀）：命中同源真实可见库进网格，
+    /// 不命中任何同源真实库按条目进详情；空 = 不显示更多按钮。
+    let moreId: String?
+    /// 「更多」目标类型："list" 进网格（含没有枚举成库的虚拟列表）、
+    /// "item" 进详情；旧核心没有这个字段（nil）时按 legacy 行为分派。
+    let moreTarget: String?
+    var items: [MediaItem]
+    var itemCount: Int?
+}
+
 /// 页面内要打开的网格：库用 items，季 / 剧 / 目录用 children。
 struct BrowseTarget {
     let id: String
     let title: String
     let isLibrary: Bool
+    /// 自定义源 id：虚拟列表没有对应的 MediaLibrary，BrowseView 靠它取该源的筛选定义；
+    /// 真实库留空，由 BrowseView 自己按库反查。
+    /// 注意必须是 var：let 带默认值的属性不进 memberwise init，旧调用点就传不进这个参数。
+    var sourceId: String? = nil
+}
+
+/// 栏目「更多」的分派结果：判定是纯函数（见 LibrariesPage.customMoreAction），
+/// 界面只负责执行，这样分派规则可以脱离 View 单独测试。
+enum CustomMoreAction: Equatable {
+    case openGrid(id: String, title: String, isLibrary: Bool, sourceId: String?)
+    case openDetail(id: String)
 }
 
 /// 网盘账号首页内部的子路由（与 Windows CatalogHost 同构）。
@@ -195,6 +229,16 @@ struct LibrariesPage: View {
     }
 
     @State private var sections: [LibrarySection] = []
+    /// 自定义源首页栏目，按源 id 存：customHome 按源调用一次，
+    /// 栏目独立于库行渲染。字典里存在 key（即使数组为空）= 该源首页取成功，
+    /// 成功空首页不当作"不支持"回退库列表。
+    @State private var customSections: [String: [CustomHomeSection]] = [:]
+    /// 首页已接管的自定义源：feed 成功（含空首页）或真实失败（保留缓存）的源，
+    /// 它们的库不再走普通库行；能力缺失的源不在此列（回退旧库列表）。
+    @State private var customHomeTakenOver: Set<String> = []
+    /// customHome 真实失败的源 id → 错误描述：保留该源上次成功的栏目，
+    /// 界面给出可诊断状态，不拿空数据把缓存洗掉。
+    @State private var customHomeErrors: [String: String] = [:]
     /// 「我的媒体」的库卡清单。自检 `DVPLAYER_MY_MEDIA=1` 直接打开。
     @State private var showingMyMediaWall =
         ProcessInfo.processInfo.environment["DVPLAYER_MY_MEDIA"] == "1"
@@ -317,7 +361,9 @@ struct LibrariesPage: View {
     private func openFolder(_ item: MediaItem) {
         guard let current = browseTarget else { return }
         browseParents.append(current)
-        browseTarget = BrowseTarget(id: item.id, title: item.title, isLibrary: false)
+        // 子目录保留源上下文：虚拟列表的下一层还要能取同源的筛选定义。
+        browseTarget = BrowseTarget(id: item.id, title: item.title, isLibrary: false,
+                                    sourceId: current.sourceId)
         browseRefresh &+= 1
     }
 
@@ -348,6 +394,7 @@ struct LibrariesPage: View {
             } else if let target = browseTarget {
                 BrowseView(scopeId: target.id, title: target.title,
                            isLibrary: target.isLibrary,
+                           sourceId: target.sourceId,
                            refreshToken: browseRefresh,
                            onBack: { self.closeBrowseLevel() },
                            onOpen: { self.setDetail($0) },
@@ -554,9 +601,22 @@ struct LibrariesPage: View {
                             sectionBlock(section)
                         }
 
+                        // 自定义源首页栏目：独立状态直接渲染，
+                        // 不进 HomeDataCache 按 library.id 的二次投影。
+                        ForEach(renderedCustomSections) { row in
+                            customSectionBlock(row)
+                        }
+
+                        // custom 首页真实失败的源：旧栏目保留，给一个可诊断状态。
+                        ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
+                            Caption(text: "「\(sourceName(for: sourceId))」首页加载失败：\(customHomeErrors[sourceId] ?? "")",
+                                    size: 12.5)
+                        }
+
                         // 首屏还没内容：连接中 / 正在读库时只留中间的加载动画，
                         // 不要同时压一张「接入第一个媒体库」的引导卡。
                         if continueRecords.isEmpty, heroes.isEmpty, sections.isEmpty,
+                           renderedCustomSections.isEmpty,
                            rawLibraries.isEmpty,
                            !loading, emptyHint == nil, !awaitingLibraries {
                             emptyArea
@@ -591,9 +651,11 @@ struct LibrariesPage: View {
                 // 已经有内容（比如「继续观看」）就别在页面中间再浮一个转圈：
                 // 库行会自己补齐。只有整页真的空着时才显示加载 / 状态文字。
                 let nothingYet = continueRecords.isEmpty && heroes.isEmpty
-                if nothingYet, (loading || awaitingLibraries), sections.isEmpty {
+                if nothingYet, (loading || awaitingLibraries), sections.isEmpty,
+                   renderedCustomSections.isEmpty {
                     ProgressView().controlSize(.large)
-                } else if nothingYet, sections.isEmpty, let hint = emptyHint {
+                } else if nothingYet, sections.isEmpty, renderedCustomSections.isEmpty,
+                          let hint = emptyHint {
                     VStack(spacing: 10) {
                         if hint.spinner {
                             ProgressView().controlSize(.small)
@@ -1418,9 +1480,10 @@ struct LibrariesPage: View {
     private func sectionBlock(_ section: LibrarySection) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             // 右侧显示库里总数，点它进库内网格（和 Windows 的「57 ›」一样）。
-            // 自定义源可能没有真实总数（total <= 0）：显示「查看全部」而不是假数量。
+            let custom = state.settings.sources.contains { $0.id == section.library.sourceId && $0.kind == "custom" }
+            let count = section.library.itemCount ?? (custom || section.total <= 0 ? nil : section.total)
             SectionTitle(text: section.title,
-                         trailing: section.total > 0 ? "\(section.total)" : "查看全部") {
+                         trailing: homeCountText(count, hasMoreAction: true)) {
                 openBrowse(BrowseTarget(id: section.library.id,
                                         title: section.title,
                                         isLibrary: true))
@@ -1435,6 +1498,117 @@ struct LibrariesPage: View {
             } else {
                 HorizontalRow(items: section.items, itemWidth: 176) { item in
                     // 首页每库行开「已看」角标。
+                    PosterCard(item: item, width: 160, showsWatchedBadge: true) {
+                        open(item)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 渲染用的自定义栏目行：标题与「更多」都按同源真实库解析过。
+    private struct CustomSectionRow: Identifiable {
+        let section: CustomHomeSection
+        /// 显示标题：命中同源真实库用解析标题（用户别名生效），否则用 feed 标题。
+        let title: String
+        /// 「更多」动作；nil = 不显示按钮。
+        let more: (() -> Void)?
+        var id: String { section.id }
+    }
+
+    /// 当前范围要渲染的自定义栏目行：按源在设置里的顺序、源内按 feed 顺序。
+    /// 栏目独立于库行渲染，不进 HomeDataCache 按 library.id 的二次投影；
+    /// 命中同源真实库但已隐藏 / 非首页分类的栏目不渲染——隐藏库不能因 feed 重新显示。
+    private var renderedCustomSections: [CustomSectionRow] {
+        var rows: [CustomSectionRow] = []
+        for config in state.settings.sources {
+            guard isAll || config.id == state.scope,
+                  let feedSections = customSections[config.id] else { continue }
+            let sameSourceLibraries = state.libraries(of: config.id)
+            let resolved = HomeLibraries.resolve(libs: sameSourceLibraries,
+                                                 entries: state.settings.homeLibraries[config.id] ?? [])
+            let byId = Dictionary(resolved.map { ($0.id, $0) },
+                                  uniquingKeysWith: { first, _ in first })
+            for section in feedSections {
+                let more = customSectionMore(section, sourceId: config.id, visibleLibraries: byId)
+                if sameSourceLibraries.contains(where: { $0.id == section.id }) {
+                    // 栏目对应同源真实库：只有首页可见才渲染，标题用解析标题（别名生效）。
+                    guard let library = byId[section.id], !library.hidden else { continue }
+                    rows.append(CustomSectionRow(section: section, title: library.title, more: more))
+                } else {
+                    rows.append(CustomSectionRow(section: section,
+                                                 title: MediaText.clean(section.title), more: more))
+                }
+            }
+        }
+        return rows
+    }
+
+    /// 栏目「更多」按 moreId + moreTarget 分派，不按 kind / 标题猜目标类型：
+    /// - 显式 moreTarget="list" → 进网格，即使目标没有枚举成真实库（虚拟列表）；
+    /// - 显式 "item" → 进详情；
+    /// - 命中同源真实库但已隐藏 / 非首页分类 → 不显示按钮（隐藏库不能因 feed 重新显示）；
+    /// - 缺 moreTarget（旧核心）→ legacy：命中同源真实可见库进网格，否则按条目进详情；
+    /// - 空 moreId → 不显示按钮。
+    static func customMoreAction(for section: CustomHomeSection,
+                                 realLibrary: ResolvedHomeLibrary?,
+                                 isRealLibrary: Bool) -> CustomMoreAction? {
+        guard let moreId = section.moreId, !moreId.isEmpty else { return nil }
+        if isRealLibrary {
+            // moreId 指向同源真实库：只有首页可见才给入口。
+            guard let realLibrary, !realLibrary.hidden else { return nil }
+            if section.moreTarget == "item" {
+                return .openDetail(id: moreId)
+            }
+            return .openGrid(id: realLibrary.library.id, title: realLibrary.title,
+                             isLibrary: true, sourceId: section.sourceId)
+        }
+        switch section.moreTarget {
+        case "list":
+            // 没有枚举成库的虚拟列表：按不透明 ID 直接开网格，
+            // 不伪造 MediaLibrary，也不进库缓存。
+            return .openGrid(id: moreId, title: MediaText.clean(section.title),
+                             isLibrary: true, sourceId: section.sourceId)
+        case "item":
+            return .openDetail(id: moreId)
+        default:
+            // 旧核心没有 moreTarget：不命中任何同源真实库按条目进详情。
+            return .openDetail(id: moreId)
+        }
+    }
+
+    private func customSectionMore(_ section: CustomHomeSection, sourceId: String,
+                                   visibleLibraries: [String: ResolvedHomeLibrary]) -> (() -> Void)? {
+        let isReal = state.libraries(of: sourceId).contains(where: { $0.id == section.moreId })
+        guard let action = Self.customMoreAction(
+            for: section,
+            realLibrary: isReal ? visibleLibraries[section.moreId ?? ""] : nil,
+            isRealLibrary: isReal
+        ) else { return nil }
+        switch action {
+        case let .openGrid(id, title, isLibrary, targetSourceId):
+            return {
+                self.openBrowse(BrowseTarget(id: id, title: title, isLibrary: isLibrary,
+                                             sourceId: targetSourceId))
+            }
+        case let .openDetail(id):
+            return { self.setDetail(id) }
+        }
+    }
+
+    /// 自定义源首页栏目行：与库行同一套版式，「更多」按 moreId 分派。
+    private func customSectionBlock(_ row: CustomSectionRow) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            SectionTitle(text: row.title,
+                         trailing: homeCountText(row.section.itemCount, hasMoreAction: row.more != nil),
+                         onTrailingTap: row.more)
+            // 跨源首页里不同源可能有同名栏目，悬停标一下来源。
+            .help(isAll ? "\(row.title) · 来源：\(sourceName(for: row.section.sourceId))" : row.title)
+
+            if row.section.items.isEmpty {
+                Caption(text: "这个栏目里还没有条目。", size: 12.5)
+            } else {
+                HorizontalRow(items: row.section.items, itemWidth: 176) { item in
                     PosterCard(item: item, width: 160, showsWatchedBadge: true) {
                         open(item)
                     }
@@ -1495,6 +1669,76 @@ struct LibrariesPage: View {
         }
     }
 
+    // MARK: - 自定义源首页（v2）
+
+    /// customHome 的单源结果：成功（含空首页）/ 能力缺失 / 真实失败。
+    /// 核心对「没有首页能力」返回固定文案，Swift 层拿不到结构化错误码，
+    /// 只能按文案区分；其它错误都是真实失败（网络 / 解析 / 源内部错误）。
+    private enum CustomHomeResult: Sendable {
+        case success([CustomHomeSection])
+        case capabilityMissing
+        case failure(String)
+    }
+
+    /// 当前范围里已连接的自定义源 id。customHome 按源调用一次，不按库调用；
+    /// 没连上的源不碰，保留旧库列表行为。
+    private func connectedCustomSourceIds(all: Bool) -> [String] {
+        let configs = all ? state.settings.sources
+            : state.settings.sources.filter { $0.id == state.scope }
+        return configs.filter { config in
+            config.kind == "custom"
+                && state.connections.contains(where: { $0.id == config.id && $0.ok })
+        }.map { $0.id }
+    }
+
+    /// 按源并发取 custom 首页：每个源只调一次 core.customHome。
+    private func fetchCustomHomes(core: Core, sourceIds: [String]) async -> [String: CustomHomeResult] {
+        await withTaskGroup(of: (String, CustomHomeResult).self) { group in
+            for sourceId in sourceIds {
+                group.addTask {
+                    do {
+                        let feed = try await core.customHome(sourceId)
+                        let sections = feed.sections.map { section in
+                            CustomHomeSection(id: section.id, sourceId: sourceId,
+                                              title: section.title, moreId: section.moreId,
+                                              moreTarget: section.moreTarget,
+                                              items: section.items, itemCount: section.itemCount)
+                        }
+                        return (sourceId, CustomHomeResult.success(sections))
+                    } catch {
+                        let message = error.localizedDescription
+                        if message.contains("没有首页能力") {
+                            return (sourceId, CustomHomeResult.capabilityMissing)
+                        }
+                        return (sourceId, CustomHomeResult.failure(message))
+                    }
+                }
+            }
+            var results: [String: CustomHomeResult] = [:]
+            for await (sourceId, result) in group {
+                results[sourceId] = result
+            }
+            return results
+        }
+    }
+
+    /// 并发取一批库的第一页，结果与入参一一对应；单库失败该位置为 nil。
+    private func fetchFirstPages(core: Core, libraryIds: [String],
+                                 query: ListQuery) async -> [Paged<MediaItem>?] {
+        await withTaskGroup(of: (Int, Paged<MediaItem>?).self) { group in
+            for (index, libraryId) in libraryIds.enumerated() {
+                group.addTask {
+                    (index, try? await core.items(libraryId, pageSize: 12, query: query))
+                }
+            }
+            var result = [Paged<MediaItem>?](repeating: nil, count: libraryIds.count)
+            for await (index, page) in group {
+                result[index] = page
+            }
+            return result
+        }
+    }
+
     private func load() async {
         let all = isAll
         let scope = state.scope
@@ -1510,6 +1754,9 @@ struct LibrariesPage: View {
                 browseParents = []
                 browseTarget = nil
                 sections = []
+                customSections = [:]
+                customHomeTakenOver = []
+                customHomeErrors = [:]
                 heroes = []
                 heroIndex = 0
                 heroTarget = 0
@@ -1534,6 +1781,9 @@ struct LibrariesPage: View {
                 browseParents = []
                 browseTarget = nil
                 sections = []
+                customSections = [:]
+                customHomeTakenOver = []
+                customHomeErrors = [:]
                 heroes = []
                 heroIndex = 0
                 heroTarget = 0
@@ -1558,6 +1808,9 @@ struct LibrariesPage: View {
             browseParents = []
             browseTarget = nil
             sections = []
+            customSections = [:]
+            customHomeTakenOver = []
+            customHomeErrors = [:]
             heroes = []
             heroIndex = 0
             heroTarget = 0
@@ -1574,7 +1827,7 @@ struct LibrariesPage: View {
             loadedRefreshSerial = state.homeRefreshSerial
             refreshSalt = String(UUID().uuidString.prefix(8))
         } else if state.core != nil, state.librariesLoaded,
-                  currentLibraryCount(all: all) == sections.count,
+                  expectedRegularSectionCount(all: all) == sections.count,
                   loadedHomeLibraryRevision == state.homeLibraryRevision,
                   state.debugDetail == nil, state.debugLibrary == nil {
             // 从详情页返回时视图会重建，`.task` 跟着再跑一遍：
@@ -1600,15 +1853,20 @@ struct LibrariesPage: View {
             all ? state.libraries : state.libraries(of: scope),
             config: state.settings.homeLibraries
         ).filter { !$0.hidden }
-        let targetLibraries = resolved.map(\.library)
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致。
         // 不传排序时各家服务器默认值不一样（飞牛入库倒序、Emby 按名称）。
         let addedQuery = ListQuery(sort: "added", descending: true)
 
+        // 当前范围里已连接的自定义源：首页按源调一次 customHome，不按库调 core.items。
+        let customSourceIds = connectedCustomSourceIds(all: all)
+        let customSourceIdSet = Set(customSourceIds)
+
         // 首屏不等网络：sections 还空着（刚进首页）就先把上次落盘的缓存
         // 铺出来——库行、「继续观看」和 hero 文字立刻可见；下面的网络取数
         // 回来会整批替换。一次启动只铺一次，重连 / 切源走正常加载。
-        let restored = sections.isEmpty ? cachedHomeSections(matching: resolved) : []
+        // 已被 custom 首页接管的源的库不从快照恢复：它们的行由栏目渲染，避免重复。
+        let restorable = resolved.filter { !customHomeTakenOver.contains($0.library.sourceId) }
+        let restored = sections.isEmpty ? cachedHomeSections(matching: restorable) : []
         if !restored.isEmpty {
             sections = restored
             state.homeCacheConsumed = true
@@ -1621,38 +1879,84 @@ struct LibrariesPage: View {
             }
         }
 
+        // 普通库第一页与 custom 首页并发取。custom 源的库先不按库取：
+        // 等首页结果出来再决定——成功（含空首页）= 栏目接管；能力缺失 = 回退旧库列表补取；
+        // 真实失败 = 保留该源上次栏目并记录错误，不回退。
         // 各库并发取：飞牛单个库 0.8 秒，以前 for 循环串行，4 个库要等 3 秒多。
         // 核心的列表闸门限 2 路，不会把 NAS 打满。
-        let pages = await withTaskGroup(of: (Int, Paged<MediaItem>?).self) { group in
-            for (index, library) in targetLibraries.enumerated() {
-                group.addTask {
-                    (index, try? await core.items(library.id, pageSize: 12, query: addedQuery))
-                }
+        let regularLibraries = resolved.filter { !customSourceIdSet.contains($0.library.sourceId) }
+        async let feedsTask = fetchCustomHomes(core: core, sourceIds: customSourceIds)
+        async let pagesTask = fetchFirstPages(core: core,
+                                              libraryIds: regularLibraries.map { $0.library.id },
+                                              query: addedQuery)
+        let feeds = await feedsTask
+        var pages = await pagesTask
+
+        // 等待期间换了范围 / 重连：这一页是旧的，不能再铺上来。
+        guard !Task.isCancelled, loadedScopeKey == scopeKey,
+              state.connectionSerial == generation else { return }
+
+        // 自定义源首页落地：按源更新独立状态（栏目不是库，不进 sections）。
+        var newCustomSections = customSections
+        var newTakenOver = customHomeTakenOver
+        var newErrors = customHomeErrors
+        var fallbackLibraries: [ResolvedHomeLibrary] = []
+        for sourceId in customSourceIds {
+            switch feeds[sourceId] {
+            case .success(let feedSections)?:
+                // 成功即使是空首页也算接管：不当成「不支持」回退库列表。
+                newTakenOver.insert(sourceId)
+                newCustomSections[sourceId] = feedSections
+                newErrors.removeValue(forKey: sourceId)
+            case .capabilityMissing?:
+                // 没有首页能力：回退旧库列表，照旧按库取第一页。
+                newTakenOver.remove(sourceId)
+                newCustomSections.removeValue(forKey: sourceId)
+                newErrors.removeValue(forKey: sourceId)
+                fallbackLibraries.append(contentsOf:
+                    resolved.filter { $0.library.sourceId == sourceId })
+            case .failure(let message)?:
+                // 真实失败：保留该源上次的栏目缓存，记录可诊断状态。
+                newTakenOver.insert(sourceId)
+                newErrors[sourceId] = message
+                NSLog("[CustomHome] source=%@ home failed: %@", sourceId, message)
+            case nil:
+                break
             }
-            var result = [Paged<MediaItem>?](repeating: nil, count: targetLibraries.count)
-            for await (index, page) in group {
-                result[index] = page
-            }
-            return result
         }
-        // 等待期间换了范围：这一页是旧的，不能再铺上来。
-        guard !Task.isCancelled, loadedScopeKey == scopeKey else { return }
+
+        // 能力缺失回退的库补取第一页（并发，与上面同一取法）。
+        if !fallbackLibraries.isEmpty {
+            let fallbackPages = await fetchFirstPages(core: core,
+                                                      libraryIds: fallbackLibraries.map { $0.library.id },
+                                                      query: addedQuery)
+            guard !Task.isCancelled, loadedScopeKey == scopeKey,
+                  state.connectionSerial == generation else { return }
+            pages.append(contentsOf: fallbackPages)
+        }
+
+        let targetLibraries = regularLibraries + fallbackLibraries
 
         // 单库取数失败（page == nil）就保留首屏缓存里的条目，别把行铺空；
         // 取数成功哪怕真的一条没有，也如实用服务器的结果。
         let restoredById = Dictionary(restored.map { ($0.library.id, $0) },
                                       uniquingKeysWith: { first, _ in first })
-        let built = zip(resolved, pages).map { item, page in
+        let built = zip(targetLibraries, pages).map { item, page in
             LibrarySection(library: item.library,
                            title: item.title,
                            items: page?.items ?? restoredById[item.library.id]?.items ?? [],
                            total: max(0, page?.total ?? restoredById[item.library.id]?.total ?? 0))
         }
 
+        // 栏目状态与库行同一批落地。
+        customSections = newCustomSections
+        customHomeTakenOver = newTakenOver
+        customHomeErrors = newErrors
+
         // 首屏不等 hero 图：库行立刻铺出来（以前要等当前帧 hero 图落地，
         // 首屏被图片拖住约 0.6s）。hero 图在途时先垫一块和横幅同高的占位底色
         // （heroPending），图到了再换真横幅——库行不会被横幅顶一下。
-        let heroPool = buildHeroPool(from: built)
+        let heroPool = buildHeroPool(from: built, customSections: newCustomSections)
         sections = built
         loadedHomeLibraryRevision = state.homeLibraryRevision
         if !heroPool.isEmpty {
@@ -1681,35 +1985,39 @@ struct LibrariesPage: View {
     }
 
     /// 从详情页返回：重拉各库第一页，只替换首页行的 items（hero / 滚动位置 /
-    /// 继续观看不动）。取法与 load() 同款：addedQuery +
+    /// 继续观看不动）。普通库行取法与 load() 同款：addedQuery +
     /// 各库并发（核心列表闸门限 2 路）；单库失败保留该库旧数据。
+    /// 自定义栏目按源重拉 customHome（与 load() 同一按源策略，各源并发），
+    /// 整源替换——不按数组位置用普通库第一页覆盖。
     private func refreshSections() async {
-        guard let core = state.core, !sections.isEmpty else { return }
+        guard let core = state.core else { return }
         let scopeKey = isAll ? "all" : state.scope
         let generation = state.connectionSerial
         let targets = sections
+        let customTargets = customSections
+        let takenOver = customHomeTakenOver
+        guard !targets.isEmpty || !takenOver.isEmpty else { return }
         // 首页每行默认按「添加时间」倒序，与 load() 一致。
         let addedQuery = ListQuery(sort: "added", descending: true)
 
-        let pages = await withTaskGroup(of: (Int, Paged<MediaItem>?).self) { group in
-            for (index, section) in targets.enumerated() {
-                group.addTask {
-                    (index, try? await core.items(section.library.id, pageSize: 12,
-                                                  query: addedQuery))
-                }
-            }
-            var result = [Paged<MediaItem>?](repeating: nil, count: targets.count)
-            for await (index, page) in group {
-                result[index] = page
-            }
-            return result
-        }
+        // 只重拉当前范围里已连接、且已被首页接管的自定义源。
+        let customSourceIds = connectedCustomSourceIds(all: isAll)
+            .filter { takenOver.contains($0) }
+
+        async let pagesTask = fetchFirstPages(core: core,
+                                              libraryIds: targets.map { $0.library.id },
+                                              query: addedQuery)
+        async let feedsTask = fetchCustomHomes(core: core, sourceIds: customSourceIds)
+        let pages = await pagesTask
+        let feeds = await feedsTask
 
         // 等待期间换了范围 / 重连 / 行结构变了（顶栏刷新会整包重建 sections）：
         // 这批结果是旧的，直接丢掉。
         guard !Task.isCancelled, loadedScopeKey == scopeKey,
               state.connectionSerial == generation,
-              sections.count == targets.count else { return }
+              sections.count == targets.count,
+              customSections == customTargets,
+              customHomeTakenOver == takenOver else { return }
 
         for index in targets.indices {
             // 取成功就替换（空页也替换，与 BrowsePage.refreshLoadedPages 的
@@ -1717,12 +2025,29 @@ struct LibrariesPage: View {
             guard index < pages.count, let page = pages[index] else { continue }
             sections[index].items = page.items
         }
+
+        // 自定义栏目：按源整包替换，成功才替换；失败保留该源上次栏目。
+        var newCustomSections = customSections
+        var newErrors = customHomeErrors
+        var customChanged = false
+        for sourceId in customSourceIds {
+            guard case .success(let feedSections)? = feeds[sourceId] else { continue }
+            newCustomSections[sourceId] = feedSections
+            newErrors.removeValue(forKey: sourceId)
+            customChanged = true
+        }
+        if customChanged {
+            customSections = newCustomSections
+            customHomeErrors = newErrors
+        }
     }
 
-    private func currentLibraryCount(all: Bool) -> Int {
+    /// 复用判据里「应当已加载的普通库行数」：可见真实库扣掉已被 custom 首页
+    /// 接管的源的库。仍只数真实库 ID——栏目不是库，栏目数不能顶库数。
+    private func expectedRegularSectionCount(all: Bool) -> Int {
         let libs = all ? state.libraries : state.libraries(of: state.scope)
         return HomeLibraries.resolveGrouped(libs, config: state.settings.homeLibraries)
-            .filter { !$0.hidden }
+            .filter { !$0.hidden && !customHomeTakenOver.contains($0.library.sourceId) }
             .count
     }
 
@@ -1735,26 +2060,45 @@ struct LibrariesPage: View {
     /// 本地样片（一个海报都没有），圆点凑不满、氛围取错。
     ///
     /// 这里只做「随机挑候选」这一层；横版图 / 简介靠 `upgradeHeroes` 补。
-    private func buildHeroPool(from built: [LibrarySection]) -> [HeroItem] {
+    private func buildHeroPool(from built: [LibrarySection],
+                               customSections: [String: [CustomHomeSection]] = [:]) -> [HeroItem] {
         let shown = shownRecordIds()
         var candidates: [HeroItem] = []
 
         for section in built {
             // 每个库随机挑几条：优先用这次加载已经拿到的第一页（不用再发请求），
             // 但顺序打乱，避免「总是最新入库的那几个」。
-            let picked = section.items
-                .filter { !$0.isFolder && hasArt($0) }
-                .filter { !shown.contains($0.id) }
-                .filter { item in
-                    guard let parentId = item.parentId else { return true }
-                    return !shown.contains(parentId)
-                }
-                .shuffled()
-                .prefix(heroItemsPerLibrary)
-            candidates.append(contentsOf: picked.map(makeHero))
+            candidates.append(contentsOf: pickHeroCandidates(section.items, shown: shown).map(makeHero))
+        }
+
+        // 自定义栏目里的条目也进候选（都是这次加载已经拿到的数据，不额外发请求），
+        // 保住 custom 源的 Hero 行为；随机取样补详情仍只走真实库（见 sampleHeroDetails）。
+        // 按源在设置里的顺序进池，保证「全部源」下源轮流露出的顺序稳定。
+        var seenSources = Set<String>()
+        for sourceId in state.settings.sources.map(\.id) + customSections.keys.sorted() {
+            guard seenSources.insert(sourceId).inserted,
+                  let feedSections = customSections[sourceId] else { continue }
+            for section in feedSections {
+                candidates.append(contentsOf: pickHeroCandidates(section.items, shown: shown).map(makeHero))
+            }
         }
 
         return heroSpread(dailySorted(candidates))
+    }
+
+    /// 一行条目里挑 Hero 候选：有海报、非目录、不在「继续观看」里，
+    /// 顺序打乱后每库 / 栏目最多取 heroItemsPerLibrary 条。
+    private func pickHeroCandidates(_ items: [MediaItem], shown: Set<String>) -> [MediaItem] {
+        items
+            .filter { !$0.isFolder && hasArt($0) }
+            .filter { !shown.contains($0.id) }
+            .filter { item in
+                guard let parentId = item.parentId else { return true }
+                return !shown.contains(parentId)
+            }
+            .shuffled()
+            .prefix(heroItemsPerLibrary)
+            .map { $0 }
     }
 
     /// 「全部源」下先按**源**轮流各露一条（保证每个源都出现），再按顺序补满。

@@ -240,6 +240,7 @@ impl FnOsSource {
                 title: l.title,
                 source_id: self.id.clone(),
                 poster_path: l.poster.or_else(|| l.posters.and_then(|p| p.into_iter().next())),
+                item_count: None,
                 category: l.category.unwrap_or_default(),
             })
             .collect())
@@ -367,7 +368,7 @@ impl FnOsSource {
             items: list.into_iter().map(|d| self.map_item(d)).collect(),
             page: 1,
             page_size: 0,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         }))
     }
 
@@ -582,7 +583,7 @@ impl FnOsSource {
                 .collect(),
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -729,7 +730,7 @@ impl FnOsSource {
                 .collect(),
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -923,6 +924,7 @@ impl FnOsSource {
             release_date: empty_to_none(d.release_date.unwrap_or_default()),
             status: empty_to_none(d.status.unwrap_or_default()),
             backdrop_path: empty_to_none(d.backdrops.unwrap_or_default()),
+            group_key: None,
             single_child_id: d.single_child_guid.filter(|s| !s.is_empty()),
             sources: Vec::new(),
         }
@@ -1063,6 +1065,7 @@ impl FnOsSource {
                     .as_ref()
                     .and_then(|m| m.color_range_type.as_ref()),
             ),
+            next_item_id: None,
             play_item_id: empty_to_none(d.play_item_guid.unwrap_or_default()),
             single_child_id: empty_to_none(d.single_child_guid.unwrap_or_default()),
             parent_id: empty_to_none(d.parent_guid.unwrap_or_default()),

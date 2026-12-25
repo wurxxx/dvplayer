@@ -1380,7 +1380,7 @@ private data class EpisodeBox(
  */
 private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): EpisodeBox {
     val kind = detail?.kind.orEmpty()
-    if (kind == "movie" || kind == "video") return EpisodeBox()
+    if (kind == "movie" || kind == "video" || kind == "channel") return EpisodeBox()
     val seasonId = when (kind) {
         "episode" -> detail?.parentId
         "season" -> detail?.id
@@ -1402,7 +1402,8 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
         null
     }
     if (seriesId != null) {
-        val seasons = runCatchingNoCancellation { repo.children(seriesId, pageSize = 200).items }
+        // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页。
+        val seasons = runCatchingNoCancellation { repo.childrenAll(seriesId, pageSize = 200) }
             .getOrDefault(emptyList())
             .filter { it.kind == "season" }
         if (seasons.isNotEmpty()) {

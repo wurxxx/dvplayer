@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dvplayer.core.MediaItem
+import com.dvplayer.core.SearchMeta
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.SearchAggregate
 import com.dvplayer.data.SearchPrefs
@@ -99,9 +100,13 @@ fun SearchScreen(
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var failures by remember { mutableStateOf<List<String>>(emptyList()) }
+    var coverage by remember { mutableStateOf<String?>(null) }
+    var lastMeta by remember { mutableStateOf<SearchMeta?>(null) }
+    var indexStalled by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var searchOffset by remember { mutableStateOf(0) }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
     var searchGeneration by remember { mutableStateOf(0) }
     var scopeDialog by remember { mutableStateOf(false) }
     var libraries by remember { mutableStateOf<List<ScopeLibraryItem>>(emptyList()) }
@@ -162,6 +167,18 @@ fun SearchScreen(
         if (scopeDialog) runCatching { loadLibrariesIfNeeded() }
     }
 
+    fun SearchMeta.coverageLabel(stalled: Boolean = false): String? {
+        val indexed = indexedCount?.takeIf { it >= 0 }
+        val total = totalCount?.takeIf { it >= 0 }
+        return buildList {
+            if (indexed != null) {
+                add(if (total != null) "已索引 $indexed / $total" else "已索引 $indexed 条")
+            }
+            if (indexing == true) add(if (stalled) "索引未完成" else "正在更新索引")
+            if (degraded == true) add("搜索结果可能不完整")
+        }.joinToString(" · ").ifEmpty { null }
+    }
+
     suspend fun runSearch(reset: Boolean) {
         val q = query.trim()
         if (!reset && (searching || loadingMore || !hasMore)) return
@@ -171,7 +188,14 @@ fun SearchScreen(
         } else {
             searchGeneration
         }
-        val requestOffset = if (reset) 0 else searchOffset
+        if (reset) {
+            nextCursor = null
+            coverage = null
+            lastMeta = null
+            indexStalled = false
+        }
+        val requestCursor = if (reset) null else nextCursor
+        val requestOffset = if (reset || requestCursor != null) 0 else searchOffset
         if (q.isEmpty() && browsingAll) {
             results = emptyList()
             searched = false
@@ -190,6 +214,10 @@ fun SearchScreen(
         }
         if (reset) {
             searching = true
+            // 新查询作废进行中的续页：旧续页晚回来时因 generation 不符整段丢弃，
+            // 不会走到这里把 loadingMore 置回 false——这里不同步清掉，
+            // loadingMore 就会永久卡 true，「加载更多」再也触发不了。
+            loadingMore = false
             searched = false
             error = null
             failures = emptyList()
@@ -209,6 +237,7 @@ fun SearchScreen(
                 libraries = plan.libraries,
                 offset = requestOffset,
                 limit = SEARCH_LIMIT,
+                cursor = requestCursor,
             )
         }.onSuccess { result ->
             if (generation != searchGeneration) return
@@ -218,7 +247,12 @@ fun SearchScreen(
                 (results + result.items).distinctBy { it.id }
             }
             searchOffset = requestOffset + SEARCH_LIMIT
+            nextCursor = result.nextCursor
             failures = result.errors
+            if (result.meta != null) {
+                lastMeta = result.meta
+                coverage = result.meta?.coverageLabel(stalled = false)
+            }
             error = null
             hasMore = result.more && result.items.isNotEmpty()
         }.onFailure { err ->
@@ -226,6 +260,7 @@ fun SearchScreen(
             error = err.message ?: "搜索失败"
             if (reset) results = emptyList()
             searchOffset = 0
+            nextCursor = null
             hasMore = false
         }
         if (generation == searchGeneration) {
@@ -240,6 +275,53 @@ fun SearchScreen(
 
     LaunchedEffect(query, plan, selectTick, repo.catalogRevision) {
         runSearch(reset = true)
+    }
+
+    LaunchedEffect(lastMeta?.indexing, indexStalled, query, plan, searchGeneration) {
+        val q = query.trim()
+        if (q.isEmpty() || lastMeta?.indexing != true || indexStalled) return@LaunchedEffect
+        val generation = searchGeneration
+        var prev = lastMeta?.indexedCount
+        repeat(30) {
+            delay(1200)
+            if (generation != searchGeneration) return@LaunchedEffect
+            val resp = runCatchingNoCancellation {
+                repo.discover(
+                    query = q,
+                    sources = plan.sources,
+                    libraries = plan.libraries,
+                    offset = 0,
+                    limit = SEARCH_LIMIT,
+                    cursor = null,
+                )
+            }.getOrNull()
+            if (generation != searchGeneration) return@LaunchedEffect
+            if (resp == null) {
+                indexStalled = true
+                coverage = lastMeta?.coverageLabel(stalled = true)
+                return@LaunchedEffect
+            }
+            if (resp.items.isNotEmpty()) {
+                results = resp.items.distinctBy { it.id }
+            }
+            failures = resp.errors
+            nextCursor = resp.nextCursor
+            hasMore = resp.more && resp.items.isNotEmpty()
+            val meta = resp.meta ?: return@LaunchedEffect
+            lastMeta = meta
+            val stalled = meta.indexing == true && prev != null && meta.indexedCount != null &&
+                meta.indexedCount!! <= prev!!
+            coverage = meta.coverageLabel(stalled = stalled)
+            if (meta.indexing != true || stalled) {
+                indexStalled = stalled
+                return@LaunchedEffect
+            }
+            prev = meta.indexedCount
+        }
+        if (generation == searchGeneration) {
+            indexStalled = true
+            coverage = lastMeta?.coverageLabel(stalled = true)
+        }
     }
 
     LazyVerticalGrid(
@@ -343,6 +425,12 @@ fun SearchScreen(
                         }
                     }
                 }
+            }
+        }
+
+        coverage?.let { label ->
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(label, style = DvType.Micro, color = p.faint)
             }
         }
 

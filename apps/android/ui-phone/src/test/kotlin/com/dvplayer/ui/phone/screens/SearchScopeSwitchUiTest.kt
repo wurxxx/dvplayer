@@ -10,12 +10,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.dvplayer.core.DiscoveryResult
 import com.dvplayer.core.MediaItem
+import com.dvplayer.core.SearchMeta
 import com.dvplayer.core.SourceConfig
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.SearchPrefs
 import com.dvplayer.design.DvTheme
 import com.dvplayer.ui.phone.ui.LocalRepo
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonElement
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -72,6 +74,10 @@ class SearchScopeSwitchUiTest {
             libraries: List<String>,
             offset: Int,
             limit: Int,
+            filters: Map<String, JsonElement>,
+            sort: String?,
+            descending: Boolean,
+            cursor: String?,
         ): DiscoveryResult {
             gate.record("q=$query|sources=$sources|libs=$libraries")
             hold?.await()
@@ -217,6 +223,21 @@ class SearchScopeSwitchUiTest {
             "切回全部后再输入关键词必须发起全量搜索",
             repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }),
         )
+    }
+
+    @Test
+    fun `empty search shows partial index coverage without claiming a result count`() {
+        val repo = FakeRepo(context).apply {
+            seed("s-index", "示例源")
+            result = DiscoveryResult(
+                meta = SearchMeta(indexedCount = 7, totalCount = 20, indexing = true, degraded = true),
+            )
+        }
+        render(repo)
+        typeAndSearch("pending")
+        awaitText(compose, "已索引 7 / 20 · 正在更新索引 · 搜索结果可能不完整")
+        compose.onNodeWithText("没有找到「pending」").assertExists()
+        compose.onNodeWithText("7 个结果").assertDoesNotExist()
     }
 
     @Test

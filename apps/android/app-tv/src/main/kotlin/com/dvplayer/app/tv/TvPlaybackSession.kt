@@ -24,6 +24,7 @@ import java.io.File
 import com.dvplayer.player.TrackInfo
 import com.dvplayer.player.TrackKind
 import com.dvplayer.player.UserSeekGate
+import com.dvplayer.player.mpvListValue
 import com.dvplayer.player.media3.Media3Player
 import com.dvplayer.player.mpv.MpvPlayer
 import com.dvplayer.ui.tv.TvPlaybackState
@@ -53,7 +54,7 @@ import com.dvplayer.data.shouldReportPlayback
 class TvPlaybackSession(
     context: Context,
     private val repo: DvRepository,
-    private val source: PlaySource,
+    @Volatile private var source: PlaySource,
     engineId: EngineId,
     dvProfile: Int?,
     startPositionMs: Long,
@@ -106,6 +107,7 @@ class TvPlaybackSession(
     private fun discResumeStart(): Long =
         discProgress.get(DiscProgressStore.mainKey(discName))?.get(0) ?: 0
     private val reportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     /**
      * 引擎命令串行队列（2026-12 ANR 复盘加）。
@@ -365,7 +367,11 @@ class TvPlaybackSession(
             engine.preDecideHdrOutput()
             engine.setDolbyVisionProfile(dvProfile)
             if (source.headers.isNotEmpty()) {
-                val fields = source.headers.joinToString(",") { "${it.name}: ${it.value}" }
+                // mpv 按 , 切列表：值里带逗号（UA 的 `(KHTML, like Gecko)`、
+                // Jellyfin 的 Authorization）必须转义，否则会拼出半行非法头。
+                val fields = source.headers.joinToString(",") {
+                    "${it.name}: ${mpvListValue(it.value)}"
+                }
                 engine.setProperty("http-header-fields", fields)
             }
             engine.setProperty(
@@ -550,9 +556,25 @@ class TvPlaybackSession(
 
     override fun togglePause() = postCommand { engine.togglePause() }
 
-    /** 失败后重试：清错误、重开同一地址，从上次位置续上。 */
+    private fun applySourceHeaders(current: PlaySource) {
+        if (engine is MpvPlayer) {
+            val fields = current.headers.joinToString(",") {
+                "${it.name}: ${mpvListValue(it.value)}"
+            }
+            engine.setProperty("http-header-fields", fields)
+            engine.setProperty(
+                "demuxer-lavf-o",
+                current.decryptionKey?.takeIf { it.isNotBlank() }?.let { "decryption_key=$it" } ?: "",
+            )
+            engine.setProperty("audio-files", current.audioUrl?.takeIf { it.isNotBlank() } ?: "")
+        } else if (engine is Media3Player) {
+            engine.setHttpHeaders(current.headers.map { it.name to it.value })
+        }
+    }
+
+    /** 失败后重试：清错误、优先重新解析短令牌地址与请求头，再从上次位置续上。 */
     override fun retry() {
-        if (_error.value == null) return
+        if (closed || _error.value == null) return
         _error.value = null
         // 原盘重开按按标题续播点重定位（main 入口），非盘沿用上次位置。
         pendingSeekMs = if (source.disc) discResumeStart() else lastPositionMs
@@ -567,10 +589,32 @@ class TvPlaybackSession(
             buffering = true,
             started = false,
         )
-        postCommand {
-            engine.load(source.url)
-            engine.play()
-            applyPlaybackPreferences()
+        val current = source
+        val canRefresh = !live &&
+            !current.disc &&
+            current.itemId.isNotBlank() &&
+            !current.url.startsWith("file:", ignoreCase = true)
+        if (!canRefresh) {
+            postCommand {
+                engine.load(current.url)
+                engine.play()
+                applyPlaybackPreferences()
+            }
+            return
+        }
+        refreshJob?.cancel()
+        val itemId = current.itemId
+        refreshJob = reportScope.launch {
+            val fresh = runCatchingNoCancellation { repo.playSource(itemId) }.getOrNull()
+            if (closed) return@launch
+            val next = fresh ?: current
+            source = next
+            postCommand {
+                if (fresh != null) applySourceHeaders(next)
+                engine.load(next.url)
+                engine.play()
+                applyPlaybackPreferences()
+            }
         }
     }
 

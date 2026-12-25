@@ -2,6 +2,24 @@ import SwiftUI
 import AppKit
 import DvCore
 
+extension SearchMeta {
+    var coverageText: String? {
+        coverageText(stalled: false)
+    }
+
+    func coverageText(stalled: Bool) -> String? {
+        var labels: [String] = []
+        if let indexedCount, indexedCount >= 0 {
+            var count = "已索引 \(indexedCount)"
+            if let totalCount, totalCount >= indexedCount { count += " / \(totalCount)" }
+            labels.append(count)
+        }
+        if indexing == true { labels.append(stalled ? "索引未完成" : "正在更新索引") }
+        if degraded == true { labels.append("搜索结果可能不完整") }
+        return labels.isEmpty ? nil : labels.joined(separator: " · ")
+    }
+}
+
 /// 「搜索」页：范围条（全部 / 单源 / 单库 / 自定义聚合）+ 聚合结果网格。
 /// 搜索走共享核心 `discover`（按源与库的并集范围，失败源单独提示）。
 struct SearchPage: View {
@@ -22,7 +40,10 @@ struct SearchPage: View {
     @State private var loadingMore = false
     @State private var searched = false
     @State private var more = false
-    @State private var total = 0
+    @State private var nextCursor: String?
+    @State private var coverageText: String?
+    @State private var lastMeta: SearchMeta?
+    @State private var indexRefreshTask: Task<Void, Never>?
     /// 输入防抖：每次敲字取消上一条待执行的搜索。
     @State private var searchTask: Task<Void, Never>?
     /// 搜索世代号：已经发出去的旧搜索晚到，不能覆盖新词的结果。
@@ -88,6 +109,9 @@ struct SearchPage: View {
                         }
                     }
 
+                    if let coverageText {
+                        Caption(text: coverageText)
+                    }
                     if !results.isEmpty {
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                             ForEach(results) { item in
@@ -170,6 +194,7 @@ struct SearchPage: View {
         }
         .onDisappear {
             searchTask?.cancel()
+            indexRefreshTask?.cancel()
             searchVersion &+= 1
             saveKeyword(keyword.trimmingCharacters(in: .whitespaces))
         }
@@ -354,6 +379,10 @@ struct SearchPage: View {
         state.settings.save()
         searchTask?.cancel()
         if updated.kind == SearchScopeKinds.all && keyword.trimmingCharacters(in: .whitespaces).isEmpty {
+            searchVersion &+= 1
+            searching = false
+            loadingMore = false
+            coverageText = nil
             results = []
             discoveryErrors = []
             errorText = nil
@@ -489,6 +518,10 @@ struct SearchPage: View {
         let isAllScope = state.settings.searchScope.kind == SearchScopeKinds.all
 
         if !append {
+            indexRefreshTask?.cancel()
+            nextCursor = nil
+            coverageText = nil
+            lastMeta = nil
             if currentPlan.empty {
                 results = []
                 discoveryErrors = []
@@ -517,12 +550,13 @@ struct SearchPage: View {
                 loadingMore = false
             }
         }
-        let offset = append ? results.count : 0
+        let requestCursor = append ? nextCursor : nil
+        let offset = append && requestCursor == nil ? results.count : 0
         let limit = max(1, state.settings.pageSize)
         do {
             let data = try await core.discover(
                 query: text, sources: currentPlan.sources, libraries: currentPlan.libraries,
-                offset: offset, limit: limit)
+                offset: offset, limit: limit, cursor: requestCursor)
             guard version == searchVersion else { return }
             if append {
                 let existing = Set(results.map(\.id))
@@ -532,20 +566,67 @@ struct SearchPage: View {
                 if !text.isEmpty { remember(text) }
             }
             discoveryErrors = data.errors
-            total = data.total
+            if let meta = data.meta {
+                lastMeta = meta
+                coverageText = meta.coverageText(stalled: false)
+            }
+            nextCursor = data.nextCursor
             more = data.more && !data.items.isEmpty
             errorText = nil
+            if !append, data.meta?.indexing == true, !text.isEmpty {
+                scheduleIndexRefresh(query: text, version: version, previousIndexed: data.meta?.indexedCount)
+            }
         } catch {
             guard version == searchVersion else { return }
             if !append {
                 results = []
                 discoveryErrors = []
+                nextCursor = nil
                 more = false
                 errorText = error.localizedDescription
             }
         }
         guard version == searchVersion else { return }
         searched = true
+    }
+
+    private func scheduleIndexRefresh(query: String, version: Int, previousIndexed: Int?) {
+        indexRefreshTask?.cancel()
+        indexRefreshTask = Task {
+            var prev = previousIndexed
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled, version == searchVersion, let core = state.core else { return }
+                let currentPlan = SearchScopes.resolve(state.settings)
+                let limit = max(1, state.settings.pageSize)
+                do {
+                    let data = try await core.discover(
+                        query: query, sources: currentPlan.sources, libraries: currentPlan.libraries,
+                        offset: 0, limit: limit, cursor: nil)
+                    guard !Task.isCancelled, version == searchVersion else { return }
+                    if !data.items.isEmpty {
+                        results = data.items
+                    }
+                    discoveryErrors = data.errors
+                    nextCursor = data.nextCursor
+                    more = data.more && !data.items.isEmpty
+                    guard let meta = data.meta else { return }
+                    lastMeta = meta
+                    let stalled = meta.indexing == true
+                        && prev != nil && meta.indexedCount != nil
+                        && (meta.indexedCount ?? 0) <= (prev ?? 0)
+                    coverageText = meta.coverageText(stalled: stalled)
+                    if meta.indexing != true || stalled { return }
+                    prev = meta.indexedCount
+                } catch {
+                    guard !Task.isCancelled, version == searchVersion else { return }
+                    coverageText = lastMeta?.coverageText(stalled: true)
+                    return
+                }
+            }
+            guard !Task.isCancelled, version == searchVersion else { return }
+            coverageText = lastMeta?.coverageText(stalled: true)
+        }
     }
 }
 

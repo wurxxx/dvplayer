@@ -37,6 +37,7 @@ use crate::error::{MediaError, Result};
 pub const MAGIC: &[u8; 5] = b"DVENC";
 pub const CONTAINER_VERSION: u8 = 1;
 pub const CONTAINER_VERSION_WITH_ICON: u8 = 2;
+pub const CONTAINER_VERSION_V3: u8 = 3;
 pub const SUITE_XCHACHA20_POLY1305: u8 = 1;
 pub const HEADER_LEN: usize = 36;
 pub const NONCE_LEN: usize = 24;
@@ -44,6 +45,7 @@ pub const TAG_LEN: usize = 16;
 pub const KEY_LEN: usize = 32;
 pub const INNER_VERSION: u8 = 1;
 pub const INNER_VERSION_WITH_ICON: u8 = 2;
+pub const INNER_VERSION_V3: u8 = 3;
 /// 解码后原始源字节上限（与导入输入上限一致）。
 pub const MAX_SOURCE_BYTES: usize = 5 * 1024 * 1024;
 /// 可选图标只接受有界位图，不能塞脚本或任意文件。
@@ -178,7 +180,7 @@ pub fn open_container(bytes: &[u8], key: &Zeroizing<[u8; KEY_LEN]>) -> Result<De
         return Err(corrupt("缺少 DVENC 头或长度不足"));
     }
     let version = bytes[5];
-    if version != CONTAINER_VERSION && version != CONTAINER_VERSION_WITH_ICON {
+    if version != CONTAINER_VERSION && version != CONTAINER_VERSION_WITH_ICON && version != CONTAINER_VERSION_V3 {
         return Err(unsupported("不支持的 DVENC 版本"));
     }
     let suite = bytes[6];
@@ -220,10 +222,13 @@ pub fn open_container(bytes: &[u8], key: &Zeroizing<[u8; KEY_LEN]>) -> Result<De
         return Err(corrupt("内部信封版本无效"));
     }
     let inner_version = plain[0];
-    if inner_version != INNER_VERSION && inner_version != INNER_VERSION_WITH_ICON {
-        return Err(corrupt("内部信封版本无效"));
-    }
-    if (inner_version == INNER_VERSION) != (version == CONTAINER_VERSION) {
+    let expected_inner = match version {
+        CONTAINER_VERSION => INNER_VERSION,
+        CONTAINER_VERSION_WITH_ICON => INNER_VERSION_WITH_ICON,
+        CONTAINER_VERSION_V3 => INNER_VERSION_V3,
+        _ => return Err(unsupported("不支持的 DVENC 版本")),
+    };
+    if inner_version != expected_inner {
         return Err(corrupt("容器版本不一致"));
     }
     let format = FormatCode::from_u8(plain[1]).ok_or_else(|| corrupt("未知来源格式"))?;
@@ -283,7 +288,7 @@ pub fn seal_container(
     seal_container_with_icon(original, format, signature, &[], key, nonce)
 }
 
-/// 打一个可选携带图标的 DVENC 包；图标在加密信封内，旧版无图标包仍兼容。
+/// 打一个旧版可选携带图标的 DVENC 包；旧版无图标包仍兼容。
 pub fn seal_container_with_icon(
     original: &[u8],
     format: FormatCode,
@@ -291,6 +296,42 @@ pub fn seal_container_with_icon(
     icon: &[u8],
     key: &Zeroizing<[u8; KEY_LEN]>,
     nonce: Option<[u8; NONCE_LEN]>,
+) -> Result<Vec<u8>> {
+    let version = if icon.is_empty() { CONTAINER_VERSION } else { CONTAINER_VERSION_WITH_ICON };
+    seal_container_version(original, format, signature, icon, key, nonce, version)
+}
+
+/// 打一个 v3 DVENC 包。v3 即使没有图标也使用扩展信封，旧核心会拒绝其外层版本。
+pub fn seal_container_v3(
+    original: &[u8],
+    format: FormatCode,
+    signature: &[u8],
+    key: &Zeroizing<[u8; KEY_LEN]>,
+    nonce: Option<[u8; NONCE_LEN]>,
+) -> Result<Vec<u8>> {
+    seal_container_with_icon_v3(original, format, signature, &[], key, nonce)
+}
+
+/// 打一个 v3 DVENC 包；源、图标和签名都在同一个认证信封内。
+pub fn seal_container_with_icon_v3(
+    original: &[u8],
+    format: FormatCode,
+    signature: &[u8],
+    icon: &[u8],
+    key: &Zeroizing<[u8; KEY_LEN]>,
+    nonce: Option<[u8; NONCE_LEN]>,
+) -> Result<Vec<u8>> {
+    seal_container_version(original, format, signature, icon, key, nonce, CONTAINER_VERSION_V3)
+}
+
+fn seal_container_version(
+    original: &[u8],
+    format: FormatCode,
+    signature: &[u8],
+    icon: &[u8],
+    key: &Zeroizing<[u8; KEY_LEN]>,
+    nonce: Option<[u8; NONCE_LEN]>,
+    version: u8,
 ) -> Result<Vec<u8>> {
     if original.len() > MAX_SOURCE_BYTES {
         return Err(MediaError::Custom {
@@ -310,15 +351,20 @@ pub fn seal_container_with_icon(
         });
     }
     let flags = (if signature.is_empty() { 0 } else { 0x01 }) | (if icon.is_empty() { 0 } else { 0x02 });
-    let with_icon = !icon.is_empty();
-    let header_bytes = if with_icon { 12 } else { 8 };
+    let extended_header = version != CONTAINER_VERSION;
+    let header_bytes = if extended_header { 12 } else { 8 };
     let mut plain = Vec::with_capacity(header_bytes + original.len() + icon.len() + signature.len());
-    plain.push(if with_icon { INNER_VERSION_WITH_ICON } else { INNER_VERSION });
+    plain.push(match version {
+        CONTAINER_VERSION => INNER_VERSION,
+        CONTAINER_VERSION_WITH_ICON => INNER_VERSION_WITH_ICON,
+        CONTAINER_VERSION_V3 => INNER_VERSION_V3,
+        _ => return Err(unsupported("不支持的 DVENC 版本")),
+    });
     plain.push(format as u8);
-    plain.push(if with_icon { flags } else { 0 });
+    plain.push(if extended_header { flags } else { 0 });
     plain.push(0);
     plain.extend_from_slice(&(original.len() as u32).to_le_bytes());
-    if with_icon {
+    if extended_header {
         plain.extend_from_slice(&(icon.len() as u32).to_le_bytes());
     }
     plain.extend_from_slice(original);
@@ -341,7 +387,7 @@ pub fn seal_container_with_icon(
     };
     let mut header = [0u8; HEADER_LEN];
     header[..5].copy_from_slice(MAGIC);
-    header[5] = if with_icon { CONTAINER_VERSION_WITH_ICON } else { CONTAINER_VERSION };
+    header[5] = version;
     header[6] = SUITE_XCHACHA20_POLY1305;
     header[7] = flags;
     header[8..12].copy_from_slice(&(plain.len() as u32).to_le_bytes());
@@ -625,6 +671,29 @@ mod tests {
 
         let too_big = vec![0u8; MAX_ICON_BYTES + 1];
         assert!(seal_container_with_icon(b"x", FormatCode::DvPlayerJs, b"", &too_big, &key, None).is_err());
+    }
+
+    #[test]
+    fn container_v3_roundtrip_and_version_gate() {
+        let key = key();
+        let original = b"dvplayer.registerSource({schema:2,id:\"test\"});";
+        let sealed = seal_container_v3(original, FormatCode::DvPlayerJs, b"", &key, Some([0x33; NONCE_LEN])).unwrap();
+        assert_eq!(sealed[5], CONTAINER_VERSION_V3);
+        let opened = open_container(&sealed, &key).unwrap();
+        assert_eq!(&opened.bytes[..], original);
+        assert!(opened.icon.is_empty());
+
+        let icon = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB`\x82";
+        let with_icon = seal_container_with_icon_v3(original, FormatCode::DvPlayerJs, b"sig", icon, &key, Some([0x34; NONCE_LEN])).unwrap();
+        assert_eq!(with_icon[5], CONTAINER_VERSION_V3);
+        let opened = open_container(&with_icon, &key).unwrap();
+        assert_eq!(&opened.bytes[..], original);
+        assert_eq!(opened.icon, icon);
+        assert_eq!(opened.signature, b"sig");
+
+        let mut unsupported = sealed.clone();
+        unsupported[5] = 4;
+        assert!(open_container(&unsupported, &key).is_err());
     }
 
     #[test]

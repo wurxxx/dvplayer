@@ -28,7 +28,7 @@ use crate::models::{HttpHeader, PlaySource};
 pub const MAX_SESSIONS: usize = 8;
 pub const SESSION_TTL_MS: u64 = 10 * 60 * 1000;
 pub const MEDIA_MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_CONNECTIONS: usize = 4;
+const MAX_CONNECTIONS: usize = 8;
 
 #[derive(Clone)]
 struct SessionData {
@@ -139,9 +139,11 @@ fn serve(listener: TcpListener, data: SessionData) {
             break;
         }
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
                 if inflight.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                    drop(stream);
+                    // mpv 会同时要清单、密钥和好几个分片；直接断开只会让它报 curl 错，
+                    // 回一个明确的 503 更像话。
+                    let _ = write_response(&mut stream, 503, &[], b"busy");
                     continue;
                 }
                 inflight.fetch_add(1, Ordering::Relaxed);
@@ -385,7 +387,33 @@ fn serve_segment(request: &Incoming, data: &SessionData) -> std::result::Result<
         timeout: Duration::from_secs(30),
         max_bytes: MEDIA_MAX_BYTES,
     };
-    let response = net::send(&ctx, &spec).map_err(ResponseError::from_media)?;
+    // 分片走 CDN 时偶发 429 / 5xx 或连接被重置：同一地址立刻重试一次通常就过了。
+    // 重试共用同一个 deadline，总耗时不会翻倍。
+    let mut attempts = 0;
+    let response = loop {
+        match net::send(&ctx, &spec) {
+            Ok(response) => {
+                let transient = matches!(response.status, 408 | 425 | 429)
+                    || (500..600).contains(&response.status);
+                if transient && attempts < 1 && !cancel.is_cancelled() {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
+                break Ok(response);
+            }
+            Err(err) => {
+                let transient = matches!(&err, MediaError::Custom { retryable: true, .. });
+                if transient && attempts < 1 && !cancel.is_cancelled() {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
+                break Err(err);
+            }
+        }
+    };
+    let response = response.map_err(ResponseError::from_media)?;
     let mut out_headers = Vec::new();
     for name in ["content-type", "content-range", "accept-ranges", "cache-control"] {
         if let Some(value) = response.headers.get(name) {

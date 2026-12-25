@@ -510,8 +510,9 @@ struct LibraryCard: View {
                 .frame(width: width, alignment: .leading)
                 .opacity(generatedCover == nil ? 1 : 0)
 
-            // 来源副标题：只有重名的库才有字，空串也占住这一行高度。
-            Text(sourceName ?? "")
+            // 来源和确切总数共用副标题，空串也占住这一行高度。
+            let count = homeCountText(library.itemCount, hasMoreAction: false)
+            Text([sourceName, count.map { "\($0) 条" }].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.faint)
                 .lineLimit(1)

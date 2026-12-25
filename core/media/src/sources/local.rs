@@ -834,6 +834,7 @@ impl LocalSource {
             release_date: film.year.map(|y| format!("{y}-01-01")),
             status: None,
             backdrop_path: film.meta.fanart.as_deref().map(qualify_img),
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -893,6 +894,7 @@ impl LocalSource {
             release_date: show.year.map(|y| format!("{y}-01-01")),
             status: None,
             backdrop_path: show.meta.fanart.as_deref().map(qualify_img),
+            group_key: None,
             single_child_id: (show.seasons.len() == 1)
                 .then(|| format!("d/{}@{}", encode_id(&show.rel), show.seasons[0].number)),
             sources: Vec::new(),
@@ -940,6 +942,7 @@ impl LocalSource {
             release_date: None,
             status: None,
             backdrop_path: None,
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -1003,6 +1006,7 @@ impl LocalSource {
                 .or_else(|| show.meta.fanart.clone())
                 .as_deref()
                 .map(qualify_img),
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -1285,6 +1289,7 @@ impl MediaSource for LocalSource {
             title: self.name.clone(),
             source_id: self.id.clone(),
             poster_path: None,
+            item_count: None,
             category: "local".into(),
         }])
     }
@@ -1335,7 +1340,7 @@ impl MediaSource for LocalSource {
             total,
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -1380,7 +1385,7 @@ impl MediaSource for LocalSource {
             total,
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -1409,7 +1414,7 @@ impl MediaSource for LocalSource {
         Ok(Vec::new())
     }
 
-    fn search_library(&self, library_id: &str, query: &str, page: i32, page_size: i32) -> Result<Paged<MediaItem>> {
+    fn search_library(&self, library_id: &str, query: &str, page: i32, page_size: i32, _options: &ListQuery) -> Result<Paged<MediaItem>> {
         if library_id != LIBRARY_ID {
             return Err(MediaError::Other("本地库不存在".into()));
         }
@@ -1417,7 +1422,7 @@ impl MediaSource for LocalSource {
         let total = hits.len() as i64;
         let offset = (page - 1).max(0) as usize * page_size as usize;
         let items = hits.into_iter().skip(offset).take(page_size as usize).collect();
-        Ok(Paged { items, total, page, page_size, has_more: None })
+        Ok(Paged { items, total, page, page_size, has_more: None, next_cursor: None, meta: None })
     }
 
     fn search(&self, query: &str) -> Result<Vec<MediaItem>> {
@@ -1476,6 +1481,7 @@ impl MediaSource for LocalSource {
                 resolution: resolution_label(&film.rel),
                 audio_type: None,
                 color_range: None,
+                next_item_id: None,
                 play_item_id: Some(item_id.to_string()),
                 single_child_id: None,
                 parent_id: None,
@@ -1537,6 +1543,7 @@ impl MediaSource for LocalSource {
                 resolution: resolution_label(&episode.rel),
                 audio_type: None,
                 color_range: None,
+                next_item_id: None,
                 play_item_id: Some(item_id.to_string()),
                 single_child_id: None,
                 parent_id: Some(format!("d/{}@{}", encode_id(&show.rel), season.number)),
@@ -1591,6 +1598,7 @@ impl MediaSource for LocalSource {
                 resolution: None,
                 audio_type: None,
                 color_range: None,
+                next_item_id: None,
                 play_item_id: play,
                 single_child_id: None,
                 parent_id: Some(format!("d/{}", encode_id(&show.rel))),
@@ -1636,6 +1644,7 @@ impl MediaSource for LocalSource {
                 resolution: None,
                 audio_type: None,
                 color_range: None,
+                next_item_id: None,
                 play_item_id: play,
                 single_child_id: (show.seasons.len() == 1)
                     .then(|| format!("d/{}@{}", encode_id(&show.rel), show.seasons[0].number)),

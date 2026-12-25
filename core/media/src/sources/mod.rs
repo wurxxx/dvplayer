@@ -191,7 +191,14 @@ pub trait MediaSource: Send + Sync {
     fn search(&self, query: &str) -> Result<Vec<MediaItem>>;
 
     /// 限定一个已有库；不支持时不能退回全源查询。
-    fn search_library(&self, _library_id: &str, _query: &str, _page: i32, _page_size: i32) -> Result<Paged<MediaItem>> {
+    fn search_library(
+        &self,
+        _library_id: &str,
+        _query: &str,
+        _page: i32,
+        _page_size: i32,
+        _options: &ListQuery,
+    ) -> Result<Paged<MediaItem>> {
         Err(MediaError::Other("此来源不支持按库搜索".into()))
     }
 
@@ -305,6 +312,25 @@ pub trait MediaSource: Send + Sync {
     /// 默认忽略宽度（本地源直接读文件）。`0` 表示按用途取默认尺寸。
     fn image_source_sized(&self, path: &str, _width: u32) -> Result<ImageSource> {
         self.image_source(path)
+    }
+
+    /// 自定义源 v2 的首页栏目。普通源没有这个概念，默认返回 None，调用方不因此报错。
+    fn home_feed(&self) -> Result<Option<crate::models::HomeFeed>> {
+        Ok(None)
+    }
+
+    /// 自定义源 v2 的动态筛选定义；键与选项值由源协议定义，普通源默认返回 None。
+    fn filter_definitions(&self) -> Result<Option<Vec<crate::models::FilterDefinition>>> {
+        Ok(None)
+    }
+
+    /// 带浏览范围和已选条件的筛选定义。普通源没有动态筛选，默认复用旧入口。
+    fn filter_definitions_scoped(
+        &self,
+        _scope_id: Option<&str>,
+        _query: &ListQuery,
+    ) -> Result<Option<Vec<crate::models::FilterDefinition>>> {
+        self.filter_definitions()
     }
 }
 

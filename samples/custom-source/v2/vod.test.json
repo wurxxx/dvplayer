@@ -1,0 +1,608 @@
+{
+  "settings": {
+    "region": "us"
+  },
+  "http": [
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/home",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sections": [
+          {
+            "id": "featured",
+            "title": "精选",
+            "kind": "row",
+            "moreId": {
+              "kind": "list",
+              "id": "featured"
+            },
+            "items": [
+              {
+                "ref": {
+                  "kind": "movie",
+                  "id": "m1"
+                },
+                "title": "合成电影",
+                "kind": "movie",
+                "posterPath": "https://img.example.com/m1.jpg"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/filters/all",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": [
+        {
+          "key": "genre",
+          "label": "题材",
+          "type": "select",
+          "options": [
+            {
+              "value": "all",
+              "label": "全部"
+            },
+            {
+              "value": "drama",
+              "label": "剧情"
+            },
+            {
+              "value": "comedy",
+              "label": "喜剧"
+            }
+          ]
+        },
+        {
+          "key": "year",
+          "label": "年份",
+          "type": "select",
+          "dependsOn": { "key": "genre" },
+          "options": [
+            {
+              "value": "2024",
+              "label": "2024"
+            },
+            {
+              "value": "2025",
+              "label": "2025"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/filters/drama",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": [
+        {
+          "key": "genre",
+          "label": "题材",
+          "type": "select",
+          "options": [
+            {
+              "value": "all",
+              "label": "全部"
+            },
+            {
+              "value": "drama",
+              "label": "剧情"
+            },
+            {
+              "value": "comedy",
+              "label": "喜剧"
+            }
+          ]
+        },
+        {
+          "key": "year",
+          "label": "年份",
+          "type": "select",
+          "dependsOn": { "key": "genre" },
+          "options": [
+            {
+              "value": "2025",
+              "label": "2025"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/list/all/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie",
+            "posterPath": "https://img.example.com/m1.jpg"
+          },
+          {
+            "id": "s1",
+            "title": "合成剧集",
+            "kind": "series",
+            "posterPath": "https://img.example.com/s1.jpg"
+          }
+        ],
+        "nextCursor": "2",
+        "total": 3
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/list/all/2",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "m2",
+            "title": "合成电影二",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null,
+        "total": 3
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/list/drama/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/search/alpha/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/detail/m1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "ref": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "title": "合成电影",
+        "kind": "movie",
+        "overview": "纯合成详情",
+        "playItemId": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "posterPath": "https://img.example.com/m1.jpg"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/detail/s1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "ref": {
+          "kind": "series",
+          "id": "s1"
+        },
+        "title": "合成剧集",
+        "kind": "series",
+        "playItemId": {
+          "kind": "episode",
+          "id": "e1"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/children/s1/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "e1",
+            "title": "第 1 集",
+            "kind": "episode",
+            "episodeNumber": 1,
+            "parentId": "s1"
+          }
+        ],
+        "nextCursor": "2"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/children/s1/2",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "e2",
+            "title": "第 2 集",
+            "kind": "episode",
+            "episodeNumber": 2,
+            "parentId": "s1"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://api.example.com/vod/play/m1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "sources": [
+          {
+            "id": "main",
+            "name": "主线路",
+            "url": "https://media.example.com/m1.m3u8",
+            "headers": {
+              "Referer": "https://api.example.com/"
+            }
+          },
+          {
+            "id": "backup",
+            "name": "备用线路",
+            "url": "https://media.example.com/m1-backup.m3u8"
+          }
+        ],
+        "defaultSourceId": "main"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "method": "home",
+      "request": {},
+      "expect": {
+        "sections": [
+          {
+            "id": "featured",
+            "title": "精选",
+            "kind": "row",
+            "moreId": {
+              "kind": "list",
+              "id": "featured"
+            },
+            "items": [
+              {
+                "ref": {
+                  "kind": "movie",
+                  "id": "m1"
+                },
+                "title": "合成电影",
+                "kind": "movie",
+                "posterPath": "https://img.example.com/m1.jpg"
+              }
+            ]
+          }
+        ],
+        "region": "us"
+      }
+    },
+    {
+      "method": "filters",
+      "request": {
+        "scope": "featured",
+        "libraryId": "featured",
+        "filters": {
+          "genre": "drama"
+        }
+      },
+      "expect": [
+        {
+          "key": "genre",
+          "label": "题材",
+          "type": "select",
+          "options": [
+            {
+              "value": "all",
+              "label": "全部"
+            },
+            {
+              "value": "drama",
+              "label": "剧情"
+            },
+            {
+              "value": "comedy",
+              "label": "喜剧"
+            }
+          ]
+        },
+        {
+          "key": "year",
+          "label": "年份",
+          "type": "select",
+          "dependsOn": { "key": "genre" },
+          "options": [
+            {
+              "value": "2025",
+              "label": "2025"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "method": "list",
+      "request": {
+        "filters": {
+          "genre": "all"
+        },
+        "page": 1,
+        "pageSize": 2
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie",
+            "posterPath": "https://img.example.com/m1.jpg"
+          },
+          {
+            "id": "s1",
+            "title": "合成剧集",
+            "kind": "series",
+            "posterPath": "https://img.example.com/s1.jpg"
+          }
+        ],
+        "nextCursor": "2",
+        "total": 3
+      }
+    },
+    {
+      "method": "list",
+      "request": {
+        "filters": {
+          "genre": "all"
+        },
+        "page": 2,
+        "pageSize": 2,
+        "cursor": "2"
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "m2",
+            "title": "合成电影二",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null,
+        "total": 3
+      }
+    },
+    {
+      "method": "list",
+      "request": {
+        "filters": {
+          "genre": "drama"
+        },
+        "page": 1,
+        "pageSize": 2
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "search",
+      "request": {
+        "query": "alpha",
+        "page": 1,
+        "pageSize": 10
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "m1",
+            "title": "合成电影",
+            "kind": "movie"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "search",
+      "request": {
+        "query": ""
+      },
+      "expect": {
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "detail",
+      "request": {
+        "id": "m1"
+      },
+      "expect": {
+        "ref": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "title": "合成电影",
+        "kind": "movie",
+        "overview": "纯合成详情",
+        "playItemId": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "posterPath": "https://img.example.com/m1.jpg"
+      }
+    },
+    {
+      "method": "children",
+      "request": {
+        "id": "s1",
+        "relation": "episodes",
+        "page": 1,
+        "pageSize": 1
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "e1",
+            "title": "第 1 集",
+            "kind": "episode",
+            "episodeNumber": 1,
+            "parentId": "s1"
+          }
+        ],
+        "nextCursor": "2"
+      }
+    },
+    {
+      "method": "children",
+      "request": {
+        "id": "s1",
+        "relation": "episodes",
+        "page": 2,
+        "pageSize": 1,
+        "cursor": "2"
+      },
+      "expect": {
+        "items": [
+          {
+            "id": "e2",
+            "title": "第 2 集",
+            "kind": "episode",
+            "episodeNumber": 2,
+            "parentId": "s1"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "m1",
+        "purpose": "play"
+      },
+      "expect": {
+        "sources": [
+          {
+            "id": "main",
+            "name": "主线路",
+            "url": "https://media.example.com/m1.m3u8",
+            "headers": {
+              "Referer": "https://api.example.com/"
+            }
+          },
+          {
+            "id": "backup",
+            "name": "备用线路",
+            "url": "https://media.example.com/m1-backup.m3u8"
+          }
+        ],
+        "defaultSourceId": "main"
+      }
+    },
+    {
+      "method": "resolveMeta",
+      "request": {
+        "itemId": "m1"
+      },
+      "expect": {
+        "ref": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "title": "合成电影",
+        "kind": "movie",
+        "overview": "纯合成详情",
+        "playItemId": {
+          "kind": "movie",
+          "id": "m1"
+        },
+        "posterPath": "https://img.example.com/m1.jpg"
+      }
+    },
+    {
+      "method": "play",
+      "request": {
+        "id": "missing"
+      },
+      "expectError": "NOT_FOUND"
+    },
+    {
+      "method": "list",
+      "request": {
+        "cursor": "99"
+      },
+      "expectError": "FIXTURE_MISS"
+    }
+  ]
+}

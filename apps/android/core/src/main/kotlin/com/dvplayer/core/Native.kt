@@ -142,6 +142,13 @@ object Native {
 
     external fun hubSources(handle: Long): String
     external fun hubLibraries(handle: Long): String
+    external fun hubCustomHome(handle: Long, sourceId: String): String
+    external fun hubCustomFilters(handle: Long, sourceId: String): String
+    /**
+     * 带浏览范围和已选条件的筛选定义。[scopeId] 是限定过的不透明 ID（空串 = 不限范围），
+     * [query] 是 ListQuery JSON（空串 = 默认条件）；scope 必须属于 [sourceId]。
+     */
+    external fun hubCustomFiltersScoped(handle: Long, sourceId: String, scopeId: String, query: String): String
     external fun hubItems(
         handle: Long,
         libraryId: String,

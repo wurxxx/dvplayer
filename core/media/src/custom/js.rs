@@ -2,10 +2,12 @@
 //!
 //! 设计约束：
 //! - 每个源实例一个独立上下文（独立全局、独立 store、独立缓存）；
-//! - 活跃实例数有配额；单次调用受总超时、JS 堆 32 MiB、栈上限与取消控制；
+//! - 活跃实例数有配额；单次调用受总超时、JS 堆 64 MiB、栈上限与取消控制；
 //! - 宿主能力只通过 `__dv_native(name, payloadJson)` 进入 Rust，脚本拿不到
 //!   文件系统、系统命令、宿主密钥或其它实例；
 //! - JS 引擎不是系统沙箱：超时后中断执行，异常后继续使用（必要时重建上下文）。
+
+mod cache;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,7 +23,14 @@ use crate::custom::net::{self, HttpRequestSpec, NetworkPolicy, RequestContext};
 use crate::custom::store::{self, InstanceState, MAX_STORE_BYTES};
 use crate::error::{MediaError, Result};
 
-pub const JS_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
+mod batch;
+
+/// 单个源脚本的堆上限。
+///
+/// 大体积脚本把整站索引拆页缓存进 store，detail 命中大条目时 32 MiB
+/// 不够（实测 20 部里 5 部直接 OOM）。这是 QuickJS 的堆上限，不是预分配：
+/// 只有真正用到才占内存。
+pub const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 pub const JS_STACK_LIMIT: usize = 512 * 1024;
 pub const MAX_SCRIPT_BYTES: usize = 5 * 1024 * 1024;
 pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -169,9 +178,10 @@ const HOST_PRELUDE: &str = r#"
   globalThis.dvplayer = dvplayer;
   globalThis.host = dvplayer;
 
-  globalThis.__dv_make_env = function (settingsJson, capsJson) {
+  globalThis.__dv_make_env = function (settingsJson, capsJson, enforceJson) {
     const settings = JSON.parse(String(settingsJson || '{}'));
     const capabilities = JSON.parse(String(capsJson || '{}'));
+    const enforceCaps = enforceJson === true || enforceJson === 'true';
     const signal = {
       get aborted() {
         try { return !!native('signal.aborted', {}).aborted; } catch (_) { return false; }
@@ -182,6 +192,14 @@ const HOST_PRELUDE: &str = r#"
     };
     return {
       settings: settings,
+      store: dvplayer.store,
+      cache: {
+        get: async key => (await globalThis.__dv_native_async('cache.get', { key })).value ?? undefined,
+        set: (key, value, ttlMs) => globalThis.__dv_native_async('cache.set', { key, value, ttlMs }).then(() => undefined),
+        remove: key => globalThis.__dv_native_async('cache.remove', { key }).then(() => undefined),
+        clear: (key = '') => globalThis.__dv_native_async('cache.clear', { key }),
+        stats: (key = '') => globalThis.__dv_native_async('cache.stats', { key })
+      },
       capabilities: capabilities,
       signal: signal,
       url: globalThis.__dv_url,
@@ -202,10 +220,20 @@ const HOST_PRELUDE: &str = r#"
             maxResponseBytes: opts.maxResponseBytes };
           return globalThis.__dv_native_async('http.get', request);
         },
-        request: function (req) { return dvplayer.http.request(req || {}); }
+        request: function (req) { return dvplayer.http.request(req || {}); },
+        batch: function (requests, options) {
+          return globalThis.__dv_native_async('http.batch', { requests: requests, options: options });
+        }
       },
       html: {
-        load: function (html) { return globalThis.__dv_html_load(html); }
+        load: function (html) {
+          if (enforceCaps && capabilities.html !== true) {
+            const err = new Error('源未声明 html 能力');
+            err.code = 'NOT_ALLOWED';
+            throw err;
+          }
+          return globalThis.__dv_html_load(html);
+        }
       }
     };
   };
@@ -220,14 +248,26 @@ const HOST_PRELUDE: &str = r#"
     });
   };
 
-  globalThis.__dv_invoke = async function (kind, method, reqJson, settingsJson, capsJson) {
+  globalThis.__dv_invoke = async function (kind, method, reqJson, settingsJson, capsJson, enforceJson) {
     try {
       const req = JSON.parse(String(reqJson || '{}'));
       const def = globalThis.__dv_dvp_def;
       if (!def) throw new Error('源定义尚未注册');
-      const env = globalThis.__dv_make_env(settingsJson, capsJson || '{}');
+      const env = globalThis.__dv_make_env(settingsJson, capsJson || '{}', enforceJson);
       let result;
       if (method === 'libraries') result = def.libraries ? await def.libraries(env, req) : [];
+      else if (method === 'home') {
+        if (typeof def.home !== 'function') throw new Error('源没有 home');
+        result = await def.home(env, req);
+      }
+      else if (method === 'filters') {
+        if (typeof def.filters !== 'function') throw new Error('源没有 filters');
+        result = await def.filters(env, req);
+      }
+      else if (method === 'image') {
+        if (typeof def.image !== 'function') throw new Error('源没有 image');
+        result = await def.image(env, req);
+      }
       else if (method === 'list') result = await def.list(env, req);
       else if (method === 'search') result = def.search ? await def.search(env, req) : { items: [] };
       else if (method === 'detail') result = await def.detail(env, req);
@@ -257,12 +297,15 @@ const HOST_PRELUDE: &str = r#"
 "#;
 
 struct HostState {
+    cache: cache::Cache,
     active: bool,
     kind: ScriptKind,
     policy: NetworkPolicy,
     cancel: net::CancelToken,
     deadline: Instant,
     state: Arc<Mutex<InstanceState>>,
+    caps: Value,
+    enforce_caps: bool,
 }
 
 type SharedHost = Rc<RefCell<HostState>>;
@@ -289,8 +332,12 @@ fn now_ms() -> u64 {
 
 fn install_native(ctx: &rquickjs::Ctx<'_>, shared: SharedHost) -> std::result::Result<(), rquickjs::Error> {
     let func = Function::new(ctx.clone(), move |name: String, payload: String| -> String {
-        let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-        let result = handle_native(&shared, &name, value);
+        let result = if name == "http.batch" && payload.len() > batch::MAX_PAYLOAD_BYTES {
+            Err(native_error("INVALID_ARGUMENT", "批量请求超过 1 MiB 上限"))
+        } else {
+            let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            handle_native(&shared, &name, value)
+        };
         match result {
             Ok(value) => serde_json::to_string(&value).unwrap_or_else(|_| "null".into()),
             Err(err) => {
@@ -310,7 +357,7 @@ fn install_native(ctx: &rquickjs::Ctx<'_>, shared: SharedHost) -> std::result::R
 }
 
 fn handle_native(shared: &SharedHost, name: &str, payload: Value) -> Result<Value> {
-    let (active, kind, policy, cancel, deadline, state) = {
+    let (active, kind, policy, cancel, deadline, state, caps, enforce_caps) = {
         let host = shared.borrow();
         (
             host.active,
@@ -319,6 +366,8 @@ fn handle_native(shared: &SharedHost, name: &str, payload: Value) -> Result<Valu
             host.cancel.clone(),
             host.deadline,
             host.state.clone(),
+            host.caps.clone(),
+            host.enforce_caps,
         )
     };
     if !active && !matches!(name, "url.resolve" | "url.origin" | "crypto") {
@@ -347,40 +396,16 @@ fn handle_native(shared: &SharedHost, name: &str, payload: Value) -> Result<Valu
             let _ = payload.get("message");
             Ok(json!({}))
         }
-        "http.get" | "http.request" => {
-            let req = build_http_request(name, &payload, deadline)?;
+        "http.get" | "http.request" | "http.batch" => {
+            require_capability(enforce_caps, &caps, "http")?;
             let ctx = RequestContext { policy: &policy, cancel: &cancel, deadline };
-            let response = net::send(&ctx, &req)?;
-            let headers: serde_json::Map<String, Value> = response
-                .headers
-                .iter()
-                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                .collect();
-            let url = response.url.clone();
-            let status = response.status;
-            if name == "http.get" {
-                let response_type = payload.get("responseType").and_then(Value::as_str).unwrap_or("text");
-                let data = match response_type {
-                    "base64" => crypto::encode_b64(&response.body),
-                    _ => {
-                        let body = response.body.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&response.body);
-                        let text = std::str::from_utf8(body).map_err(|_| {
-                            native_error("INVALID_RESPONSE", "响应不是有效的 UTF-8 文本")
-                        })?;
-                        text.to_string()
-                    }
-                };
-                Ok(json!({ "status": status, "url": url, "headers": headers, "data": data }))
-            } else {
-                Ok(json!({
-                    "status": status,
-                    "url": url,
-                    "headers": headers,
-                    "body": crypto::encode_b64(&response.body)
-                }))
+            if name == "http.batch" {
+                return batch::run(&ctx, &payload);
             }
+            send_http(&ctx, name, &payload, net::MAX_RESPONSE_BYTES)
         }
         "crypto" => {
+            require_capability(enforce_caps, &caps, "crypto")?;
             let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
             match op {
                 "random" => {
@@ -413,7 +438,12 @@ fn handle_native(shared: &SharedHost, name: &str, payload: Value) -> Result<Valu
                 _ => Err(native_error("UNSUPPORTED", "不支持的 crypto 操作")),
             }
         }
+        "cache.get" | "cache.set" | "cache.remove" | "cache.clear" | "cache.stats" => {
+            require_capability(enforce_caps, &caps, "storage")?;
+            shared.borrow_mut().cache.call(name, &payload, &cancel, deadline)
+        }
         "store.get" | "store.set" | "store.remove" => {
+            require_capability(enforce_caps, &caps, "storage")?;
             let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
             if key.is_empty() || key.len() > 1024 {
                 return Err(native_error("INVALID_ARGUMENT", "存储键无效"));
@@ -442,12 +472,45 @@ fn handle_native(shared: &SharedHost, name: &str, payload: Value) -> Result<Valu
     }
 }
 
+fn require_capability(enforce: bool, caps: &Value, name: &str) -> Result<()> {
+    if !enforce {
+        return Ok(());
+    }
+    if caps.get(name).and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    Err(native_error("NOT_ALLOWED", &format!("源未声明 {name} 能力")))
+}
+
 fn native_error(code: &str, message: &str) -> MediaError {
     MediaError::Custom {
         code: code.to_string(),
         message: message.to_string(),
         retryable: false,
     }
+}
+
+fn send_http(ctx: &RequestContext<'_>, name: &str, payload: &Value, limit: usize) -> Result<Value> {
+    let mut req = build_http_request(name, payload, ctx.deadline)?;
+    req.max_bytes = req.max_bytes.min(limit);
+    let response = net::send(ctx, &req)?;
+    let headers = response.headers.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    let binary = name == "http.request";
+    let data = if binary || payload.get("responseType").and_then(Value::as_str) == Some("base64") {
+        crypto::encode_b64(&response.body)
+    } else {
+        let mut body = response.body;
+        if body.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            body.drain(..3);
+        }
+        String::from_utf8(body).map_err(|_| native_error("INVALID_RESPONSE", "响应不是有效的 UTF-8 文本"))?
+    };
+    Ok(Value::Object(serde_json::Map::from_iter([
+        ("status".into(), Value::from(response.status)),
+        ("url".into(), Value::String(response.url)),
+        ("headers".into(), Value::Object(headers)),
+        (if binary { "body" } else { "data" }.into(), Value::String(data)),
+    ])))
 }
 
 fn build_http_request(name: &str, payload: &Value, deadline: Instant) -> Result<HttpRequestSpec> {
@@ -464,6 +527,7 @@ fn build_http_request(name: &str, payload: &Value, deadline: Instant) -> Result<
         if let Value::Object(map) = query {
             {
                 let mut pairs = url.query_pairs_mut();
+                let mut repeated_key_budget = batch::MAX_PAYLOAD_BYTES;
                 for (key, value) in map {
                     match value {
                         Value::Null => continue,
@@ -479,6 +543,12 @@ fn build_http_request(name: &str, payload: &Value, deadline: Instant) -> Result<
                         Value::Array(list) => {
                             for item in list {
                                 if let Some(s) = item.as_str() {
+                                    // 数组会为每个值重写键名，避免短 JSON 展开成超大 URL。
+                                    if name == "http.batch" {
+                                        repeated_key_budget = repeated_key_budget.checked_sub(key.len()).ok_or_else(|| {
+                                            native_error("INVALID_ARGUMENT", "批量请求展开后的查询参数过长")
+                                        })?;
+                                    }
                                     pairs.append_pair(key, s);
                                 }
                             }
@@ -525,7 +595,7 @@ fn build_http_request(name: &str, payload: &Value, deadline: Instant) -> Result<
     let remaining_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
     let requested = payload.get("timeoutMs").and_then(Value::as_u64).unwrap_or(15_000).clamp(1, 15_000);
     let timeout_ms = requested.min(remaining_ms.max(1));
-    let max_key = if name == "http.get" { "maxResponseBytes" } else { "maxBytes" };
+    let max_key = if name == "http.request" { "maxBytes" } else { "maxResponseBytes" };
     let max_bytes = payload
         .get(max_key)
         .or_else(|| payload.get("maxBytes"))
@@ -556,6 +626,7 @@ struct Job {
     req: Value,
     settings: Value,
     caps: Value,
+    enforce_caps: bool,
     policy: NetworkPolicy,
     cancel: net::CancelToken,
     deadline: Instant,
@@ -563,7 +634,7 @@ struct Job {
 }
 
 impl Worker {
-    fn spawn(kind: ScriptKind, source: Arc<Vec<u8>>, state: Arc<Mutex<InstanceState>>, initial_timeout: Duration) -> Result<Self> {
+    fn spawn(kind: ScriptKind, source: Arc<Vec<u8>>, state: Arc<Mutex<InstanceState>>, cache_path: Option<std::path::PathBuf>, initial_timeout: Duration) -> Result<Self> {
         // 槽位随线程生命周期释放；spawn 失败时局部值在返回前释放。
         let slot = WorkerSlot::acquire()?;
         let (tx, rx) = mpsc::channel::<Job>();
@@ -582,12 +653,15 @@ impl Worker {
             .spawn(move || {
                 let _slot = slot;
                 let shared: SharedHost = Rc::new(RefCell::new(HostState {
+                    cache: cache::Cache::new(cache_path),
                     active: false,
                     kind,
                     policy: NetworkPolicy::new(Vec::new(), false, String::new()),
                     cancel: net::CancelToken::new(),
                     deadline: Instant::now(),
                     state,
+                    caps: Value::Null,
+                    enforce_caps: false,
                 }));
                 let runtime = match Runtime::new() {
                     Ok(runtime) => runtime,
@@ -635,6 +709,8 @@ impl Worker {
                         host.policy = job.policy;
                         host.cancel = job.cancel.clone();
                         host.deadline = job.deadline;
+                        host.caps = job.caps.clone();
+                        host.enforce_caps = job.enforce_caps;
                     }
                     interrupt_for_thread.deadline_ms.store(
                         now_ms().saturating_add(job.deadline.saturating_duration_since(Instant::now()).as_millis() as u64),
@@ -643,21 +719,21 @@ impl Worker {
                     let req_json = serde_json::to_string(&job.req).unwrap_or_else(|_| "{}".into());
                     let settings_json = serde_json::to_string(&job.settings).unwrap_or_else(|_| "{}".into());
                     let caps_json = serde_json::to_string(&job.caps).unwrap_or_else(|_| "{}".into());
+                    let enforce_json = if job.enforce_caps { "true" } else { "false" };
                     let script = format!(
-                        "globalThis.__dv_invoke({}, {}, {}, {}, {})",
+                        "globalThis.__dv_invoke({}, {}, {}, {}, {}, {})",
                         json_str(kind.as_str()),
                         json_str(&job.method),
                         json_str(&req_json),
                         json_str(&settings_json),
                         json_str(&caps_json),
+                        enforce_json,
                     );
                     let outcome = context.with(|ctx| -> std::result::Result<String, String> {
                         let promise: Promise = ctx
                             .eval(script)
-                            .map_err(|e| format!("JS 调用失败：{e}"))?;
-                        promise
-                            .finish::<String>()
-                            .map_err(|e| format!("JS 执行失败：{e}"))
+                            .map_err(|e| js_failure(&ctx, e))?;
+                        promise.finish::<String>().map_err(|e| js_failure(&ctx, e))
                     });
                     let result = match outcome {
                         Ok(text) => parse_invoke_result(&text),
@@ -680,7 +756,7 @@ impl Worker {
                             } else if message.contains("out of memory") || message.contains("memory") {
                                 Err(MediaError::Custom {
                                     code: "SCRIPT_OOM".into(),
-                                    message: "脚本超过 32 MiB 内存上限".into(),
+                                    message: format!("脚本超过 {} MiB 内存上限", JS_MEMORY_LIMIT / (1024 * 1024)),
                                     retryable: false,
                                 })
                             } else {
@@ -756,6 +832,60 @@ fn parse_invoke_result(text: &str) -> Result<Value> {
     Err(MediaError::Custom { code, message, retryable })
 }
 
+/// 把 rquickjs 的错误翻成能看懂的文案。
+///
+/// Error::Exception 的 Display 只有「Exception generated by QuickJS」，
+/// 真正的 message / code 要用 ctx.catch() 取出来；Error::WouldBlock 是
+/// 脚本等到了一个没人会完成的 Promise（宿主不提供异步回调）。
+fn js_failure(ctx: &rquickjs::Ctx<'_>, err: rquickjs::Error) -> String {
+    if matches!(err, rquickjs::Error::WouldBlock) {
+        return "脚本等待的 Promise 没有结果（宿主不提供异步回调）".to_string();
+    }
+    if matches!(err, rquickjs::Error::Exception) {
+        let caught = ctx.catch();
+        if let Some(exception) = caught.as_exception() {
+            let message = exception.message().unwrap_or_default();
+            let code = caught
+                .as_object()
+                .and_then(|object| object.get::<_, Option<String>>("code").ok())
+                .flatten()
+                .filter(|value| !value.is_empty());
+            return match (message.is_empty(), code) {
+                (true, Some(code)) => format!("脚本报错（{code}）"),
+                (true, None) => "脚本报错（没有给出原因）".to_string(),
+                (false, Some(code)) => format!("脚本报错（{code}）：{message}"),
+                (false, None) => format!("脚本报错：{message}"),
+            };
+        }
+        if let Some(obj) = caught.as_object() {
+            let code = obj
+                .get::<_, Option<String>>("code")
+                .ok()
+                .flatten()
+                .filter(|value| !value.is_empty());
+            let message = obj
+                .get::<_, Option<String>>("message")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if !message.is_empty() || code.is_some() {
+                return match (message.is_empty(), code) {
+                    (true, Some(code)) => format!("脚本报错（{code}）"),
+                    (false, Some(code)) => format!("脚本报错（{code}）：{message}"),
+                    _ => format!("脚本报错：{message}"),
+                };
+            }
+        }
+        if let Some(text) = caught.as_string().and_then(|s| s.to_string().ok()) {
+            let text = text.trim();
+            if !text.is_empty() {
+                return format!("脚本报错：{text}");
+            }
+        }
+    }
+    format!("脚本执行失败：{err}")
+}
+
 fn json_str(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
@@ -785,12 +915,15 @@ pub fn inspect_registration(bytes: &[u8], timeout: Duration) -> Result<Registere
     let context = Context::full(&runtime).map_err(|err| MediaError::Other(format!("JS 上下文创建失败：{err}")))?;
     let state = Arc::new(Mutex::new(InstanceState::default()));
     let shared: SharedHost = Rc::new(RefCell::new(HostState {
+        cache: cache::Cache::default(),
         active: false,
         kind: ScriptKind::DvPlayer,
         policy: NetworkPolicy::new(Vec::new(), false, String::new()),
         cancel: net::CancelToken::new(),
         deadline,
         state,
+        caps: Value::Null,
+        enforce_caps: false,
     }));
     let outcome = context.with(|ctx| -> std::result::Result<Value, String> {
         install_native(&ctx, shared.clone()).map_err(|e| format!("安装宿主桥接失败：{e}"))?;
@@ -841,6 +974,7 @@ pub fn inspect_registration(bytes: &[u8], timeout: Duration) -> Result<Registere
 
 /// 单实例脚本运行时。方法调用串行走一个专属线程；超时后取消并换新线程。
 pub struct JsInstance {
+    cache_path: Option<std::path::PathBuf>,
     kind: ScriptKind,
     source: Arc<Vec<u8>>,
     state: Arc<Mutex<InstanceState>>,
@@ -853,10 +987,16 @@ impl JsInstance {
         Self {
             kind,
             source: Arc::new(source),
+            cache_path: None,
             state,
             worker: Mutex::new(None),
             initialized: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn with_cache(mut self, path: std::path::PathBuf) -> Self {
+        self.cache_path = Some(path);
+        self
     }
 
     pub fn kind(&self) -> ScriptKind {
@@ -865,7 +1005,8 @@ impl JsInstance {
 
     /// 同实例的有界并行读 worker：共享实例状态，但独立 QuickJS 上下文。
     pub fn fork(&self) -> Result<Self> {
-        let peer = Self::new(self.kind, (*self.source).clone(), self.state.clone());
+        let mut peer = Self::new(self.kind, (*self.source).clone(), self.state.clone());
+        peer.cache_path = self.cache_path.clone();
         peer.ensure_started()?;
         Ok(peer)
     }
@@ -875,7 +1016,7 @@ impl JsInstance {
         if guard.is_some() {
             return Ok(());
         }
-        let worker = Worker::spawn(self.kind, self.source.clone(), self.state.clone(), REGISTER_TIMEOUT)?;
+        let worker = Worker::spawn(self.kind, self.source.clone(), self.state.clone(), self.cache_path.clone(), REGISTER_TIMEOUT)?;
         *guard = Some(worker);
         self.initialized.store(true, Ordering::Relaxed);
         Ok(())
@@ -887,6 +1028,7 @@ impl JsInstance {
         req: Value,
         settings: Value,
         caps: Value,
+        enforce_caps: bool,
         policy: NetworkPolicy,
         cancel: net::CancelToken,
         timeout: Duration,
@@ -901,7 +1043,7 @@ impl JsInstance {
         };
         let deadline = Instant::now() + timeout;
         let (reply_tx, reply_rx) = mpsc::channel();
-        let job = Job { method: method.to_string(), req, settings, caps, policy, cancel: cancel.clone(), deadline, reply: reply_tx };
+        let job = Job { method: method.to_string(), req, settings, caps, enforce_caps, policy, cancel: cancel.clone(), deadline, reply: reply_tx };
         if tx.send(job).is_err() {
             self.reset_worker();
             return Err(MediaError::Custom {
@@ -973,6 +1115,7 @@ dvplayer.registerSource({
                 json!({ "slow": true }),
                 json!({}),
                 json!({}),
+                false,
                 policy.clone(),
                 net::CancelToken::new(),
                 Duration::from_millis(200),
@@ -985,6 +1128,7 @@ dvplayer.registerSource({
                 json!({ "slow": false }),
                 json!({}),
                 json!({}),
+                false,
                 policy,
                 net::CancelToken::new(),
                 Duration::from_secs(2),
@@ -1011,6 +1155,7 @@ dvplayer.registerSource({
                 json!({ "slow": true }),
                 json!({}),
                 json!({}),
+                false,
                 policy,
                 cancel,
                 Duration::from_secs(5),
@@ -1033,7 +1178,7 @@ dvplayer.registerSource({
         instance.ensure_started().unwrap();
         let policy = NetworkPolicy::new(Vec::new(), false, String::new());
         let err = instance
-            .call("list", json!({}), json!({}), json!({}), policy.clone(), net::CancelToken::new(), Duration::from_secs(2))
+            .call("list", json!({}), json!({}), json!({}), false, policy.clone(), net::CancelToken::new(), Duration::from_secs(2))
             .unwrap_err();
         assert!(err.to_string().contains("隔离浏览器会话"), "{err}");
 
@@ -1051,7 +1196,7 @@ dvplayer.registerSource({
         let instance = JsInstance::new(ScriptKind::DvPlayer, prompt_script, state);
         instance.ensure_started().unwrap();
         let err = instance
-            .call("search", json!({ "query": "x" }), json!({}), json!({}), policy, net::CancelToken::new(), Duration::from_secs(2))
+            .call("search", json!({ "query": "x" }), json!({}), json!({}), false, policy, net::CancelToken::new(), Duration::from_secs(2))
             .unwrap_err();
         match err {
             MediaError::Custom { code, message, retryable } => {
@@ -1061,5 +1206,39 @@ dvplayer.registerSource({
             }
             other => panic!("unexpected error {other:?}"),
         }
+    }
+
+    #[test]
+    fn v2_optional_methods_dispatch_and_unknown_methods_fail() {
+        let script = br#"
+dvplayer.registerSource({
+  schema: 2, revision: 1, id: "dvplayer.test.v2", name: "V2", version: "1",
+  home: async (env, req) => ({ items: [{ id: req.id }] }),
+  filters: async () => [{ id: "genre", title: "Genre" }],
+  image: async (env, req) => ({ url: req.url, headers: { "X-Test": "yes" } }),
+  libraries: async () => [], list: async () => ({ items: [] }),
+  detail: async () => ({}), play: async () => ({ sources: [] })
+});
+"#;
+        let state = Arc::new(Mutex::new(InstanceState::default()));
+        let instance = JsInstance::new(ScriptKind::DvPlayer, script.to_vec(), state);
+        instance.ensure_started().unwrap();
+        let policy = NetworkPolicy::new(Vec::new(), false, String::new());
+        let call = |method: &str, req: Value| {
+            instance.call(
+                method,
+                req,
+                json!({}),
+                json!({}),
+                false,
+                policy.clone(),
+                net::CancelToken::new(),
+                Duration::from_secs(2),
+            )
+        };
+        assert_eq!(call("home", json!({ "id": "home-1" })).unwrap()["items"][0]["id"], "home-1");
+        assert_eq!(call("filters", json!({})).unwrap()[0]["id"], "genre");
+        assert_eq!(call("image", json!({ "url": "https://img.example/x.png" })).unwrap()["headers"]["X-Test"], "yes");
+        assert!(call("unknown", json!({})).is_err());
     }
 }

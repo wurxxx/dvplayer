@@ -581,6 +581,7 @@ impl TvBoxAdapter {
                 if !classes.is_empty() {
                     for (id, name) in classes {
                         out.push(MediaLibrary {
+                            item_count: None,
                             id: codec::encode("l", &[site.key.clone(), id.clone()]),
                             title: if self.sites.len() > 1 {
                                 format!("{} · {}", site.name, name)
@@ -596,6 +597,7 @@ impl TvBoxAdapter {
                 }
             }
             out.push(MediaLibrary {
+                item_count: None,
                 id: codec::encode("l", &[site.key.clone(), String::new()]),
                 title: site.name.clone(),
                 source_id: self.source_id.clone(),
@@ -686,7 +688,7 @@ impl TvBoxAdapter {
             if has_more { -1 } else { (page as i64 - 1) * page_size as i64 + items.len() as i64 }
         });
         items.truncate(page_size as usize);
-        Ok(Paged { items, total, page, page_size, has_more: Some(has_more) })
+        Ok(Paged { items, total, page, page_size, has_more: Some(has_more), next_cursor: None, meta: None })
     }
 
     fn map_raw_item(&self, site: &TvBoxSiteConfig, raw: RawItem) -> MediaItem {
@@ -815,7 +817,7 @@ impl TvBoxAdapter {
             if has_more { -1 } else { (page as i64 - 1) * page_size as i64 + items.len() as i64 }
         });
         items.truncate(page_size as usize);
-        Ok(Paged { items, total, page, page_size, has_more: Some(has_more) })
+        Ok(Paged { items, total, page, page_size, has_more: Some(has_more), next_cursor: None, meta: None })
     }
 
     pub fn genres(&self, _scope_id: &str) -> Result<Vec<Genre>> {
@@ -1150,7 +1152,7 @@ fn paginate(items: Vec<MediaItem>, page: i32, page_size: i32) -> Paged<MediaItem
     let offset = ((page - 1).max(0) as usize).saturating_mul(page_size as usize);
     let slice: Vec<MediaItem> = items.into_iter().skip(offset).take(page_size as usize).collect();
     let has_more = offset + slice.len() < total as usize;
-    Paged { items: slice, total, page, page_size, has_more: Some(has_more) }
+    Paged { items: slice, total, page, page_size, has_more: Some(has_more), next_cursor: None, meta: None }
 }
 
 fn videos_len_more(total: &i64, page: i32, page_size: i32) -> bool {

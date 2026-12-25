@@ -12,7 +12,7 @@ namespace DvPlayer.Views;
 
 /// <summary>
 /// 自定义直播源：顶部分组、左侧频道、右侧当前直播与接下来节目。
-/// 频道直播直接播频道条目；没有回看/重播入口。
+/// 直播播放频道条目，回看播放节目单指定的播放单元。
 /// </summary>
 public partial class CustomLivePage : Page
 {
@@ -28,8 +28,6 @@ public partial class CustomLivePage : Page
         new(Color.FromRgb(18, 151, 165)),
     };
 
-    private readonly string _initialSourceId;
-    private readonly bool _fallbackToLibraries;
     private readonly SemaphoreSlim _prefetchSlots = new(3, 3);
     private readonly Dictionary<string, BitmapSource?> _logoCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _subtitleCache = new(StringComparer.Ordinal);
@@ -47,11 +45,9 @@ public partial class CustomLivePage : Page
     private long _loadVersion;
     private long _programmeVersion;
 
-    public CustomLivePage(string sourceId, bool fallbackToLibraries = true)
+    public CustomLivePage(string sourceId)
     {
         _sourceId = sourceId;
-        _initialSourceId = sourceId;
-        _fallbackToLibraries = fallbackToLibraries;
         InitializeComponent();
         Loaded += OnLoaded;
     }
@@ -77,21 +73,10 @@ public partial class CustomLivePage : Page
             .OrderBy(library => library.Title, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         var sourceIds = _liveLibraries.Select(item => item.SourceId).Distinct().ToList();
-        if (sourceIds.Count == 0)
-        {
-            await FallbackOrMessageAsync("当前没有直播来源。");
-            return;
-        }
-
         if (!sourceIds.Contains(_sourceId))
         {
-            if (_fallbackToLibraries)
-            {
-                await FallbackOrMessageAsync("当前来源没有直播频道。");
-                return;
-            }
-
-            _sourceId = sourceIds[0];
+            StatusText.Text = "当前来源没有直播频道。";
+            return;
         }
 
         _loadingSources = true;
@@ -107,16 +92,6 @@ public partial class CustomLivePage : Page
         await LoadGroupsAsync();
     }
 
-    private async Task FallbackOrMessageAsync(string message)
-    {
-        if (_fallbackToLibraries && Window.GetWindow(this) is MainWindow main)
-        {
-            main.OpenLibrariesSource(_initialSourceId);
-            return;
-        }
-
-        StatusText.Text = message;
-    }
 
     private async void OnSourceSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -148,7 +123,7 @@ public partial class CustomLivePage : Page
             _programmes = new();
             _upcoming = new();
             ChannelsHost.ItemsSource = null;
-            ProgrammesHost.Children.Clear();
+            ClearSchedule();
             ResetNow("请选择频道", "");
             ClearHero();
             WatchLiveButton.IsEnabled = false;
@@ -208,7 +183,7 @@ public partial class CustomLivePage : Page
         ResetNow("请选择频道", "");
         ClearHero();
         WatchLiveButton.IsEnabled = false;
-        ProgrammesHost.Children.Clear();
+        ClearSchedule();
         StatusText.Text = "正在加载频道…";
         var result = await Task.Run(() => core.Items(groupId, 1, 200, new ListQuery()));
         if (version != _loadVersion)
@@ -284,12 +259,19 @@ public partial class CustomLivePage : Page
     private static string BadgeLabel(string? title)
     {
         var value = (title ?? string.Empty).Trim();
-        if (value.StartsWith("CCTV", StringComparison.OrdinalIgnoreCase))
+        var prefix = value.TakeWhile(char.IsAsciiLetter).Count();
+        if (prefix > 0)
         {
-            var token = new string(value[4..].Trim().TakeWhile(ch => char.IsDigit(ch) || ch is '+' or 'K' or 'k').ToArray());
-            return token.Length > 0 ? ("C" + token).ToUpperInvariant() : "CCTV";
+            var suffix = value.AsSpan(prefix).TrimStart();
+            if (!suffix.IsEmpty && char.IsAsciiDigit(suffix[0]))
+            {
+                var length = 1;
+                while (length < Math.Min(3, suffix.Length) &&
+                       (char.IsAsciiLetterOrDigit(suffix[length]) || suffix[length] == '+')) length++;
+                return (value[..1] + suffix[..length].ToString()).ToUpperInvariant();
+            }
+            return value[..Math.Min(prefix, 4)].ToUpperInvariant();
         }
-        if (value.StartsWith("CGTN", StringComparison.OrdinalIgnoreCase)) return "CGTN";
         var cjk = new string(value.TakeWhile(ch => ch >= '\u3400' && ch <= '\u9fff').Take(2).ToArray());
         if (cjk.Length > 0) return cjk;
         return value.Length <= 2 ? value.ToUpperInvariant() : value[..2].ToUpperInvariant();
@@ -346,7 +328,7 @@ public partial class CustomLivePage : Page
                     return;
                 }
 
-                var current = CurrentProgramme(result.Data!);
+                var current = LiveProgrammeDto.Current(result.Data!, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var subtitle = DisplayTitle(current?.Title);
                 _subtitleCache[row.Item.Id] = subtitle;
                 row.CurrentProgram = subtitle;
@@ -363,11 +345,12 @@ public partial class CustomLivePage : Page
         await Task.WhenAll(tasks);
     }
 
-    private static LiveProgrammeDto? CurrentProgramme(IReadOnlyList<LiveProgrammeDto> programmes)
+    private void ClearSchedule()
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        return programmes.LastOrDefault(p => p.StartMs <= now && p.EndMs is { } end && end > now)
-            ?? programmes.FirstOrDefault(p => p.IsLive);
+        ProgrammesHost.Children.Clear();
+        UpcomingSection.Visibility = Visibility.Collapsed;
+        CatchupHost.Children.Clear();
+        CatchupSection.Visibility = Visibility.Collapsed;
     }
 
     private async void OnChannelChanged(object sender, SelectionChangedEventArgs e)
@@ -392,7 +375,7 @@ public partial class CustomLivePage : Page
         _upcoming = new();
         _showAllUpcoming = false;
         WatchLiveButton.IsEnabled = true;
-        ProgrammesHost.Children.Clear();
+        ClearSchedule();
         ResetNow(_channel.Title, "正在读取节目单…");
         NowBadgeText.Text = BadgeText(_channel);
         ClearHero();
@@ -426,10 +409,6 @@ public partial class CustomLivePage : Page
         }
 
         _programmes = result.Data!.OrderBy(programme => programme.StartMs).ToList();
-        _upcoming = _programmes
-            .Where(p => p.StartMs > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-            .OrderBy(p => p.StartMs)
-            .ToList();
         _showAllUpcoming = false;
         RenderProgrammes();
         StatusText.Text = string.Empty;
@@ -437,7 +416,7 @@ public partial class CustomLivePage : Page
 
     private void RenderProgrammes()
     {
-        ProgrammesHost.Children.Clear();
+        ClearSchedule();
         var channel = _channel;
         if (channel is null)
         {
@@ -445,12 +424,7 @@ public partial class CustomLivePage : Page
         }
 
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var current = CurrentProgramme(_programmes);
-        var upcoming = _upcoming;
-        if (current is null)
-        {
-            upcoming = _programmes.Where(p => p.StartMs > nowMs).OrderBy(p => p.StartMs).ToList();
-        }
+        var current = LiveProgrammeDto.Current(_programmes, nowMs);
 
         NowBadgeText.Text = BadgeText(channel);
         if (current is not null)
@@ -486,8 +460,46 @@ public partial class CustomLivePage : Page
             LoadHeroAsync(IsUsefulChannelLogo(channel.PosterPath) ? channel.PosterPath : null, _loadVersion, _programmeVersion);
         }
 
-        _upcoming = upcoming;
+        _upcoming = _programmes.Where(p => p.StartMs > nowMs).ToList();
         RenderUpcoming();
+        RenderCatchups(channel.Id, nowMs);
+    }
+
+    private void RenderCatchups(string channelId, long nowMs)
+    {
+        for (var i = _programmes.Count - 1; i >= 0; i--)
+        {
+            var programme = _programmes[i];
+            if (programme.CatchupItemId(channelId, nowMs) is not { } itemId)
+            {
+                continue;
+            }
+
+            var start = DateTimeOffset.FromUnixTimeMilliseconds(programme.StartMs).ToLocalTime();
+            var label = $"{start:MM-dd HH:mm}   {DisplayTitle(programme.Title)}";
+            var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5) };
+            var button = new Button
+            {
+                Content = "回看",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(12, 6, 12, 6),
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, "回看 " + label);
+            button.Click += async (_, _) => await PlayItemAsync(itemId);
+            DockPanel.SetDock(button, Dock.Right);
+            row.Children.Add(button);
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                ToolTip = label,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0),
+            });
+            CatchupHost.Children.Add(row);
+        }
+
+        CatchupSection.Visibility = CatchupHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RenderUpcoming()

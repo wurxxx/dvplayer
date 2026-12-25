@@ -11,12 +11,30 @@ private struct Envelope<T: Decodable>: Decodable {
     let ok: Bool
     let data: T?
     let error: String?
+    let code: Int64?
+    let errorCode: String?
+    let retryable: Bool?
 }
 
 /// 没有 data 的返回。
 private struct EnvelopeNoData: Decodable {
     let ok: Bool
     let error: String?
+    let code: Int64?
+    let errorCode: String?
+    let retryable: Bool?
+}
+
+private struct DiscoverPayload: Encodable {
+    let query: String
+    let sources: [String]
+    let libraries: [String]
+    let offset: Int
+    let limit: Int
+    let filters: [String: CustomJSONValue]
+    let sort: String?
+    let descending: Bool
+    let cursor: String?
 }
 
 /// 回调盒：把 Swift 闭包带过 C ABI。调用期间用它保活。
@@ -206,6 +224,34 @@ public final class Core: @unchecked Sendable {
         try await perform { hub in dv_hub_libraries(hub) }
     }
 
+    /// 自定义源 v2 首页；只查询指定源，返回的条目 ID 已带源前缀。
+    public func customHome(_ sourceId: String) async throws -> HomeFeed {
+        try await perform { hub in sourceId.withCString { dv_hub_custom_home(hub, $0) } }
+    }
+
+    /// 自定义源 v2 动态筛选定义；源没有此能力时抛错，不返回伪造的空列表。
+    public func customFilters(_ sourceId: String) async throws -> [FilterDefinition] {
+        try await perform { hub in sourceId.withCString { dv_hub_custom_filters(hub, $0) } }
+    }
+
+    /// 按浏览范围 + 已选条件取动态筛选定义（v2 新接口）：上游选项变化会改变下游可选项，
+    /// 所以定义要带着当前 scopeId 和已选 filters 重新取。scopeId 传空串表示不限定范围，
+    /// query 为 nil 时传空串，核心按默认 ListQuery 处理；scope 必须属于 sourceId，
+    /// 否则核心抛错。源没有此能力时同样抛错，由调用方保证不影响浏览。
+    public func customFilters(_ sourceId: String, scopeId: String,
+                              query: ListQuery? = nil) async throws -> [FilterDefinition] {
+        let filter = queryJSON(query)
+        return try await perform { hub in
+            sourceId.withCString { source in
+                scopeId.withCString { scope in
+                    filter.withCString { q in
+                        dv_hub_custom_filters_scoped(hub, source, scope, q)
+                    }
+                }
+            }
+        }
+    }
+
     public func items(_ libraryId: String, page: Int = 1, pageSize: Int = 60,
                       query: ListQuery? = nil) async throws -> Paged<MediaItem> {
         let filter = queryJSON(query)
@@ -245,12 +291,18 @@ public final class Core: @unchecked Sendable {
 
     /// 跨源聚合发现（搜索 / 范围浏览共用）。范围为空数组表示全部源 / 库。
     public func discover(query: String, sources: [String] = [], libraries: [String] = [],
-                         offset: Int = 0, limit: Int = 60) async throws -> Discovery {
-        let payload: [String: Any] = [
-            "query": query, "sources": sources, "libraries": libraries,
-            "offset": offset, "limit": limit,
-        ]
-        let json = try Core.encodeJSON(payload)
+                         offset: Int = 0, limit: Int = 60,
+                         filters: [String: CustomJSONValue] = [:], sort: String? = nil,
+                         descending: Bool = false, cursor: String? = nil) async throws -> Discovery {
+        let payload = DiscoverPayload(
+            query: query, sources: sources, libraries: libraries,
+            offset: offset, limit: limit, filters: filters,
+            sort: sort, descending: descending, cursor: cursor
+        )
+        let data = try JSONEncoder().encode(payload)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw ApiError("参数无法序列化")
+        }
         return try await perform { hub in
             json.withCString { dv_hub_discover(hub, $0) }
         }
@@ -504,7 +556,7 @@ public final class Core: @unchecked Sendable {
             throw ApiError("核心返回的不是合法 JSON：\(text.prefix(120))")
         }
         guard envelope.ok else {
-            throw ApiError(envelope.error ?? "未知错误")
+            throw ApiError(envelope.error ?? "未知错误", code: envelope.errorCode ?? envelope.code.map { String($0) }, retryable: envelope.retryable ?? false)
         }
     }
 
@@ -547,7 +599,7 @@ public final class Core: @unchecked Sendable {
         }
 
         guard envelope.ok else {
-            throw ApiError(envelope.error ?? "未知错误")
+            throw ApiError(envelope.error ?? "未知错误", code: envelope.errorCode ?? envelope.code.map { String($0) }, retryable: envelope.retryable ?? false)
         }
 
         guard let data = envelope.data else {

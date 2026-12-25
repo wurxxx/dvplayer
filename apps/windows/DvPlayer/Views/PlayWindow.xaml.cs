@@ -16,7 +16,7 @@ using DvPlayer.Services;
 
 namespace DvPlayer.Views;
 
-/// <summary>播放页右侧「选集」里的一集。由详情页拼好传进来，播放器不查库。</summary>
+/// <summary>播放页右侧「选集」里的一集。</summary>
 /// <param name="Season">季号；弹幕按季匹配用。</param>
 /// <param name="Number">季内集号。</param>
 /// <param name="Absolute">整部剧里的第几集（连续编号的作品用；不知道就是 null）。</param>
@@ -30,7 +30,10 @@ public sealed record PlayEpisode(
     int? Season = null,
     int? Number = null,
     int? Absolute = null,
-    bool Watched = false);
+    bool Watched = false)
+{
+    internal string? NextItemId { get; init; }
+}
 
 /// <summary>弹幕匹配要的「剧名 + 季 + 集」：选集里没有时从媒体库补出来。</summary>
 public sealed record DanmakuTarget(
@@ -94,6 +97,7 @@ public partial class PlayWindow : Window
     private readonly DispatcherTimer _dragTimer = new() { Interval = TimeSpan.FromMilliseconds(15) };
 
     private readonly List<PlayEpisode> _playlist;
+    private bool _continuedToNewItem;
     private string? _seriesTitle;
 
     private IntPtr _hwnd;
@@ -389,10 +393,10 @@ public partial class PlayWindow : Window
     // —— Trakt 观看记录 ——
     private readonly bool _traktEnabled;
     /// <summary>剧名对应的首播年份（详情页带下来），同名重拍版靠它区分。</summary>
-    private readonly int? _seriesYear;
+    private int? _seriesYear;
     /// <summary>整部片 / 整部剧的 TMDB、IMDb id：Trakt 用 id 精确匹配，不受译名影响。</summary>
-    private readonly string? _seriesTmdbId;
-    private readonly string? _seriesImdbId;
+    private string? _seriesTmdbId;
+    private string? _seriesImdbId;
     /// idle / playing / paused / stopped
     private string _traktState = "idle";
     private TraktMatch? _traktMatch;
@@ -1189,6 +1193,9 @@ public partial class PlayWindow : Window
         {
             return;
         }
+
+        // 旧详情页或续播记录的选集可能在跨季后才返回。
+        if (_continuedToNewItem && !playlist.Any(item => item.Id == _itemId)) return;
 
         _playlist.Clear();
         _playlist.AddRange(playlist);
@@ -2495,10 +2502,12 @@ public partial class PlayWindow : Window
         }
 
         // 首帧一直不来（慢网络 / 解码卡住）就放开播放，宁可声画不同步也别卡住。
+        // 12 秒而不是 4 秒：一个 1.6 MB 的 HLS 分片在慢 CDN 上能下 6 秒，4 秒就把
+        // 还在正常下载的起播判死，用户看到的是「点开就退」。
         _openingGate?.Stop();
         if (_openingPaused)
         {
-            _openingGate = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _openingGate = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
             _openingGate.Tick += (_, _) =>
             {
                 _openingGate?.Stop();
@@ -2904,7 +2913,7 @@ public partial class PlayWindow : Window
             return;
         }
 
-        AdvanceOrClose();
+        _ = AdvanceOrCloseAsync();
     }
 
     /// <summary>
@@ -2975,9 +2984,9 @@ public partial class PlayWindow : Window
         itemId[..Math.Min(8, itemId.Length)];
 
     /// <summary>
-    /// 播完：剧集接下一集；最后一集或电影（没有选集）就直接关窗口。
+    /// 优先接当前列表的下一集；列表结束后才尝试源指定的续作。
     /// </summary>
-    private void AdvanceOrClose()
+    private async Task AdvanceOrCloseAsync()
     {
         // 原盘的标题是正片 / 花絮，不是剧集：播完这一段就收工，
         // 不自动跳到下一个标题。想换标题在右侧面板里点。
@@ -2992,12 +3001,52 @@ public partial class PlayWindow : Window
         if (index >= 0 && index + 1 < _playlist.Count)
         {
             Trace.Write($"eof {_itemId} -> next {_playlist[index + 1].Id}");
-            _ = SwitchToAsync(_playlist[index + 1].Id);
+            await SwitchToAsync(_playlist[index + 1].Id);
             return;
+        }
+
+        if (AppServices.Instance.Core is { } core && Playlists.IsCustomItem(_itemId))
+        {
+            var seq = _switchSeq;
+            var itemId = _itemId;
+            var next = index >= 0 ? _playlist[index].NextItemId : null;
+            if (string.IsNullOrWhiteSpace(next))
+            {
+                var result = await Task.Run(() => core.ItemDetail(itemId));
+                if (_closed || _closeFadeRunning || !_eof || seq != _switchSeq) return;
+                // 查询详情时，后台补页可能已经带回了同一季的下一集。
+                index = _playlist.FindIndex(episode => episode.Id == itemId);
+                if (index >= 0 && index + 1 < _playlist.Count)
+                {
+                    await SwitchToAsync(_playlist[index + 1].Id);
+                    return;
+                }
+
+                if (!result.Ok) Trace.Write("continuation detail unavailable");
+                next = result.Data?.NextItemId ?? (index >= 0 ? _playlist[index].NextItemId : null);
+            }
+
+            if (!string.IsNullOrWhiteSpace(next) && next != itemId && !_playlist.Any(e => e.Id == next))
+            {
+                await SwitchToAsync(next, continuation: true);
+                return;
+            }
         }
 
         Trace.Write($"eof {_itemId} -> close (playlist={_playlist.Count})");
         Close();
+    }
+
+    private async Task LoadContinuationPlaylistAsync(string itemId, int seq)
+    {
+        if (AppServices.Instance.Core is not { } core) return;
+        var detail = await Task.Run(() => core.ItemDetail(itemId));
+        if (_closed || _closeFadeRunning || seq != _switchSeq || !detail.Ok ||
+            detail.Data?.ParentId is not { Length: > 0 } parentId) return;
+
+        var playlist = await Playlists.LoadAsync(core, parentId);
+        if (_closed || _closeFadeRunning || seq != _switchSeq) return;
+        SetPlaylist(playlist.Items, playlist.Title, partial: !playlist.Complete);
     }
 
     /// <summary>mpv 的轨道清单：音轨 / 字幕菜单和「按详情页的选择播放」都读它。</summary>
@@ -7701,7 +7750,7 @@ public partial class PlayWindow : Window
     }
 
     /// <summary>切集：重新取播放源，在同一个窗口里重启 mpv，UI 状态跟着重置。</summary>
-    private async Task SwitchToAsync(string itemId)
+    private async Task SwitchToAsync(string itemId, bool continuation = false)
     {
         // 换集前把这一集的 Trakt scrobble 收掉，新集从头计时。
         TraktResetForNextItem();
@@ -7746,7 +7795,7 @@ public partial class PlayWindow : Window
         }
 
         // await 期间可能已经关窗，或用户又点了别的集：这一轮已经过期，丢弃结果。
-        if (_closed || seq != _switchSeq)
+        if (_closed || _closeFadeRunning || seq != _switchSeq || (continuation && !_eof))
         {
             return;
         }
@@ -7762,6 +7811,17 @@ public partial class PlayWindow : Window
         _ipc = null;
         _current = source;
         _itemId = itemId;
+        if (continuation)
+        {
+            _continuedToNewItem = true;
+            _playlist.Clear();
+            _seriesTitle = _seriesTmdbId = _seriesImdbId = null;
+            _seriesYear = null;
+            ResetMarkerKey();
+            EpisodePanel.Visibility = Visibility.Collapsed;
+            EpisodeList.ItemsSource = null;
+            RenderPlaylist();
+        }
         // 切集 = 新条目：上报地板重置为新集起播这一刻的服务端位置。
         _reportFloor.Reset(source.PositionSeconds);
         _position = 0;
@@ -7818,7 +7878,7 @@ public partial class PlayWindow : Window
         // 原盘切标题是例外：起播点来自上面算好的本地进度。
         _startSeconds = startSeconds;
         Launch(source, startSeconds);
-        await Task.CompletedTask;
+        if (continuation) await LoadContinuationPlaylistAsync(itemId, seq);
     }
 
     /// <summary>
@@ -9315,9 +9375,13 @@ public partial class PlayWindow : Window
             Overlay.Visibility = Visibility.Visible;
             ShowOpeningCover();
 
-            if (!string.IsNullOrEmpty(_current.Url))
+            // 本地文件 / 原盘已拿到地址时直接重起 mpv；远程 / 自定义源的地址可能带
+            // 短令牌，重试先重新 resolve，拿不到再退回手头的旧地址。
+            var canRefresh = !_isLocalDisc &&
+                !string.IsNullOrEmpty(_itemId) &&
+                !_current.Url.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(_current.Url) && !canRefresh)
             {
-                // 地址已经在手上：mpv 没起来 / 起播失败，直接再来一次。
                 _ipc = null;
                 _started = false;
                 BeginPlayback(_current, _startSeconds);
@@ -9334,6 +9398,15 @@ public partial class PlayWindow : Window
 
             if (source is null)
             {
+                if (!string.IsNullOrEmpty(_current.Url))
+                {
+                    Trace.Write($"play retry refresh failed, falling back to cached url: {error}");
+                    _ipc = null;
+                    _started = false;
+                    BeginPlayback(_current, _startSeconds);
+                    return;
+                }
+
                 ShowError(error ?? "取播放地址失败");
                 return;
             }

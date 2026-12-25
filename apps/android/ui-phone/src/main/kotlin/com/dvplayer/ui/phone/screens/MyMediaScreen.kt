@@ -27,7 +27,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,18 +99,6 @@ fun MyMediaScreen(
     var dragOffset by remember { mutableStateOf(0f) }
     val stepPx = with(LocalDensity.current) { (RowHeight + RowGap).toPx() }
 
-    // 条目数不进首屏，进这一页时补一次；拿不到的库显示 —。
-    // key 用 sourceId + 库 id 列表：allLibs 是数据类，任何字段（比如进度）
-    // 变动都会让整组 key 失配、反复触发补拉。
-    LaunchedEffect(sourceId, allLibs.map { it.id }) {
-        if (allLibs.any { repo.counts[it.id] == null }) {
-            repo.refreshCounts(sourceId)
-        }
-    }
-
-    fun countOf(item: HomeLibraryItem): String =
-        repo.counts[item.library.id]?.let { "$it 个" } ?: "—"
-
     LazyColumn(
         // 滚动状态寄存在组合外（state.listState）：进分类页返回不回到顶部。
         state = state.listState,
@@ -166,7 +153,6 @@ fun MyMediaScreen(
                 ) {
                     LibraryRow(
                         item = item,
-                        countText = countOf(item),
                         editing = state.editing,
                         dragging = dragging,
                         onOpen = { onOpenCategory(item.library.id, item.title) },
@@ -255,7 +241,6 @@ fun MyMediaScreen(
                         ) {
                             LibraryRow(
                                 item = item,
-                                countText = countOf(item),
                                 editing = state.editing,
                                 dragging = false,
                                 dimmed = !state.editing,
@@ -343,7 +328,6 @@ fun MyMediaScreen(
 @Composable
 private fun LibraryRow(
     item: HomeLibraryItem,
-    countText: String,
     editing: Boolean,
     dragging: Boolean,
     dimmed: Boolean = false,
@@ -416,12 +400,15 @@ private fun LibraryRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                if (dimmed) "已隐藏" else countText,
-                style = DvType.Micro,
-                color = p.faint,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            val count = item.library.itemCount
+            if (dimmed || (count != null && count >= 0)) {
+                Text(
+                    if (dimmed) "已隐藏" else "$count 个",
+                    style = DvType.Micro,
+                    color = p.faint,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
 
         if (editing) {

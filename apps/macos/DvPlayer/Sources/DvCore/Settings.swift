@@ -21,6 +21,8 @@ public struct HomeLibraryEntry: Codable, Sendable, Identifiable, Equatable {
 public struct AppSettings: Codable, Sendable {
     public var sources: [SourceConfig] = []
     public var lastSourceId: String?
+    /// 上次选择自定义源文件的目录（导入与替换共用）。
+    public var lastCustomSourceFolder: String?
     public var autoConnect: Bool = true
     public var startPage: String = "sources"
     /// 关闭跨源聚合搜索：全局搜索只查一个源，聚合与「全部」都不再跨源。

@@ -22,6 +22,8 @@ final class DetailCache {
         let total: Int
         /// 是否还有下一页（自定义源可能没有真实 total）。
         let hasMore: Bool
+        /// 自定义源续页游标：缓存恢复后接着上次的位置继续补页。
+        let nextCursor: String?
         let at: Date
     }
 

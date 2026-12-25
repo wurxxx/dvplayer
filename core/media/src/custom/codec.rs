@@ -55,6 +55,30 @@ pub fn scalar_to_string(value: &Value) -> Option<String> {
     }
 }
 
+/// 协议引用可以是标量 id，也可以是 `{ "kind": "...", "id": "..." }` 对象；这里只取 id。
+fn ref_scalar_to_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+/// 引用 ID 是不透明字符串，原样保留，不能 trim 或改写。
+pub fn ref_to_string(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(obj) => obj.get("id").and_then(ref_scalar_to_string),
+        _ => ref_scalar_to_string(value),
+    }
+}
+
+/// 引用对象附带的类型名；条目未显式给出 `kind` 时用于推断。
+pub fn ref_kind(value: &Value) -> Option<String> {
+    let kind = value.as_object()?.get("kind")?.as_str()?.trim();
+    (!kind.is_empty()).then(|| kind.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +94,9 @@ mod tests {
         assert!(decode("bad").is_err());
         assert!(decode("~e.").is_err());
         assert!(decode("~ee.abc").is_err());
+        assert_eq!(
+            ref_to_string(&Value::String(" 42 ".into())),
+            Some(" 42 ".into())
+        );
     }
 }

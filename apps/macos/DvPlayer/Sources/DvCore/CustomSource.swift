@@ -166,8 +166,12 @@ public indirect enum CustomJSONValue: Codable, Hashable, Sendable {
 
 public struct CustomPermissions: Decodable, Hashable, Sendable {
     public var domains: [String] = []
+    public var mediaDomains: [String] = []
+    public var imageDomains: [String] = []
     public var capabilities: [String] = []
+    public var optionalCapabilities: [String] = []
     public var unsupported: [String] = []
+    public var requiredUnsupported: [String] = []
     public var http: Bool = false
 
     public init() {}
@@ -175,13 +179,18 @@ public struct CustomPermissions: Decodable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         domains = (try? c.decodeIfPresent([String].self, forKey: .domains)) ?? []
+        mediaDomains = (try? c.decodeIfPresent([String].self, forKey: .mediaDomains)) ?? []
+        imageDomains = (try? c.decodeIfPresent([String].self, forKey: .imageDomains)) ?? []
         capabilities = (try? c.decodeIfPresent([String].self, forKey: .capabilities)) ?? []
+        optionalCapabilities = (try? c.decodeIfPresent([String].self, forKey: .optionalCapabilities)) ?? []
         unsupported = (try? c.decodeIfPresent([String].self, forKey: .unsupported)) ?? []
+        requiredUnsupported = (try? c.decodeIfPresent([String].self, forKey: .requiredUnsupported)) ?? []
         http = (try? c.decodeIfPresent(Bool.self, forKey: .http)) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
-        case domains, capabilities, unsupported, http
+        case domains, mediaDomains, imageDomains, capabilities, optionalCapabilities,
+             unsupported, requiredUnsupported, http
     }
 }
 
@@ -320,6 +329,10 @@ public struct CustomManifest: Decodable, Hashable, Sendable {
     public var author: String = ""
     public var definitionId: String = ""
     public var api: String = ""
+    public var schema: Int = 1
+    public var revision: Int = 1
+    public var features: [String] = []
+    public var containerVersion: Int = 0
     public var requires: [String] = []
     public var allowHttpDeclared: Bool = false
     public var permissions: CustomPermissions = CustomPermissions()
@@ -352,6 +365,10 @@ public struct CustomManifest: Decodable, Hashable, Sendable {
         author = (try? c.decodeIfPresent(String.self, forKey: .author)) ?? ""
         definitionId = (try? c.decodeIfPresent(String.self, forKey: .definitionId)) ?? ""
         api = (try? c.decodeIfPresent(String.self, forKey: .api)) ?? ""
+        schema = (try? c.decodeIfPresent(Int.self, forKey: .schema)) ?? 1
+        revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)) ?? 1
+        features = (try? c.decodeIfPresent([String].self, forKey: .features)) ?? []
+        containerVersion = (try? c.decodeIfPresent(Int.self, forKey: .containerVersion)) ?? 0
         requires = (try? c.decodeIfPresent([String].self, forKey: .requires)) ?? []
         allowHttpDeclared = (try? c.decodeIfPresent(Bool.self, forKey: .allowHttpDeclared)) ?? false
         permissions = (try? c.decodeIfPresent(CustomPermissions.self, forKey: .permissions))
@@ -376,7 +393,8 @@ public struct CustomManifest: Decodable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case assetId, format, displayName, version, author, definitionId, api, requires,
+        case assetId, format, displayName, version, author, definitionId, api,
+             schema, revision, features, containerVersion, requires,
              allowHttpDeclared, permissions, fingerprint, encrypted, signaturePresent, trust,
              settingsFields, allowedHosts, fetchedAtMs, etag, lastModified, tvbox,
              previousFingerprint, sourceUrl, iconPng

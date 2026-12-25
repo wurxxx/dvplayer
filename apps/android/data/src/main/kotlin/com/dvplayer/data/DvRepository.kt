@@ -8,7 +8,9 @@ import android.util.LruCache
 import com.dvplayer.core.CoreException
 import com.dvplayer.core.CustomSourceApi
 import com.dvplayer.core.DvCore
+import com.dvplayer.core.FilterDefinition
 import com.dvplayer.core.Genre
+import com.dvplayer.core.HomeFeed
 import com.dvplayer.core.ImageSource
 import com.dvplayer.core.ItemSource
 import com.dvplayer.core.DiscoveryResult
@@ -34,9 +36,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -45,16 +46,23 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
-import java.net.URL
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -72,7 +80,7 @@ import androidx.compose.runtime.setValue
  *
  * 类与取数方法（[search] / [records] / [favorites] / [bitmap] / [libraryOf] /
  * [items] / [detail] / [itemSources] / [people] / [personWorks] /
- * [setFavorite] / [setWatched] / [refreshCounts] / [reconnect]）标 `open`：UI 模块的
+ * [setFavorite] / [setWatched] / [reconnect]）标 `open`：UI 模块的
  * Robolectric 测试用测试侧子类替换这些取数口（核心 JNI 在 JVM 上不可用），
  * 可见性之外零行为变化。连接状态 [connecting] / [reconnecting] 的 setter
  * 开为 `protected` 是同一注入口径：JVM 上 connect / reconnect 绑核心 hub
@@ -135,7 +143,7 @@ open class DvRepository(context: Context) {
     val homeStore: SourceHomeStore by lazy { SourceHomeStore.forContext(appContext) }
 
     /**
-     * 进程级后台任务：early refresh 的库列表预取、延后的每库计数。
+     * 进程级后台任务：early refresh 的库列表预取、图片预取。
      * 都是 fire-and-forget 的状态回写，不跟任何页面生命周期绑定；
      * [SupervisorJob] 保证单个任务失败不连坐其它任务。
      */
@@ -177,10 +185,6 @@ open class DvRepository(context: Context) {
 
     /** 连上的源返回的库（按 sourceId 分组前）。 */
     var libraries by mutableStateOf<List<MediaLibrary>>(emptyList())
-        private set
-
-    /** 每个库的条目总数；拿不到就不放这个 key（界面显示 —）。 */
-    var counts by mutableStateOf<Map<String, Long>>(emptyMap())
         private set
 
     /** 整表连接进行中（[connect] 的起止）；setter 开 `protected` 供测试替身模拟。 */
@@ -429,23 +433,6 @@ open class DvRepository(context: Context) {
                 }
                 libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
                 val libAt = System.currentTimeMillis()
-                // 计数延后（原「统计」段实测 3.1–4.7s，全卡在门控里）：库列表一就绪
-                // 就把每库计数丢到后台拉，connect 不再等它。旧计数先留着（界面
-                // 有值就显示），后台回来按库覆盖、并剪掉已不存在的库。
-                val libsForCounts = libraries
-                val connsForCounts = connections.toMap()
-                backgroundScope.launch {
-                    val cntT0 = System.currentTimeMillis()
-                    val fresh = loadCounts(h, libsForCounts, connsForCounts)
-                    val liveNow = libraries.mapTo(HashSet()) { it.id }
-                    counts = (counts + fresh).filterKeys { it in liveNow }
-                    Log.d(
-                        "DvSource",
-                        "统计耗时：${System.currentTimeMillis() - cntT0}ms · ${fresh.size} 个库",
-                    )
-                }
-                // 启动链路审计口径：各阶段的墙钟耗时，排查「打开要等多久」用。
-                // 统计已延后到后台，不再计入合计。
                 Log.d(
                     "DvSource",
                     "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
@@ -569,13 +556,6 @@ open class DvRepository(context: Context) {
             connections[cfg.id] = conn
             adoptNames(listOf(conn))
             libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
-            // 每库计数延后到后台（与 [connect] 同口径）：同步等统计会把本轮钉在
-            // 慢源的列表网络上，统计期间的读锁又会挡住别的源重连的挂适配器。
-            val libs = libraries
-            val conns = connections.toMap()
-            backgroundScope.launch {
-                counts = loadCounts(h, libs, conns)
-            }
         }
         // 自动换过线路就把新线路写回设置，下次启动优先试它。
         connections[cfg.id]?.let { adoptActiveLines(listOf(it), attemptedBase) }
@@ -645,46 +625,6 @@ open class DvRepository(context: Context) {
             changed = true
         }
         if (changed) configs = store.load()
-    }
-
-    /**
-     * 重新取某个源各库的条目数（下拉刷新用）。
-     *
-     * 只覆盖这个源的库，别的源保持原值；某个库请求失败就保留旧数字。
-     */
-    open suspend fun refreshCounts(sourceId: String) {
-        val h = ensureHub() ?: return
-        val libs = libraries.filter { it.sourceId == sourceId }
-        if (libs.isEmpty()) return
-        withContext(Dispatchers.IO) {
-            counts = counts + loadCounts(h, libs, connections)
-        }
-    }
-
-    /**
-     * 各库的条目数一次并行拉：核心对列表类请求限 2 路并发（再多一起打服务器
-     * 反而更慢，见核心 HubHandle 的 lists Gate），串行时 N 个库 = N 个来回，
-     * 并行后约 ceil(N/2) 个来回——弱网下 connect() 的尾段不再随库数线性变长。
-     * 某个库失败就不进 map（界面显示 —），与旧串行口径一致。
-     */
-    private suspend fun loadCounts(
-        h: MediaHub,
-        libs: List<MediaLibrary>,
-        conns: Map<String, SourceConnection>,
-    ): Map<String, Long> = coroutineScope {
-        libs.filter { conns[it.sourceId]?.ok == true }
-            .map { lib ->
-                async(Dispatchers.IO) {
-                    runCatching { h.items(lib.id, page = 1, pageSize = 1).total }
-                        .getOrNull()
-                        // 自定义源可能不知道总数（-1 / 0）：不要当成真实计数显示。
-                        ?.takeIf { it > 0 }
-                        ?.let { lib.id to it }
-                }
-            }
-            .awaitAll()
-            .filterNotNull()
-            .toMap()
     }
 
     private suspend fun ensureHub(): MediaHub? = hubLock.withLock {
@@ -807,7 +747,6 @@ open class DvRepository(context: Context) {
         configs = store.load()
         connections.remove(id)
         libraries = libraries.filterNot { it.sourceId == id }
-        counts = counts.filterKeys { key -> libraries.any { it.id == key } }
         // MediaHub 没有「移除源」的接口，旧句柄里被删的源还会在 libraries() 里复活；
         // 标记一下，下次 ensureHub 丢掉句柄重建（删完紧接着 connect()）。
         hubDirty = true
@@ -816,9 +755,6 @@ open class DvRepository(context: Context) {
 
     open fun libraryOf(sourceId: String): List<MediaLibrary> =
         libraries.filter { it.sourceId == sourceId }
-
-    fun totalOf(sourceId: String): Long =
-        libraryOf(sourceId).sumOf { counts[it.id] ?: 0L }
 
     fun connectedCount(): Int = connections.count { it.value.ok }
 
@@ -832,6 +768,30 @@ open class DvRepository(context: Context) {
     ): Page<MediaItem> = withContext(Dispatchers.IO) {
         val h = ensureHub() ?: throw CoreException("核心未加载")
         h.items(libraryId, page, pageSize, query)
+    }
+
+    /** 自定义源 v2 首页；能力缺失或源未连接时直接抛错，由调用方决定是否展示。 */
+    open suspend fun customHome(sourceId: String): HomeFeed = withContext(Dispatchers.IO) {
+        val h = ensureHub() ?: throw CoreException("核心未加载")
+        h.customHome(sourceId)
+    }
+
+    open suspend fun customFilters(sourceId: String): List<FilterDefinition> = withContext(Dispatchers.IO) {
+        val h = ensureHub() ?: throw CoreException("核心未加载")
+        h.customFilters(sourceId)
+    }
+
+    /**
+     * 按浏览范围与已选条件取动态筛选定义；能力缺失或请求失败时抛错，
+     * 由调用方决定是否降级（分类页失败不阻断网格）。
+     */
+    open suspend fun customFiltersScoped(
+        sourceId: String,
+        scopeId: String = "",
+        query: ListQuery? = null,
+    ): List<FilterDefinition> = withContext(Dispatchers.IO) {
+        val h = ensureHub() ?: throw CoreException("核心未加载")
+        h.customFiltersScoped(sourceId, scopeId, query)
     }
 
     open suspend fun children(
@@ -913,9 +873,23 @@ open class DvRepository(context: Context) {
         libraries: List<String> = emptyList(),
         offset: Int = 0,
         limit: Int = 60,
+        filters: Map<String, JsonElement> = emptyMap(),
+        sort: String? = null,
+        descending: Boolean = false,
+        cursor: String? = null,
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val h = ensureHub() ?: throw CoreException("核心未加载")
-        h.discover(query, sources, libraries, offset, limit)
+        h.discover(
+            query = query,
+            sources = sources,
+            libraries = libraries,
+            offset = offset,
+            limit = limit,
+            filters = filters,
+            sort = sort,
+            descending = descending,
+            cursor = cursor,
+        )
     }
 
     /** 当前条目的精确可播放版本（含 label / available）。 */
@@ -1115,20 +1089,23 @@ open class DvRepository(context: Context) {
                 imageInflight[key] = f
                 imageFetchScope.launch {
                     val bitmap = try {
-                        // 并发闸门在单飞任务这一层取：同一时刻最多
-                        // [imageLoadConcurrency] 张在下载 / 解码。
                         imageSlots.withPermit { loadImageOnce(key, trimmed, targetWidth) }
+                            ?.also { images.put(key, it) }
                     } catch (cancelled: CancellationException) {
+                        f.result.cancel(cancelled)
                         throw cancelled
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w("DvImage", "load failed type=${e.javaClass.simpleName}")
                         null
+                    } finally {
+                        withContext(NonCancellable) {
+                            imageLock.withLock {
+                                if (imageInflight[key] === f) imageInflight.remove(key)
+                            }
+                        }
                     }
-                    // 非空结果落内存缓存；null = 取图失败，不缓存，下次再试。
-                    if (bitmap != null) images.put(key, bitmap)
+                    // 先摘除再唤醒等待者，失败后立即重试不会复用旧结果。
                     f.result.complete(bitmap)
-                    imageLock.withLock {
-                        if (imageInflight[key] === f) imageInflight.remove(key)
-                    }
                 }
             }
         }
@@ -1165,27 +1142,23 @@ open class DvRepository(context: Context) {
             decodeSampled(disk, targetWidth)?.let { decoded ->
                 Log.d(
                     "DvImage",
-                    "disk ${System.currentTimeMillis() - diskT0}ms $key",
+                    "disk ${System.currentTimeMillis() - diskT0}ms",
                 )
                 return@withContext decoded
             }
         }
-        runCatching {
-            val src = resolveSyncObject(path)
-                ?: resolveImage(path, targetWidth)
-                ?: return@runCatching null
-            val netT0 = System.currentTimeMillis()
-            val bytes = fetch(src) ?: return@runCatching null
-            // 先落盘再解码：解码失败（坏图）缓存也留着，与桌面端同口径。
-            posterDiskWrite(key, bytes)
-            decodeSampled(bytes, targetWidth)?.also { decoded ->
-                Log.d(
-                    "DvImage",
-                    "net ${System.currentTimeMillis() - netT0}ms ${bytes.size}B $key",
-                )
-                decoded
-            }
-        }.getOrNull()
+        val src = resolveSyncObject(path) ?: resolveImage(path, targetWidth) ?: return@withContext null
+        val netT0 = System.currentTimeMillis()
+        val bytes = fetch(src) ?: return@withContext null
+        currentCoroutineContext().ensureActive()
+        val decoded = decodeSampled(bytes, targetWidth)
+        if (decoded == null) {
+            Log.w("DvImage", "decode failed bytes=${bytes.size}")
+            return@withContext null
+        }
+        posterDiskWrite(key, bytes)
+        Log.d("DvImage", "net ${System.currentTimeMillis() - netT0}ms ${bytes.size}B")
+        decoded
     }
 
     // ---------------------------------------------------------------- 海报磁盘缓存
@@ -1264,7 +1237,53 @@ open class DvRepository(context: Context) {
         return id.takeIf { it.isNotEmpty() }?.let { ImageSource(url = "", objectId = it) }
     }
 
-    private fun fetch(src: ImageSource): ByteArray? {
+    private val imageClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                // 跨站跳转只剥离敏感凭据头，保留 User-Agent / Referer 等非敏感头（与核心 net.rs 一致）。
+                val original = chain.call().request()
+                val request = chain.request()
+                val from = original.url
+                val to = request.url
+                if (from.scheme == to.scheme && from.host == to.host && from.port == to.port) {
+                    chain.proceed(request)
+                } else {
+                    val redirected = request.newBuilder()
+                    for (name in original.headers.names()) {
+                        if (isSensitiveImageHeader(name)) redirected.removeHeader(name)
+                    }
+                    chain.proceed(redirected.build())
+                }
+            }
+            .build()
+    }
+
+    private val proxiedImageClients = object : LinkedHashMap<String, OkHttpClient>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OkHttpClient>?): Boolean = size > 8
+    }
+
+    private fun imageClientFor(proxyRaw: String): OkHttpClient {
+        val key = proxyRaw.trim()
+        val proxy = proxyFor(key) ?: return imageClient
+        synchronized(proxiedImageClients) {
+            return proxiedImageClients.getOrPut(key) {
+                imageClient.newBuilder().proxy(proxy).build()
+            }
+        }
+    }
+
+    private fun isSensitiveImageHeader(name: String): Boolean =
+        when (name.lowercase()) {
+            "authorization", "cookie", "proxy-authorization",
+            "x-api-key", "x-auth-token", "x-emby-token",
+            -> true
+            else -> false
+        }
+
+    private suspend fun fetch(src: ImageSource): ByteArray? {
         val objectId = src.objectId
         if (!objectId.isNullOrEmpty()) {
             return fetchSyncObject(objectId)
@@ -1273,24 +1292,44 @@ open class DvRepository(context: Context) {
         if (src.url.startsWith("file:")) {
             return runCatching { File(URI(src.url)).readBytes() }.getOrNull()
         }
-        var conn: HttpURLConnection? = null
-        return try {
-            val url = URL(src.url)
-            // 源设了代理就整条图片请求都走它；拿不到合法代理时和核心一样退回直连。
-            val proxy = proxyFor(src.proxy)
-            val opened = if (proxy == null) url.openConnection() else url.openConnection(proxy)
-            conn = (opened as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 12_000
-                instanceFollowRedirects = true
-                src.headers.forEach { addRequestProperty(it.name, it.value) }
-            }
-            if (conn.responseCode !in 200..299) null
-            else conn.inputStream.use { it.readBytes() }
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
+        val hasProxy = proxyFor(src.proxy) != null
+        val client = imageClientFor(src.proxy)
+        val request = Request.Builder().url(src.url).apply {
+            src.headers.forEach { addHeader(it.name, it.value) }
+        }.build()
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!continuation.isActive) return
+                    Log.w("DvImage", "download failed type=${e.javaClass.simpleName} proxy=$hasProxy")
+                    continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val bytes = try {
+                        response.use {
+                            val body = it.body
+                            val limit = 16L * 1024 * 1024
+                            when {
+                                !it.isSuccessful || body == null -> {
+                                    Log.w("DvImage", "download failed status=${it.code}")
+                                    null
+                                }
+                                body.contentLength() > limit || body.source().request(limit + 1) -> {
+                                    Log.w("DvImage", "download failed type=too_large limit=$limit")
+                                    null
+                                }
+                                else -> body.source().readByteArray()
+                            }
+                        }
+                    } catch (e: IOException) {
+                        return onFailure(call, e)
+                    }
+                    continuation.resume(bytes)
+                }
+            })
         }
     }
 

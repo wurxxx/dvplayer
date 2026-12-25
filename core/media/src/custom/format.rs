@@ -11,7 +11,9 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::custom::crypto::{self, FormatCode, MAX_SOURCE_BYTES, MAX_PLAIN_BYTES};
+use crate::custom::crypto::{
+    self, FormatCode, HEADER_LEN, MAX_PLAIN_BYTES, MAX_SOURCE_BYTES, TAG_LEN,
+};
 use crate::custom::js::{self, REGISTER_TIMEOUT};
 use crate::custom::net;
 use crate::custom::store::{
@@ -19,9 +21,11 @@ use crate::custom::store::{
 };
 use crate::custom::tvbox;
 use crate::custom::dvplayer;
+use crate::custom::protocol;
 use crate::error::{MediaError, Result};
 
-pub const MAX_INPUT_BYTES: usize = MAX_SOURCE_BYTES + 1024;
+/// 外层密文还包含认证标签、容器头、签名和图标；解密后的源另行限制。
+pub const MAX_INPUT_BYTES: usize = MAX_PLAIN_BYTES + HEADER_LEN + TAG_LEN;
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
@@ -63,7 +67,7 @@ pub fn analyze_input(
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(MediaError::Custom {
             code: "INPUT_TOO_LARGE".into(),
-            message: "输入超过 5 MiB 上限".into(),
+            message: "导入包超过大小上限".into(),
             retryable: false,
         });
     }
@@ -107,6 +111,9 @@ pub fn analyze_input(
         asset_id: String::new(),
         fingerprint,
         encrypted,
+        container_version: if encrypted { bytes.get(5).copied().unwrap_or(0) } else { 0 },
+        schema: 0,
+        revision: 0,
         signature_present,
         icon_png,
         trust: if signature_present {
@@ -248,10 +255,20 @@ pub fn analyze_input(
         || trimmed.contains("=> {");
     if looks_js {
         let registered = js::inspect_registration(&source_bytes, REGISTER_TIMEOUT)?;
-        let mut hosts: BTreeSet<String> = net::extract_hosts(trimmed).into_iter().collect();
         let definition = dvplayer::parse_definition(&registered.definition)?;
-        add_settings_default_hosts(&definition.settings_fields, &mut hosts);
-        let http = trimmed.contains("http://");
+        let mut hosts: BTreeSet<String> = if definition.schema == protocol::SCHEMA_V2 {
+            definition.permissions.domains.iter().cloned().collect()
+        } else {
+            net::extract_hosts(trimmed).into_iter().collect()
+        };
+        if definition.schema != protocol::SCHEMA_V2 {
+            add_settings_default_hosts(&definition.settings_fields, &mut hosts);
+        }
+        let http = if definition.schema == protocol::SCHEMA_V2 {
+            definition.permissions.http
+        } else {
+            trimmed.contains("http://")
+        };
         manifest.format = "dvplayer".into();
         manifest.source_format_code = FormatCode::DvPlayerJs as u8;
         manifest.display_name = definition.name.clone();
@@ -259,13 +276,21 @@ pub fn analyze_input(
         manifest.author = definition.publisher.clone();
         manifest.definition_id = definition.id.clone();
         manifest.api = "dvplayer".into();
+        manifest.schema = definition.schema;
+        manifest.revision = definition.revision;
+        manifest.features = definition.features.clone();
         manifest.requires = definition.capabilities.clone();
-        manifest.allow_http_declared = false;
-        manifest.permissions.domains = hosts.iter().cloned().collect();
-        manifest.permissions.capabilities = definition.capabilities.clone();
-        manifest.permissions.unsupported = definition.unsupported.clone();
-        manifest.permissions.http = http;
-        manifest.allowed_hosts = hosts.into_iter().collect();
+        manifest.allow_http_declared = definition.schema == protocol::SCHEMA_V2 && definition.permissions.http;
+        if definition.schema == protocol::SCHEMA_V2 {
+            manifest.permissions = definition.permissions.clone();
+            manifest.allowed_hosts = definition.permissions.domains.clone();
+        } else {
+            manifest.permissions.domains = hosts.iter().cloned().collect();
+            manifest.permissions.capabilities = definition.capabilities.clone();
+            manifest.permissions.unsupported = definition.unsupported.clone();
+            manifest.permissions.http = http;
+            manifest.allowed_hosts = hosts.into_iter().collect();
+        }
         manifest.settings_fields = definition.settings_fields.clone();
         let _ = allow_http;
         return Ok(Outcome::Ready(Analysis {
@@ -469,8 +494,12 @@ pub fn preview_json(meta: &store::StagingMeta, stage_id: &str, response_type: &s
     out["canConfirm"] = json!(can_confirm(manifest));
     out["permissions"] = json!({
         "domains": manifest.permissions.domains,
+        "mediaDomains": manifest.permissions.media_domains,
+        "imageDomains": manifest.permissions.image_domains,
         "capabilities": manifest.permissions.capabilities,
+        "optionalCapabilities": manifest.permissions.optional_capabilities,
         "unsupported": manifest.permissions.unsupported,
+        "requiredUnsupported": manifest.permissions.required_unsupported,
         "http": manifest.permissions.http,
     });
     if let Some(tvbox) = &manifest.tvbox {
@@ -554,7 +583,17 @@ pub fn preview_json(meta: &store::StagingMeta, stage_id: &str, response_type: &s
 
 pub fn can_confirm(manifest: &AssetManifest) -> bool {
     match manifest.format.as_str() {
-        "dvplayer" => true,
+        "dvplayer" => {
+            match manifest.schema {
+                1 => true,
+                protocol::SCHEMA_V2 => {
+                    manifest.revision >= 1
+                        && manifest.revision <= protocol::REVISION_V2
+                        && manifest.permissions.required_unsupported.is_empty()
+                }
+                _ => false,
+            }
+        }
         "tvbox" => manifest
             .tvbox
             .as_ref()
@@ -714,6 +753,35 @@ pub fn response_type_hint(bytes: &[u8]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_confirmation_blocks_unsupported_revisions_and_required_capabilities() {
+        let mut manifest = AssetManifest {
+            format: "dvplayer".into(),
+            schema: protocol::SCHEMA_V2,
+            revision: protocol::REVISION_V2,
+            ..AssetManifest::default()
+        };
+        assert!(can_confirm(&manifest));
+        manifest.permissions.required_unsupported = vec!["missing".into()];
+        assert!(!can_confirm(&manifest));
+        manifest.permissions.required_unsupported.clear();
+        manifest.revision = protocol::REVISION_V2 + 1;
+        assert!(!can_confirm(&manifest));
+        manifest.revision = 0;
+        assert!(!can_confirm(&manifest));
+        manifest.revision = -1;
+        assert!(!can_confirm(&manifest));
+        manifest.revision = protocol::REVISION_V2;
+        manifest.schema = protocol::SCHEMA_V2 + 1;
+        assert!(!can_confirm(&manifest));
+        manifest.schema = 0;
+        assert!(!can_confirm(&manifest));
+
+        let legacy: AssetManifest = serde_json::from_str(r#"{"format":"dvplayer"}"#).unwrap();
+        assert_eq!(legacy.schema, 1);
+        assert!(can_confirm(&legacy));
+    }
 
     #[test]
     fn detects_tvbox_json_m3u_and_html_unknown() {

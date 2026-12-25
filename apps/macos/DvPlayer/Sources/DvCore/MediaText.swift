@@ -95,6 +95,9 @@ extension MediaText {
         case "season": return "季"
         case "episode": return "单集"
         case "folder": return "目录"
+        case "collection": return "合集"
+        case "channel": return "频道"
+        case "programme": return "节目"
         case "video": return "视频"
         default: return kind
         }

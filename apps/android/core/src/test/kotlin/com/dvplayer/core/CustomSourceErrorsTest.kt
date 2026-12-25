@@ -1,5 +1,7 @@
 package com.dvplayer.core
 
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -71,6 +73,51 @@ class CustomSourceErrorsTest {
             CustomErrorKind.NoSupportedSite,
             CustomSourceErrors.classifyMessage("没有可用的站点"),
         )
+    }
+
+    @Test
+    fun `v2 metadata and cursor decode while legacy fields keep defaults`() {
+        val manifest = CoreJson.format.decodeFromString<CustomManifest>(
+            """{"format":"dvplayer","schema":2,"revision":1,"features":["home","play"],"containerVersion":3,"permissions":{"domains":["api.example.com"],"mediaDomains":["cdn.example.com"],"imageDomains":["img.example.com"],"optionalCapabilities":["storage"],"requiredUnsupported":[]}}""",
+        )
+        assertEquals(2, manifest.schema)
+        assertEquals(1, manifest.revision)
+        assertEquals(listOf("home", "play"), manifest.features)
+        assertEquals(3, manifest.containerVersion)
+        assertEquals(listOf("cdn.example.com"), manifest.permissions.mediaDomains)
+        assertEquals(listOf("img.example.com"), manifest.permissions.imageDomains)
+        assertEquals(listOf("storage"), manifest.permissions.optionalCapabilities)
+
+        val page = CoreJson.format.decodeFromString(
+            Page.serializer(JsonElement.serializer()),
+            """{"items":[],"total":-1,"page":1,"pageSize":30,"hasMore":true,"nextCursor":"next"}""",
+        )
+        assertEquals("next", page.nextCursor)
+        val legacy = CoreJson.format.decodeFromString(
+            Page.serializer(JsonElement.serializer()),
+            """{"items":[],"total":10,"page":1,"pageSize":30}""",
+        )
+        assertEquals(null, legacy.nextCursor)
+        assertEquals(null, legacy.meta)
+    }
+
+    @Test
+    fun `index coverage remains separate from matches and home preview size`() {
+        val json = CoreJson.format
+        val feed = json.decodeFromString<HomeFeed>(
+            """{"sections":[{"id":"a","title":"合集","itemCount":42},{"id":"b","title":"推荐"}]}""",
+        )
+        assertEquals(listOf(42, null), feed.sections.map { it.itemCount })
+        val result = json.decodeFromString<DiscoveryResult>(
+            """{"total":1,"items":[{"id":"s:1","sourceId":"s","title":"第一季","kind":"series","groupKey":"g"}],"meta":{"indexedCount":12,"totalCount":42,"indexing":true}}""",
+        )
+        assertEquals(1, result.total)
+        assertEquals("g", result.items.single().groupKey)
+        assertEquals(SearchMeta(12, 42, indexing = true), result.meta)
+        val detail = json.decodeFromString<MediaDetail>(
+            """{"id":"s:end","title":"末集","kind":"episode","nextItemId":"s:next"}""",
+        )
+        assertEquals("s:next", detail.nextItemId)
     }
 
     @Test

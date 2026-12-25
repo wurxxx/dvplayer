@@ -91,6 +91,10 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
         libraries: List<String>,
         offset: Int,
         limit: Int,
+        filters: Map<String, kotlinx.serialization.json.JsonElement>,
+        sort: String?,
+        descending: Boolean,
+        cursor: String?,
     ): DiscoveryResult {
         searchQueries += query
         discoverCalls += "q=$query|sources=$sources|libs=$libraries"

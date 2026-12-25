@@ -361,6 +361,94 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // --custom-import-test <文件>：走真实导入对话框（识别 → 确认导入），核对结果与落盘。
+        // 只在显式设置 DVPLAYER_TEST_HOOKS=1 时启用，避免正式包暴露隐藏入口。
+        if (Environment.GetEnvironmentVariable("DVPLAYER_TEST_HOOKS") == "1" &&
+            ArgumentAfter("--custom-import-test") is { Length: > 0 } customFile)
+        {
+            var logPath = Path.Combine(Path.GetTempPath(), "dvplayer", "custom-import-test.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+            File.WriteAllText(logPath, "");
+            void Log(string line) => File.AppendAllText(logPath, line + Environment.NewLine);
+
+            var dialog = new CustomSourceDialog(null, null);
+            var stage = 0;
+            var ticks = 0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            timer.Tick += (_, _) =>
+            {
+                ticks++;
+                try
+                {
+                    switch (stage)
+                    {
+                        case 0:
+                            if (!dialog.IsLoaded) break;
+                            dialog.LocalSourceRadio.IsChecked = true;
+                            dialog.LocalPathBox.Text = customFile;
+                            Log("选择文件=" + Path.GetFileName(customFile));
+                            dialog.PreviewButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            Log("点击识别来源");
+                            stage = 1;
+                            ticks = 0;
+                            break;
+                        case 1:
+                            if (dialog.ConfirmButton.Visibility == Visibility.Visible && dialog.ConfirmButton.IsEnabled)
+                            {
+                                Log("识别完成：" + dialog.StatusText.Text);
+                                dialog.ConfirmButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                                Log("点击确认导入");
+                                stage = 2;
+                                ticks = 0;
+                            }
+                            else if (ticks > 60)
+                            {
+                                Log("识别超时：" + dialog.StatusText.Text);
+                                stage = 9;
+                            }
+                            break;
+                        case 2:
+                            if (dialog.ImportedSourceId is { Length: > 0 } importedId)
+                            {
+                                Log("导入成功 id=" + importedId);
+                                Log("连接=" + dialog.ImportConnected);
+                                Log("结果=" + dialog.ResultMessage);
+                                stage = 8;
+                            }
+                            else if (ticks > 75)
+                            {
+                                Log("导入超时：" + dialog.StatusText.Text);
+                                stage = 9;
+                            }
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("异常：" + ex.Message);
+                    stage = 9;
+                }
+
+                if (stage >= 8)
+                {
+                    timer.Stop();
+                    if (dialog.IsVisible)
+                    {
+                        dialog.Close();
+                    }
+                }
+            };
+            timer.Start();
+            dialog.ShowDialog();
+            var imported = dialog.ImportedSourceId;
+            var persisted = imported is { Length: > 0 } &&
+                            AppServices.Instance.Settings.Sources.Any(source => source.Id == imported);
+            Log("设置已保存=" + persisted);
+            Log("RESULT=" + (persisted ? "import-ok" : "import-failed"));
+            Application.Current.Shutdown(persisted ? 0 : 1);
+            return;
+        }
+
         // --dialog-shot <目录>：把深色确认框单独渲染一张，检查它和页面是不是一套。
         if (ArgumentAfter("--dialog-shot") is { Length: > 0 } dialogDir)
         {
@@ -4487,18 +4575,6 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var selectedSource = settings.Sources.FirstOrDefault(source => source.Id == id);
-        if (selectedSource?.Kind == "custom")
-        {
-            settings.LastSourceId = id;
-            settings.Save();
-            Trace.Write("open custom live id=" + id);
-            SelectHomeNav();
-            ContentFrame.Navigate(new Views.CustomLivePage(id));
-            RefreshSourceNav(id);
-            return;
-        }
-
         // 已经在看这个源了：也许停在「收藏」或库内网格，回到媒体首页就行。
         if (settings.LastSourceId == id && ContentFrame.Content is LibrariesPage page)
         {
@@ -4522,14 +4598,17 @@ public partial class MainWindow : FluentWindow
         RefreshSourceNav(id);
     }
 
-    /// <summary>自定义源没有直播频道时，回到该源的普通媒体首页。</summary>
-    public void OpenLibrariesSource(string id)
+    internal void OpenLiveSource(LibrariesPage origin, string id)
     {
-        var settings = AppServices.Instance.Settings;
-        settings.LastSourceId = id;
-        settings.Save();
-        SelectHomeNav();
-        ContentFrame.Navigate(CreateLibrariesPage());
+        if (ContentFrame.Content != origin || AppServices.Instance.Settings.LastSourceId != id) return;
+        var live = new CustomLivePage(id);
+        void SkipRedirect(object sender, NavigationEventArgs args)
+        {
+            ContentFrame.Navigated -= SkipRedirect;
+            if (args.Content == live && ContentFrame.CanGoBack) ContentFrame.RemoveBackEntry();
+        }
+        ContentFrame.Navigated += SkipRedirect;
+        if (!ContentFrame.Navigate(live)) ContentFrame.Navigated -= SkipRedirect;
         RefreshSourceNav(id);
     }
 

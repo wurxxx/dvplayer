@@ -34,6 +34,39 @@ pub const MAX_REQUEST_HEADERS: usize = 64;
 pub const MAX_HEADER_VALUE: usize = 8 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Debug)]
+pub struct HttpFixture {
+    method: String,
+    url: String,
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl HttpFixture {
+    /// 作者离线测试用的终端响应。只匹配方法和规范化 URL，绝不回退真实网络。
+    pub fn new(
+        method: &str,
+        url: &str,
+        status: u16,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
+    ) -> Result<Self> {
+        let method = method.trim().to_ascii_uppercase();
+        if !matches!(method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH") {
+            return Err(url_error("固定响应方法无效"));
+        }
+        if !(100..=599).contains(&status) {
+            return Err(url_error("固定响应状态码无效"));
+        }
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(url_error("固定响应超过字节上限"));
+        }
+        validate_fixture_headers(&headers)?;
+        Ok(Self { method, url: fixture_url(url)?, status, headers, body })
+    }
+}
+
 #[derive(Clone)]
 pub struct NetworkPolicy {
     pub allow_http: bool,
@@ -46,6 +79,8 @@ pub struct NetworkPolicy {
     /// 初始目标仍必须命中 `hosts`，且每跳继续做协议/私网/回环检查。
     allow_public_redirects: bool,
     proxy: String,
+    /// 仅作者工具使用；Some（包括空表）表示完全离线的固定响应模式。
+    fixtures: Option<Arc<Vec<HttpFixture>>>,
     #[cfg(test)]
     pub(crate) allow_loopback: bool,
     #[cfg(test)]
@@ -76,6 +111,7 @@ impl NetworkPolicy {
             allow_public_hosts: false,
             allow_public_redirects: false,
             proxy,
+            fixtures: None,
             #[cfg(test)]
             allow_loopback: false,
             #[cfg(test)]
@@ -97,6 +133,7 @@ impl NetworkPolicy {
             allow_public_hosts: false,
             allow_public_redirects: false,
             proxy: String::new(),
+            fixtures: None,
             allow_loopback: true,
             allow_any_host: true,
         }
@@ -109,6 +146,12 @@ impl NetworkPolicy {
 
     pub fn with_public_redirects(mut self) -> Self {
         self.allow_public_redirects = true;
+        self
+    }
+
+    /// 切换到作者离线测试运输层。未命中固定响应会明确失败，不会访问 DNS 或网络。
+    pub fn with_fixtures(mut self, fixtures: Vec<HttpFixture>) -> Self {
+        self.fixtures = Some(Arc::new(fixtures));
         self
     }
 
@@ -417,11 +460,14 @@ pub fn send(ctx: &RequestContext<'_>, spec: &HttpRequestSpec) -> Result<HttpResp
     for (name, value) in &spec.headers {
         validate_header(name, value)?;
     }
+    let max_bytes = spec.max_bytes.clamp(1, MAX_MEDIA_BYTES);
+    if let Some(fixtures) = &ctx.policy.fixtures {
+        return send_fixture(ctx, spec, &method, fixtures.as_slice(), max_bytes);
+    }
     let mut url = authorize_url(ctx.policy, &spec.url)?;
     let mut current_method = method.clone();
     let mut current_body = spec.body.clone();
     let mut current_headers = spec.headers.clone();
-    let max_bytes = spec.max_bytes.clamp(1, MAX_MEDIA_BYTES);
     let timeout = spec.timeout.min(DEFAULT_TIMEOUT).max(Duration::from_millis(1));
 
     for hop in 0..=MAX_REDIRECTS {
@@ -501,6 +547,71 @@ pub fn send(ctx: &RequestContext<'_>, spec: &HttpRequestSpec) -> Result<HttpResp
         code: "NETWORK".into(),
         message: "重定向次数超过 5 跳".into(),
         retryable: false,
+    })
+}
+
+fn fixture_url(raw: &str) -> Result<String> {
+    if raw.trim().is_empty() || raw.len() > 16 * 1024 {
+        return Err(url_error("固定响应 URL 为空或过长"));
+    }
+    let parsed = Url::parse(raw.trim()).map_err(|_| url_error("固定响应 URL 格式无效"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || parsed.username() != ""
+        || parsed.password().is_some()
+    {
+        return Err(url_error("固定响应 URL 无效"));
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_fixture_headers(headers: &BTreeMap<String, String>) -> Result<()> {
+    if headers.len() > MAX_REQUEST_HEADERS {
+        return Err(url_error("固定响应头数量过多"));
+    }
+    for (name, value) in headers {
+        if name.is_empty()
+            || name.len() > 64
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || value.len() > MAX_HEADER_VALUE
+            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        {
+            return Err(url_error("固定响应头无效"));
+        }
+    }
+    Ok(())
+}
+
+fn send_fixture(
+    ctx: &RequestContext<'_>,
+    spec: &HttpRequestSpec,
+    method: &str,
+    fixtures: &[HttpFixture],
+    max_bytes: usize,
+) -> Result<HttpResponse> {
+    check_cancel(ctx)?;
+    let url = fixture_url(&spec.url)?;
+    let Some(fixture) = fixtures.iter().find(|fixture| {
+        fixture.method.as_str() == method && fixture.url.as_str() == url.as_str()
+    }) else {
+        return Err(MediaError::Custom {
+            code: "FIXTURE_MISS".into(),
+            message: "作者测试未命中固定响应，已禁止联网".into(),
+            retryable: false,
+        });
+    };
+    if fixture.body.len() > max_bytes {
+        return Err(MediaError::Custom {
+            code: "RESPONSE_TOO_LARGE".into(),
+            message: format!("响应超过上限（{} 字节）", max_bytes),
+            retryable: false,
+        });
+    }
+    Ok(HttpResponse {
+        status: fixture.status,
+        url,
+        headers: fixture.headers.clone(),
+        body: if method == "HEAD" { Vec::new() } else { fixture.body.clone() },
     })
 }
 
@@ -639,7 +750,7 @@ fn is_sensitive_header(name: &str) -> bool {
     )
 }
 
-fn check_cancel(ctx: &RequestContext<'_>) -> Result<()> {
+pub(super) fn check_cancel(ctx: &RequestContext<'_>) -> Result<()> {
     if ctx.cancel.is_cancelled() {
         return Err(cancelled_error());
     }
@@ -970,5 +1081,40 @@ mod tests {
         let err = send(&ctx, &spec).unwrap_err();
         assert_eq!(err.to_string(), "响应超过上限（5 字节）");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn author_fixtures_never_fall_back_to_network() {
+        let fixture = HttpFixture::new(
+            "GET",
+            "http://127.0.0.1:9/api",
+            200,
+            BTreeMap::new(),
+            b"ok".to_vec(),
+        )
+        .unwrap();
+        let policy = policy(&[], false).with_fixtures(vec![fixture]);
+        let cancel = CancelToken::new();
+        let ctx = RequestContext {
+            policy: &policy,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: "http://127.0.0.1:9/api".into(),
+            headers: vec![],
+            body: None,
+            timeout: Duration::from_secs(1),
+            max_bytes: 1024,
+        };
+        assert_eq!(send(&ctx, &spec).unwrap().body, b"ok");
+
+        let missing = HttpRequestSpec {
+            url: "http://127.0.0.1:9/missing".into(),
+            ..spec
+        };
+        let error = send(&ctx, &missing).unwrap_err();
+        assert!(matches!(error, MediaError::Custom { code, .. } if code == "FIXTURE_MISS"));
     }
 }

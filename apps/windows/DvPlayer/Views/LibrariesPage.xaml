@@ -104,7 +104,7 @@
         <TextBlock Text="{Binding Title}" FontSize="12.5" Margin="2,7,0,1"
                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"
                    Visibility="{Binding TitleVisibility}" />
-        <!-- 来源副标题：只有重名的库才有字，空串也占住这一行高度。 -->
+        <!-- 重名时显示来源，有确切总数时显示条数。 -->
         <TextBlock Text="{Binding SourceLabel}" FontSize="10.5" Margin="2,1,0,0" MinHeight="14"
                    Foreground="{DynamicResource FaintBrush}" TextTrimming="CharacterEllipsis" />
       </StackPanel>
@@ -151,7 +151,7 @@
         <TextBlock Text="{Binding Title}" FontSize="12.5" Margin="2,7,0,1"
                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"
                    Visibility="{Binding TitleVisibility}" />
-        <!-- 来源副标题：只有重名的库才有字，空串也占住这一行高度。 -->
+        <!-- 重名时显示来源，有确切总数时显示条数。 -->
         <TextBlock Text="{Binding SourceLabel}" FontSize="10.5" Margin="2,1,0,0" MinHeight="14"
                    Foreground="{DynamicResource FaintBrush}" TextTrimming="CharacterEllipsis" />
       </StackPanel>
@@ -323,11 +323,9 @@
     <!-- 每个媒体库一行：标题 + 右侧数量 + 横向海报 + 箭头 -->
     <DataTemplate x:Key="SectionTemplate">
       <StackPanel Margin="0,0,0,24">
-        <Grid Margin="0,0,0,11">
-          <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" FontSize="16"
-                     VerticalAlignment="Center" />
-
-          <Button Tag="{Binding Id}" Click="OnSectionMoreClick" Cursor="Hand"
+        <DockPanel Margin="0,0,0,11">
+          <Button DockPanel.Dock="Right" Tag="{Binding MoreAction}" Visibility="{Binding MoreVisibility}"
+                  Click="OnSectionMoreClick" Cursor="Hand"
                   HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="查看全部">
             <Button.Template>
               <ControlTemplate TargetType="Button">
@@ -341,15 +339,14 @@
                 </ControlTemplate.Triggers>
               </ControlTemplate>
             </Button.Template>
-            <StackPanel Orientation="Horizontal">
-              <TextBlock Text="{Binding CountLabel}" FontSize="14"
-                         Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-              <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="14"
-                         Foreground="{DynamicResource FaintBrush}" Margin="5,0,0,0"
-                         VerticalAlignment="Center" />
-            </StackPanel>
+            <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="14"
+                       Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center" />
           </Button>
-        </Grid>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding CountLabel}" FontSize="14"
+                     Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" FontSize="16"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        </DockPanel>
 
         <Grid>
           <controls:HorizontalRow>
@@ -957,6 +954,7 @@
       </Border>
 
       <StackPanel Grid.Row="3" Margin="0,6,0,0">
+        <StackPanel x:Name="CustomFiltersPanel" Visibility="Collapsed" Margin="0,0,0,6" />
         <StackPanel x:Name="Breadcrumb" Orientation="Horizontal" Visibility="Collapsed"
                     Margin="0,0,0,10">
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="12,6"

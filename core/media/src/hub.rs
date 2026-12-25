@@ -329,6 +329,16 @@ struct QualifiedLibrary {
     library: MediaLibrary,
 }
 
+impl QualifiedLibrary {
+    fn into_library(self) -> MediaLibrary {
+        let Self { entry_id, mut library } = self;
+        library.id = qualify(&entry_id, &library.id);
+        library.poster_path = qualify_opt(&entry_id, library.poster_path.take());
+        library.source_id = entry_id;
+        library
+    }
+}
+
 /// 测一次已登录源的网络延迟：先预热建立连接，再计时一次请求。
 ///
 /// 只测走 HTTP 的源（本地目录没有「延迟」）；3 秒超时、拿不到响应就返回 None。
@@ -588,7 +598,7 @@ impl MediaHub {
     /// 烙进生成的海报墙封面。是否标来源由 UI 按当前可见范围决定（重名时
     /// 卡片下方另起一行显示服务器名）。
     pub fn libraries(&self) -> Result<Vec<MediaLibrary>> {
-        let mut list = self.collect(
+        let list = self.collect(
             |entry| entry.source.libraries(),
             |entry, library| QualifiedLibrary {
                 entry_id: entry.id.clone(),
@@ -596,16 +606,83 @@ impl MediaHub {
             },
         )?;
 
-        Ok(list
-            .drain(..)
-            .map(|QualifiedLibrary { entry_id, mut library }| {
-                library.id = qualify(&entry_id, &library.id);
-                // 聚合层的「源」是入口 id，与设置页的 Connections 对齐。
-                library.source_id = entry_id;
-                library.poster_path = qualify_opt(&library.source_id, library.poster_path.take());
-                library
-            })
+        Ok(list.into_iter().map(QualifiedLibrary::into_library).collect())
+    }
+
+    /// 切换单个源时不等待其他媒体库，也不吞掉目标源的错误。
+    pub fn source_libraries(&self, source_id: &str) -> Result<Vec<MediaLibrary>> {
+        let entry = self.source_entry(source_id)?;
+        Ok(entry.source.libraries()?.into_iter()
+            .map(|library| QualifiedLibrary { entry_id: entry.id.clone(), library }.into_library())
             .collect())
+    }
+
+    /// 单个已连接源的 v2 首页；栏目与条目 ID 与目录接口同样加上源前缀。
+    /// 源没有首页能力时返回错误，不伪造空首页。
+    pub fn custom_home(&self, source_id: &str) -> Result<crate::models::HomeFeed> {
+        let entry = self.source_entry(source_id)?;
+        let mut feed = entry
+            .source
+            .home_feed()?
+            .ok_or_else(|| MediaError::Custom {
+                code: "UNSUPPORTED".into(),
+                message: format!("媒体源 {source_id} 没有首页能力"),
+                retryable: false,
+            })?;
+        for section in &mut feed.sections {
+            section.id = qualify(&entry.id, &section.id);
+            section.more_id = qualify_opt(&entry.id, section.more_id.take());
+            qualify_items(&entry.id, &mut section.items);
+        }
+        Ok(feed)
+    }
+
+    /// 单个已连接源的 v2 动态筛选定义；选项值不是条目 ID，无需加前缀。
+    pub fn custom_filters(&self, source_id: &str) -> Result<Vec<crate::models::FilterDefinition>> {
+        let entry = self.source_entry(source_id)?;
+        entry
+            .source
+            .filter_definitions()?
+            .ok_or_else(|| MediaError::Custom {
+                code: "UNSUPPORTED".into(),
+                message: format!("媒体源 {source_id} 没有筛选能力"),
+                retryable: false,
+            })
+    }
+
+    /// 按浏览范围及已选条件取筛选定义；scope 必须属于同一个已连接源。
+    pub fn custom_filters_scoped(
+        &self,
+        source_id: &str,
+        scope_id: Option<&str>,
+        query: &ListQuery,
+    ) -> Result<Vec<crate::models::FilterDefinition>> {
+        let entry = self.source_entry(source_id)?;
+        let scope = match scope_id.filter(|scope| !scope.is_empty()) {
+            Some(scope) => {
+                let (scope_entry, raw) = self.route(scope)?;
+                if scope_entry.id != entry.id {
+                    return Err(MediaError::Other("筛选范围不属于该媒体源".into()));
+                }
+                Some(raw)
+            }
+            None => None,
+        };
+        entry
+            .source
+            .filter_definitions_scoped(scope, query)?
+            .ok_or_else(|| MediaError::Custom {
+                code: "UNSUPPORTED".into(),
+                message: format!("媒体源 {source_id} 没有筛选能力"),
+                retryable: false,
+            })
+    }
+
+    fn source_entry(&self, source_id: &str) -> Result<&Entry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == source_id)
+            .ok_or_else(|| MediaError::Other(format!("没有这个媒体源：{source_id}")))
     }
 
     pub fn items(
@@ -818,6 +895,7 @@ impl MediaHub {
         detail.backdrop_path = qualify_opt(&entry.id, detail.backdrop_path);
         detail.logo_path = qualify_opt(&entry.id, detail.logo_path);
         detail.play_item_id = qualify_opt(&entry.id, detail.play_item_id);
+        detail.next_item_id = qualify_opt(&entry.id, detail.next_item_id);
         detail.parent_id = qualify_opt(&entry.id, detail.parent_id);
         detail.single_child_id = qualify_opt(&entry.id, detail.single_child_id);
 
@@ -993,7 +1071,7 @@ impl MediaHub {
             total,
             page,
             page_size,
-            has_more: None,
+            has_more: None, next_cursor: None, meta: None,
         })
     }
 
@@ -1087,6 +1165,7 @@ impl MediaHub {
                     detail.backdrop_path = qualify_opt(&entry.id, detail.backdrop_path);
                     detail.logo_path = qualify_opt(&entry.id, detail.logo_path);
                     detail.play_item_id = qualify_opt(&entry.id, detail.play_item_id);
+                    detail.next_item_id = qualify_opt(&entry.id, detail.next_item_id);
                     detail.parent_id = qualify_opt(&entry.id, detail.parent_id);
                     detail.single_child_id = qualify_opt(&entry.id, detail.single_child_id);
                     detail
@@ -1492,9 +1571,9 @@ fn preferred(candidate: &Candidate, existing: &Candidate) -> bool {
 /// 条目层级：剧 / 电影 > 季 > 集 / 视频。同一个源同时给剧和它的季时留剧。
 fn kind_rank(kind: MediaKind) -> u8 {
     match kind {
-        MediaKind::Series | MediaKind::Movie => 3,
+        MediaKind::Series | MediaKind::Movie | MediaKind::Collection => 3,
         MediaKind::Season => 2,
-        MediaKind::Episode | MediaKind::Video => 1,
+        MediaKind::Episode | MediaKind::Video | MediaKind::Channel | MediaKind::Programme => 1,
         _ => 0,
     }
 }
@@ -1592,7 +1671,11 @@ impl Group {
 fn is_playable_kind(kind: MediaKind) -> bool {
     matches!(
         kind,
-        MediaKind::Movie | MediaKind::Series | MediaKind::Episode | MediaKind::Video
+        MediaKind::Movie
+            | MediaKind::Series
+            | MediaKind::Episode
+            | MediaKind::Video
+            | MediaKind::Channel
     )
 }
 
@@ -1637,6 +1720,9 @@ mod tests {
         assert!(is_playable_kind(MediaKind::Series));
         assert!(is_playable_kind(MediaKind::Episode));
         assert!(is_playable_kind(MediaKind::Video));
+        assert!(is_playable_kind(MediaKind::Channel));
+        assert!(!is_playable_kind(MediaKind::Collection));
+        assert!(!is_playable_kind(MediaKind::Programme));
         assert!(!is_playable_kind(MediaKind::Folder));
         assert!(!is_playable_kind(MediaKind::Unknown));
         assert!(!is_playable_kind(MediaKind::Season));
@@ -1678,7 +1764,7 @@ mod tests {
                     hit("s", &n.to_string(), "T", kind, None, 0.0)
                 })
                 .collect();
-            Paged { items, total: self.total, page, page_size, has_more: None }
+            Paged { items, total: self.total, page, page_size, has_more: None, next_cursor: None, meta: None }
         }
     }
 
@@ -1698,6 +1784,7 @@ mod tests {
                 title: "影视".into(),
                 source_id: "s".into(),
                 poster_path: None,
+                item_count: None,
                 category: "Movie".into(),
             }])
         }
@@ -1865,7 +1952,7 @@ mod tests {
             self.peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
             std::thread::sleep(std::time::Duration::from_millis(100));
             self.inflight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Paged { items: self.items.clone(), total: self.total, page, page_size, has_more: None })
+            Ok(Paged { items: self.items.clone(), total: self.total, page, page_size, has_more: None, next_cursor: None, meta: None })
         }
     }
 
@@ -2054,6 +2141,130 @@ mod tests {
     }
 
     #[test]
+    fn custom_home_qualifies_ids_and_missing_capability_is_an_error() {
+        struct HomeStub(bool);
+        impl MediaSource for HomeStub {
+            fn kind(&self) -> &'static str { "custom" }
+            fn name(&self) -> &str { "stub" }
+            fn login(&mut self) -> Result<()> { Ok(()) }
+            fn libraries(&self) -> Result<Vec<MediaLibrary>> { Ok(Vec::new()) }
+            fn items(&self, _library_id: &str, page: i32, page_size: i32, _query: &ListQuery) -> Result<Paged<MediaItem>> {
+                Ok(Paged::empty(page, page_size))
+            }
+            fn children(&self, _parent_id: &str, page: i32, page_size: i32, _query: &ListQuery) -> Result<Paged<MediaItem>> {
+                Ok(Paged::empty(page, page_size))
+            }
+            fn search(&self, _query: &str) -> Result<Vec<MediaItem>> { Ok(Vec::new()) }
+            fn detail(&self, _item_id: &str) -> Result<MediaDetail> { Err(MediaError::Other("stub".into())) }
+            fn records(&self) -> Result<Vec<PlayRecord>> { Ok(Vec::new()) }
+            fn report_progress(&self, _item_id: &str, _position: i64, _duration: i64) -> Result<()> { Ok(()) }
+            fn play_source(&self, _item_id: &str) -> Result<PlaySource> { Err(MediaError::Other("stub".into())) }
+            fn image_source(&self, _path: &str) -> Result<ImageSource> { Err(MediaError::Other("stub".into())) }
+            fn home_feed(&self) -> Result<Option<crate::models::HomeFeed>> {
+                if !self.0 {
+                    return Ok(None);
+                }
+                Ok(Some(crate::models::HomeFeed {
+                    sections: vec![crate::models::HomeSection {
+                        id: "row".into(),
+                        title: "推荐".into(),
+                        kind: String::new(),
+                        more_id: Some("more".into()),
+                        more_target: Some("list".into()),
+                        item_count: Some(10),
+                        items: vec![MediaItem {
+                            id: "m1".into(),
+                            title: "影片".into(),
+                            parent_id: Some("p1".into()),
+                            group_key: Some("series".into()),
+                            ..MediaItem::default()
+                        }],
+                    }],
+                }))
+            }
+            fn filter_definitions(&self) -> Result<Option<Vec<crate::models::FilterDefinition>>> {
+                if !self.0 {
+                    return Ok(None);
+                }
+                Ok(Some(vec![crate::models::FilterDefinition {
+                    key: "genre".into(),
+                    label: "题材".into(),
+                    kind: "select".into(),
+                    options: vec![crate::models::FilterOption {
+                        value: "drama".into(),
+                        label: "剧情".into(),
+                    }],
+                    depends_on: None,
+                }]))
+            }
+            fn filter_definitions_scoped(
+                &self,
+                scope_id: Option<&str>,
+                query: &ListQuery,
+            ) -> Result<Option<Vec<crate::models::FilterDefinition>>> {
+                if !self.0 {
+                    return Ok(None);
+                }
+                if scope_id.is_none() {
+                    return self.filter_definitions();
+                }
+                assert_eq!(scope_id, Some("row"));
+                assert_eq!(
+                    query.filters.get("genre").and_then(|value| value.as_str()),
+                    Some("drama")
+                );
+                Ok(Some(vec![crate::models::FilterDefinition {
+                    key: "scoped".into(),
+                    label: "范围筛选".into(),
+                    kind: "select".into(),
+                    options: vec![],
+                    depends_on: None,
+                }]))
+            }
+        }
+
+        let mut hub = MediaHub::new();
+        hub.push_source("custom-1", Box::new(HomeStub(true)));
+        hub.push_source("plain-1", Box::new(HomeStub(false)));
+
+        let feed = hub.custom_home("custom-1").unwrap();
+        let section = &feed.sections[0];
+        assert_eq!(section.id, qualify("custom-1", "row"));
+        assert_eq!(section.more_id.as_deref(), Some(qualify("custom-1", "more").as_str()));
+        assert_eq!(section.more_target.as_deref(), Some("list"));
+        assert_eq!(section.item_count, Some(10));
+        let item = &section.items[0];
+        assert_eq!(item.id, qualify("custom-1", "m1"));
+        assert_eq!(item.group_key.as_deref(), Some("series"));
+        assert_eq!(item.source_id, "custom-1");
+        assert_eq!(item.parent_id.as_deref(), Some(qualify("custom-1", "p1").as_str()));
+
+        let filters = hub.custom_filters("custom-1").unwrap();
+        assert_eq!(filters[0].key, "genre");
+        assert_eq!(filters[0].options[0].value, "drama");
+
+        let mut query = ListQuery::default();
+        query.filters.insert("genre".into(), serde_json::json!("drama"));
+        let scope = qualify("custom-1", "row");
+        let scoped = hub.custom_filters_scoped("custom-1", Some(&scope), &query).unwrap();
+        assert_eq!(scoped[0].key, "scoped");
+        let other_scope = qualify("plain-1", "row");
+        assert!(hub.custom_filters_scoped("custom-1", Some(&other_scope), &query).is_err());
+        let unscoped = hub.custom_filters_scoped("custom-1", Some(""), &query).unwrap();
+        assert_eq!(unscoped[0].key, "genre");
+
+        match hub.custom_home("plain-1") {
+            Err(MediaError::Custom { code, .. }) => assert_eq!(code, "UNSUPPORTED"),
+            other => panic!("缺少首页能力必须回 UNSUPPORTED，实际 {other:?}"),
+        }
+        match hub.custom_filters("plain-1") {
+            Err(MediaError::Custom { code, .. }) => assert_eq!(code, "UNSUPPORTED"),
+            other => panic!("缺少筛选能力必须回 UNSUPPORTED，实际 {other:?}"),
+        }
+        assert!(hub.custom_home("missing").is_err());
+    }
+
+    #[test]
     fn content_identity_prefers_tmdb_and_falls_back_to_source_item() {
         struct IdentityStub;
         impl MediaSource for IdentityStub {
@@ -2092,6 +2303,7 @@ mod tests {
                         resolution: None,
                         audio_type: None,
                         color_range: None,
+                        next_item_id: None,
                         play_item_id: Some(item_id.to_owned()),
                         single_child_id: None,
                         parent_id: None,
@@ -2262,6 +2474,7 @@ mod tests {
                 title: "影视".to_string(),
                 source_id: self.tag.to_string(),
                 poster_path: Some("/p.webp".into()),
+                item_count: None,
                 category: "Movie".into(),
             }])
         }
@@ -2278,7 +2491,7 @@ mod tests {
                 total: 1,
                 page,
                 page_size,
-                has_more: None,
+                has_more: None, next_cursor: None, meta: None,
             })
         }
 
@@ -2294,7 +2507,7 @@ mod tests {
                 total: 1,
                 page,
                 page_size,
-                has_more: None,
+                has_more: None, next_cursor: None, meta: None,
             })
         }
 
@@ -2338,6 +2551,7 @@ mod tests {
                 status: None,
                 audio_type: None,
                 color_range: None,
+                next_item_id: Some("4".into()),
                 play_item_id: Some("3".into()),
                 single_child_id: None,
                 parent_id: None,
@@ -2463,6 +2677,7 @@ mod tests {
                 release_date: None,
                 status: None,
                 backdrop_path: None,
+                group_key: None,
                 single_child_id: None,
                 sources: Vec::new(),
             }
@@ -2504,6 +2719,7 @@ mod tests {
             release_date: None,
             status: None,
             backdrop_path: None,
+            group_key: None,
             single_child_id: None,
             sources: Vec::new(),
         }
@@ -2745,6 +2961,102 @@ mod tests {
         assert_eq!(result("deleted")["items"],serde_json::json!([]));
         assert!(!result("deleted")["errors"].as_array().unwrap().is_empty());
     }
+    #[test]
+    fn discovery_cursor_binds_filters_and_forwards_source_cursor() {
+        fn make_page(label: &str, page: i32, page_size: i32, options: &ListQuery) -> Paged<MediaItem> {
+            let genre = options.filters.get("genre").and_then(|value| value.as_str()).unwrap_or("-");
+            let cursor = options.cursor.as_deref().unwrap_or("-");
+            let more = page < 3;
+            Paged {
+                items: vec![MediaItem {
+                    id: format!("{label}-{page}"),
+                    title: format!("{label}|{page}|{genre}|{cursor}"),
+                    kind: MediaKind::Movie,
+                    ..MediaItem::default()
+                }],
+                total: if more { -1 } else { 3 },
+                page,
+                page_size,
+                has_more: Some(more),
+                next_cursor: more.then(|| format!("source-{}", page + 1)),
+                meta: Some(crate::models::SearchMeta {
+                    indexed_count: Some(i64::from(page)),
+                    total_count: Some(3),
+                    indexing: Some(more),
+                    degraded: None,
+                }),
+            }
+        }
+
+        struct CursorStub;
+        impl MediaSource for CursorStub {
+            fn kind(&self) -> &'static str { "custom" }
+            fn name(&self) -> &str { "cursor" }
+            fn login(&mut self) -> Result<()> { Ok(()) }
+            fn libraries(&self) -> Result<Vec<MediaLibrary>> {
+                Ok(vec![MediaLibrary {
+                    id: "lib".into(),
+                    title: "影视".into(),
+                    source_id: "cursor".into(),
+                    poster_path: None,
+                    item_count: None,
+                    category: "Movie".into(),
+                }])
+            }
+            fn items(&self, _library_id: &str, page: i32, page_size: i32, options: &ListQuery) -> Result<Paged<MediaItem>> {
+                Ok(make_page("list", page, page_size, options))
+            }
+            fn search_library(&self, _library_id: &str, query: &str, page: i32, page_size: i32, options: &ListQuery) -> Result<Paged<MediaItem>> {
+                Ok(make_page(query, page, page_size, options))
+            }
+            fn children(&self, _parent_id: &str, page: i32, page_size: i32, _query: &ListQuery) -> Result<Paged<MediaItem>> {
+                Ok(Paged::empty(page, page_size))
+            }
+            fn search(&self, _query: &str) -> Result<Vec<MediaItem>> { Ok(Vec::new()) }
+            fn detail(&self, _item_id: &str) -> Result<MediaDetail> { Err(MediaError::Other("stub".into())) }
+            fn records(&self) -> Result<Vec<PlayRecord>> { Ok(Vec::new()) }
+            fn report_progress(&self, _item_id: &str, _position: i64, _duration: i64) -> Result<()> { Ok(()) }
+            fn play_source(&self, _item_id: &str) -> Result<PlaySource> { Err(MediaError::Other("stub".into())) }
+            fn image_source(&self, _path: &str) -> Result<ImageSource> { Err(MediaError::Other("stub".into())) }
+        }
+
+        let mut hub = MediaHub::new();
+        hub.add_source("cursor", Box::new(CursorStub)).unwrap();
+        let request = |cursor: Option<String>, genre: &str| serde_json::json!({
+            "query": "A",
+            "sources": [],
+            "libraries": ["cursor:lib"],
+            "offset": 0,
+            "limit": 1,
+            "filters": { "genre": genre },
+            "cursor": cursor,
+        });
+        let discover = |payload: serde_json::Value| {
+            serde_json::to_value(hub.discover(&payload.to_string()).unwrap()).unwrap()
+        };
+
+        let first = discover(request(None, "drama"));
+        assert_eq!(first["meta"], serde_json::json!({"indexedCount": 1, "totalCount": 3, "indexing": true}));
+        assert!(first["items"][0]["title"].as_str().unwrap().contains("A|1|drama|-"));
+        let cursor = first["nextCursor"].as_str().expect("第一页应返回聚合游标").to_owned();
+        let second = discover(request(Some(cursor.clone()), "drama"));
+        assert!(second["items"][0]["title"].as_str().unwrap().contains("A|2|drama|source-2"));
+        assert!(second["nextCursor"].as_str().is_some());
+        let last = discover(request(Some(second["nextCursor"].as_str().unwrap().to_owned()), "drama"));
+        assert_eq!(last["meta"], serde_json::json!({"indexedCount": 3, "totalCount": 3, "indexing": false}));
+        assert!(last.get("nextCursor").is_none());
+        assert_eq!(discover(request(Some(cursor.clone()), "drama")), second);
+
+        assert!(hub.discover(&request(Some(cursor.clone()), "comedy").to_string()).is_err());
+        assert!(hub.discover(&serde_json::json!({
+            "query": "A", "sources": ["cursor"], "libraries": [],
+            "offset": 0, "limit": 1, "cursor": cursor,
+        }).to_string()).is_err());
+        let mut mixed = request(Some(first["nextCursor"].as_str().unwrap().to_owned()), "drama");
+        mixed["offset"] = serde_json::json!(1);
+        assert!(hub.discover(&mixed.to_string()).is_err());
+    }
+
     #[test]
     fn item_sources_still_has_the_entry_when_search_misses_it() {
         let hub = hub_with(
@@ -3072,6 +3384,17 @@ mod tests {
     }
 
     #[test]
+    fn scoped_libraries_only_include_selected_entry() {
+        let hub = two_sources();
+        let libs = hub.source_libraries("a").unwrap();
+        assert_eq!(libs.len(), 1);
+        assert_eq!(libs[0].source_id, "a");
+        assert_eq!(libs[0].id, "a:lib-a");
+        assert_eq!(libs[0].poster_path.as_deref(), Some("a:/p.webp"));
+        assert!(hub.source_libraries("missing").is_err());
+    }
+
+    #[test]
     fn duplicate_library_titles_stay_clean() {
         // 两个源都叫「影视」：核心不再拼源名（来源由 UI 决定要不要标），
         // id 仍然带源前缀，按下哪张卡依然不会走错。
@@ -3104,6 +3427,7 @@ mod tests {
         assert_eq!(detail.id, "a:1");
         assert_eq!(detail.poster_path.as_deref(), Some("a:/p.webp"));
         assert_eq!(detail.play_item_id.as_deref(), Some("a:3"));
+        assert_eq!(detail.next_item_id.as_deref(), Some("a:4"));
 
         let play = hub.play_source("b:2").unwrap();
         assert_eq!(play.item_id, "b:2");
@@ -3275,6 +3599,7 @@ mod tests {
                         title: format!("{}-库", self.tag),
                         source_id: self.tag.to_string(),
                         poster_path: None,
+                        item_count: None,
                         category: "Movie".into(),
                     })
                     .collect()),

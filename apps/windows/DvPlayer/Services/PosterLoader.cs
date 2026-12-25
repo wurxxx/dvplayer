@@ -104,6 +104,45 @@ public static class PosterLoader
     /// <summary>0 表示还没跑过，保证每次启动只清一次。</summary>
     private static int _cleanupStarted;
 
+    /// <summary>
+    /// 刚失败的图先冷一会儿（链接过期、站点限流）。滚动、重绘、切回来都会再要
+    /// 同一张，立刻重打只会把站点限速拉得更长。
+    /// </summary>
+    private static readonly Dictionary<string, long> Failed = new();
+
+    private static readonly TimeSpan FailureHold = TimeSpan.FromMinutes(5);
+
+    /// <summary>失败记录上限；过期条目顺手清掉，别让它跟着浏览历史一直涨。</summary>
+    private const int FailureLimit = 512;
+
+    private static void RecordPosterOutcome(string key, bool ok)
+    {
+        lock (Gate)
+        {
+            if (ok)
+            {
+                Failed.Remove(key);
+                return;
+            }
+
+            if (Failed.Count >= FailureLimit)
+            {
+                var now = Environment.TickCount64;
+                foreach (var stale in Failed.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToList())
+                {
+                    Failed.Remove(stale);
+                }
+
+                if (Failed.Count >= FailureLimit)
+                {
+                    Failed.Clear();
+                }
+            }
+
+            Failed[key] = Environment.TickCount64 + (long)FailureHold.TotalMilliseconds;
+        }
+    }
+
     /// <summary>放进内存缓存并按 LRU 淘汰最旧的。</summary>
     private static void Remember(string key, BitmapSource bitmap)
     {
@@ -267,7 +306,23 @@ public static class PosterLoader
                 return running;
             }
 
-            var task = Task.Run(() => LoadCoreAsync(posterPath, key, pixels, core, cacheScope));
+            if (Failed.TryGetValue(key, out var retryAt))
+            {
+                if (retryAt > Environment.TickCount64)
+                {
+                    return Task.FromResult<BitmapSource?>(null);
+                }
+
+                Failed.Remove(key);
+            }
+
+            var task = Task.Run(async () =>
+            {
+                var bitmap = await LoadCoreAsync(posterPath, key, pixels, core, cacheScope)
+                    .ConfigureAwait(false);
+                RecordPosterOutcome(key, bitmap is not null);
+                return bitmap;
+            });
             Pending[key] = task;
             return task;
         }
@@ -299,7 +354,49 @@ public static class PosterLoader
                 .ConfigureAwait(false);
             if (!source.Ok || source.Data is null)
             {
-                Trace.Write($"poster src fail {posterPath} {source.Error}");
+                Trace.Write($"poster src fail {source.Error}");
+                return null;
+            }
+
+            // 核心已按图片域策略下载并解密，返回的是内存里的 data URL。解出来的字节
+            // 按核心 URL 落盘一份：访客图片要先建图片协议会话再 AES 解密，每轮
+            // 首页都重来一遍，用户看到的就是封面一直在转。
+            if (source.Data.Url.StartsWith("data:image/", StringComparison.Ordinal))
+            {
+                var inlineFile = Path.Combine(CacheDir, Hash("inline:" + posterPath) + ".img");
+                var inlineGate = GateFor(inlineFile);
+                byte[]? inlineBytes;
+                await inlineGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (File.Exists(inlineFile))
+                    {
+                        inlineBytes = await File.ReadAllBytesAsync(inlineFile).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var comma = source.Data.Url.IndexOf(',');
+                        if (comma < 0 || source.Data.Url[..comma] is not
+                            ("data:image/jpeg;base64" or "data:image/png;base64" or "data:image/webp;base64")
+                            || source.Data.Url.Length - comma - 1 > 2796204) return null;
+                        inlineBytes = Convert.FromBase64String(source.Data.Url[(comma + 1)..]);
+                        await WriteCacheAsync(inlineFile, inlineBytes).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    inlineGate.Release();
+                }
+
+                var decoded = Decode(inlineBytes, width, 1440);
+                if (decoded is not null)
+                {
+                    Remember(key, decoded);
+                    return decoded;
+                }
+
+                // 半截 / 解不了的缓存删掉，下次重新向核心要。
+                try { File.Delete(inlineFile); } catch (IOException) { }
                 return null;
             }
 

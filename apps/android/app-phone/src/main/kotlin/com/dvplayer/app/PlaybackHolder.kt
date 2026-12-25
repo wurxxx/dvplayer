@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.dvplayer.data.runCatchingNoCancellation
 
 /**
@@ -233,6 +234,20 @@ object PlaybackHolder {
             danmakuEpisodeCount = danmakuEpisodeCount,
             mediaDurationMs = mediaDurationMs,
             notificationTitle = notificationTitle,
+            // 自定义源 / 远程源地址可能带短令牌：重试 / 起播失败自动重试都走
+            // 同一个 hub 重新解析，拿到新地址与请求头再 load。本地文件与原盘跳过。
+            refreshSource = playbackHub?.takeIf {
+                !source.disc &&
+                    source.itemId.isNotBlank() &&
+                    !source.url.startsWith("file:", ignoreCase = true)
+            }?.let { hub ->
+                val itemId = source.itemId
+                {
+                    withContext(Dispatchers.IO) {
+                        runCatchingNoCancellation { hub.playSource(itemId) }.getOrNull()
+                    }
+                }
+            },
         )
         session = created
         closed = false

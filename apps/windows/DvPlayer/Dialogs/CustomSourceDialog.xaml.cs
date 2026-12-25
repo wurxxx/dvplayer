@@ -235,18 +235,48 @@ public partial class CustomSourceDialog : Window
         }
     }
 
+    private static string InitialCustomSourceDirectory()
+    {
+        var last = AppServices.Instance.Settings.LastCustomSourceFolder;
+        if (!string.IsNullOrWhiteSpace(last) && Directory.Exists(last))
+        {
+            return last;
+        }
+
+        var dir = CustomSourceClient.DataDir;
+        return Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    }
+
+    private static void RememberCustomSourceFolder(string filePath)
+    {
+        var folder = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        {
+            return;
+        }
+
+        var settings = AppServices.Instance.Settings;
+        if (string.Equals(settings.LastCustomSourceFolder, folder, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        settings.LastCustomSourceFolder = folder;
+        settings.Save();
+    }
+
     private void OnLocalBrowseClick(object sender, RoutedEventArgs e)
     {
-        var dir = CustomSourceClient.DataDir;
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择自定义源文件",
-            InitialDirectory = Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            InitialDirectory = InitialCustomSourceDirectory(),
             Filter = "自定义源文件|*.js;*.json;*.enc;*.m3u;*.m3u8;*.txt|所有文件|*.*",
             CheckFileExists = true,
         };
         if (dialog.ShowDialog(this) == true)
         {
+            RememberCustomSourceFolder(dialog.FileName);
             LocalSourceRadio.IsChecked = true;
             OnImportModeChanged(this, new RoutedEventArgs());
             LocalPathBox.Text = dialog.FileName;
@@ -549,21 +579,10 @@ public partial class CustomSourceDialog : Window
             AddInfoRow(host, "名称", manifest.DisplayName);
         }
 
-        var format = FormatLabel(manifest.Format);
+        AddInfoRow(host, "格式", FormatLabel(manifest.Format));
         if (manifest.Version.Length > 0)
         {
-            format += " " + manifest.Version;
-        }
-
-        AddInfoRow(host, "格式", format);
-        if (manifest.Permissions.Domains.Count > 0)
-        {
-            AddInfoRow(host, "域名", string.Join("、", manifest.Permissions.Domains));
-        }
-
-        if (manifest.Permissions.Unsupported.Count > 0)
-        {
-            AddInfoRow(host, "不支持", string.Join("；", manifest.Permissions.Unsupported));
+            AddInfoRow(host, "版本", manifest.Version.StartsWith('v') ? manifest.Version : "v" + manifest.Version);
         }
 
         if (manifest.Permissions.Http)
@@ -1983,16 +2002,16 @@ public partial class CustomSourceDialog : Window
 
     private void PickReplaceFile()
     {
-        var dir = CustomSourceClient.DataDir;
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择替换自定义源的文件",
-            InitialDirectory = Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            InitialDirectory = InitialCustomSourceDirectory(),
             Filter = "自定义源文件|*.js;*.json;*.enc;*.m3u;*.m3u8;*.txt|所有文件|*.*",
             CheckFileExists = true,
         };
         if (dialog.ShowDialog(this) == true)
         {
+            RememberCustomSourceFolder(dialog.FileName);
             ReplacePathBox.Text = dialog.FileName;
             UpdateManageControls();
         }

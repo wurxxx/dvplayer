@@ -334,9 +334,11 @@ final class CustomSourceTests: XCTestCase {
     func testPagedHasMoreCompatibility() throws {
         let modern = try decode(Paged<MediaItem>.self, [
             "items": [], "total": -1, "page": 1, "pageSize": 60, "hasMore": true,
+            "nextCursor": "cursor-2",
         ])
         XCTAssertTrue(modern.more)
         XCTAssertNil(modern.knownTotal)
+        XCTAssertEqual(modern.nextCursor, "cursor-2")
 
         let modernLast = try decode(Paged<MediaItem>.self, [
             "items": [], "total": 0, "page": 2, "pageSize": 60, "hasMore": false,
@@ -349,6 +351,7 @@ final class CustomSourceTests: XCTestCase {
         ])
         XCTAssertTrue(legacy.more)
         XCTAssertEqual(legacy.knownTotal, 100)
+        XCTAssertNil(legacy.nextCursor)
 
         let legacyLast = try decode(Paged<MediaItem>.self, [
             "items": [], "total": 100, "page": 2, "pageSize": 60,
@@ -477,5 +480,55 @@ final class CustomSourceTests: XCTestCase {
         let text = try JSONSerialization.data(withJSONObject: value.rawJSON)
         let decoded = try JSONDecoder().decode(CustomJSONValue.self, from: text)
         XCTAssertEqual(decoded, value)
+    }
+
+    // MARK: - 首页栏目 moreTarget 与 scoped 筛选请求的 DTO 兼容
+
+    func testHomeSectionDecodesMoreTarget() throws {
+        let section: HomeSection = try decode(HomeSection.self, [
+            "id": "src:l:hot", "title": "热门", "kind": "section",
+            "moreId": "src:l:hot", "moreTarget": "list", "items": [],
+        ])
+        XCTAssertEqual(section.moreId, "src:l:hot")
+        XCTAssertEqual(section.moreTarget, "list")
+
+        let item: HomeSection = try decode(HomeSection.self, [
+            "id": "src:s:1", "title": "精选", "kind": "section",
+            "moreId": "src:i:abc", "moreTarget": "item", "items": [],
+        ])
+        XCTAssertEqual(item.moreTarget, "item")
+    }
+
+    /// 旧核心没有 moreTarget 字段：必须解码成功且为 nil，由调用方走 legacy 分派。
+    func testHomeSectionDecodesWithoutMoreTarget() throws {
+        let section: HomeSection = try decode(HomeSection.self, [
+            "id": "src:l:hot", "title": "热门", "kind": "section",
+            "moreId": "src:l:hot", "items": [],
+        ])
+        XCTAssertEqual(section.moreId, "src:l:hot")
+        XCTAssertNil(section.moreTarget)
+    }
+
+    /// scoped 筛选请求的 query 是 ListQuery JSON：filters / cursor 等键名必须和
+    /// core 的 serde camelCase 对齐，多选值保持数组编码。
+    func testListQueryEncodesScopedFilterRequest() throws {
+        let query = ListQuery(kinds: ["movie"],
+                              filters: [
+                                  "genre": .string("comedy"),
+                                  "tags": .array([.string("a"), .string("b")]),
+                              ],
+                              cursor: "cur-1")
+        let data = try JSONEncoder().encode(query)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(object?["kinds"] as? [String], ["movie"])
+        XCTAssertEqual(object?["cursor"] as? String, "cur-1")
+        let filters = object?["filters"] as? [String: Any]
+        XCTAssertEqual(filters?["genre"] as? String, "comedy")
+        XCTAssertEqual(filters?["tags"] as? [String], ["a", "b"])
+
+        // 空 query（默认条件）编码后核心按默认 ListQuery 处理，不能出现 null filters。
+        let empty = try JSONEncoder().encode(ListQuery())
+        let emptyObject = try JSONSerialization.jsonObject(with: empty) as? [String: Any]
+        XCTAssertTrue((emptyObject?["filters"] as? [String: Any] ?? [:]).isEmpty)
     }
 }

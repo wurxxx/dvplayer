@@ -20,6 +20,7 @@ import com.dvplayer.player.PlayerEvent
 import com.dvplayer.player.TrackInfo
 import com.dvplayer.player.TrackKind
 import com.dvplayer.player.UserSeekGate
+import com.dvplayer.player.mpvListValue
 import com.dvplayer.player.media3.Media3Player
 import com.dvplayer.player.mpv.MpvPlayer
 import com.dvplayer.data.DvRepoHolder
@@ -60,7 +61,7 @@ import com.dvplayer.data.shouldReportPlayback
  */
 class PlaybackSession(
     context: Context,
-    private val source: PlaySource,
+    private var source: PlaySource,
     /** 当前内核；切内核时整个 session 会被重建。 */
     val engineId: EngineId,
     dvProfile: Int?,
@@ -107,6 +108,13 @@ class PlaybackSession(
      * 规整后的结果），不再是可能为空的裸 source.title。
      */
     val notificationTitle: String = source.title,
+    /**
+     * 重新解析播放地址。null = 不需要刷新（本地文件 / 直播）。
+     *
+     * 自定义源的地址带短命令牌：open() 时那一条在原样复用几分钟后必然
+     * 403/过期，重试必须换新地址。
+     */
+    private val refreshSource: (suspend () -> PlaySource?)? = null,
 ) : AutoCloseable {
 
     private companion object {
@@ -125,6 +133,12 @@ class PlaybackSession(
 
     /** 进度上报的后台 scope；[close] 时取消。 */
     private val reportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 刷新播放地址用主线程 scope；[close] 时取消。 */
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** 正在进行的换址请求；新的一次 reload 开始时先取消旧的，防并发乱序覆盖 source。 */
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     // —— 弹幕（弹弹play → Compose 排版，两个内核共用）——
 
@@ -350,6 +364,9 @@ class PlaybackSession(
     /** 详情页的音轨 / 字幕偏好只在第一次拿到轨道列表时应用。 */
     private var appliedPreferredTracks = false
 
+    /** 起播失败后自动换新地址重试过一次没有；用户手动重试时复位。 */
+    private var autoRetried = false
+
     /** 语言码 / 标题里能不能认出中文。判定逻辑和桌面版共用 [TrackLabels]。 */
     private fun isChinese(language: String?, title: String?): Boolean =
         TrackLabels.isChinese(language, title)
@@ -410,16 +427,7 @@ class PlaybackSession(
             // DV：P5 软解（IPTPQc2 少了 RPU 发绿紫），P7 / P8 硬解，见 MpvPlayer。
             engine.setDolbyVisionProfile(dvProfile)
 
-            if (source.headers.isNotEmpty()) {
-                val fields = source.headers.joinToString(",") { "${it.name}: ${it.value}" }
-                engine.setProperty("http-header-fields", fields)
-            }
-            // ClearKey CENC：临时密钥和独立音轨都必须在 load 前设。
-            engine.setProperty(
-                "demuxer-lavf-o",
-                source.decryptionKey?.takeIf { it.isNotBlank() }?.let { "decryption_key=$it" } ?: "",
-            )
-            engine.setProperty("audio-files", source.audioUrl?.takeIf { it.isNotBlank() } ?: "")
+            applySourceHeaders()
             // 代理必须赶在 load 之前设：mpv 打开流时才读 http-proxy。
             // 只写 127.0.0.1:7890 也认，补成 http://；空串就是直连（新会话默认如此）。
             val address = proxy.trim()
@@ -588,6 +596,13 @@ class PlaybackSession(
      */
     fun retry() {
         if (closed || _error.value == null) return
+        autoRetried = false
+        prepareReload()
+        reload()
+    }
+
+    /** 重新打开前的状态复位：错误、轨道表、续播点与加载态。 */
+    private fun prepareReload() {
         _error.value = null
         appliedPreferredTracks = false
         // loadfile 会重置轨表：sub-add 进去的外挂字幕也跟着没了，
@@ -602,6 +617,50 @@ class PlaybackSession(
             buffering = true,
             started = false,
         )
+    }
+
+    /**
+     * 重新打开播放地址。
+     *
+     * 自定义源的地址带短命令牌（几分钟就过期）：原样复用 [source.url]
+     * 重试会在令牌过期后永远 403。有 [refreshSource] 时先重新解析，拿到新
+     * 地址再 load；解析失败才退回旧地址，至少给出和以前一样的反馈。
+     */
+    private fun applySourceHeaders() {
+        if (engine is MpvPlayer) {
+            val fields = source.headers.joinToString(",") {
+                "${it.name}: ${mpvListValue(it.value)}"
+            }
+            engine.setProperty("http-header-fields", fields)
+            engine.setProperty(
+                "demuxer-lavf-o",
+                source.decryptionKey?.takeIf { it.isNotBlank() }?.let { "decryption_key=$it" } ?: "",
+            )
+            engine.setProperty("audio-files", source.audioUrl?.takeIf { it.isNotBlank() } ?: "")
+        } else if (engine is Media3Player) {
+            engine.setHttpHeaders(media3AuthHeaders(source.headers))
+        }
+    }
+
+    private fun reload() {
+        val refresh = refreshSource
+        if (refresh == null) {
+            loadCurrent()
+            return
+        }
+        refreshJob?.cancel()
+        refreshJob = refreshScope.launch {
+            val fresh = runCatchingNoCancellation { refresh() }.getOrNull()
+            if (closed) return@launch
+            if (fresh != null) {
+                source = fresh
+                applySourceHeaders()
+            }
+            loadCurrent()
+        }
+    }
+
+    private fun loadCurrent() {
         engine.load(source.url)
         engine.play()
         // 重开后内核的轨道被清空，弹幕要重挂（用内存里的弹幕，不重新联网）。
@@ -959,6 +1018,7 @@ class PlaybackSession(
             // 调用方（PlaybackHolder.close）的 runCatching 会吞掉异常，但若不放在
             // finally 里，内核和音频焦点会残留，后台继续出声（见 PiP 关窗音频泄漏）。
             reportScope.cancel()
+            refreshScope.cancel()
             danmakuScope.cancel()
             // release 万一抛异常（ducked=true 时回调 setVolume、引擎异常态的极窄边界）
             // 也不能挡住下面的 engine.close()——本次修复的主题正是「释放必执行」。
@@ -1257,6 +1317,15 @@ class PlaybackSession(
             is PlayerEvent.Error -> {
                 val reason = describePlaybackError(event.message)
                 Log.w(TAG, "播放失败：$reason")
+                // 自定义源的短令牌在起播耗尽时就是一次可以避免的失败：换新地址
+                // 再试一次，别让用户先看到错误层再手点「重试」。
+                if (!autoRetried && refreshSource != null && _error.value == null) {
+                    autoRetried = true
+                    Log.i(TAG, "起播失败，换新地址自动重试一次")
+                    prepareReload()
+                    reload()
+                    return
+                }
                 // 只留第一条：重试过程中内核可能连报好几条。
                 if (_error.value == null) {
                     _error.value = reason

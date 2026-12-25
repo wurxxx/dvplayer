@@ -580,6 +580,7 @@ public partial class SourcesPage : Page
     /// <summary>拖动排序：像手机桌面一样实时挤开同组卡片，松手后保存顺序。</summary>
     private Point _sourceDragStart;
     private readonly Dictionary<string, ImageSource> _customIcons = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CustomManifest> _customManifests = new(StringComparer.Ordinal);
     private SourceCard? _sourceDragCard;
     private bool _sourceDragging;
     private FrameworkElement? _dragSourceCardVisual;
@@ -1104,6 +1105,18 @@ public partial class SourcesPage : Page
         "fnos", "feiniu", "emby", "jellyfin", "plex",
     };
 
+    private static string BuildCustomSubtitle(CustomManifest manifest, SourceConnection? connection)
+    {
+        if (!string.IsNullOrWhiteSpace(manifest.Version))
+        {
+            var ver = manifest.Version.Trim();
+            return ver.StartsWith('v') ? ver : "v" + ver;
+        }
+        return "自定义源";
+    }
+
+    private static string? BuildCustomMeta(CustomManifest? manifest, SourceConnection? connection) => null;
+
     /// <summary>「媒体服务器」分组：HTTP 服务器与自定义源（自定义源不走线路 / 统计）。</summary>
     private static readonly HashSet<string> MediaKinds = new(StringComparer.Ordinal)
     {
@@ -1126,11 +1139,17 @@ public partial class SourcesPage : Page
                 : ShortAddress(source.Base);
         var profile = _profiles.TryGetValue(source.Id, out var cachedProfile) && cachedProfile.Owner == source
             ? cachedProfile.Profile : null;
+        var customManifest = isCustom && _customManifests.TryGetValue(source.Base, out var manifest) ? manifest : null;
+        var customSubtitle = customManifest is null
+            ? "自定义源"
+            : BuildCustomSubtitle(customManifest, connection);
         var subtitle = http ? lineName
-            : isCustom ? "自定义源"
+            : isCustom ? customSubtitle
             : profile is { Account.Length: > 0 } ? profile.Account : AddressSummary(source);
 
-        var countsText = _stats.TryGetValue(source.Id, out var counts) ? counts.DisplayText : null;
+        var countsText = _stats.TryGetValue(source.Id, out var counts) ? counts.DisplayText
+            : isCustom ? BuildCustomMeta(customManifest, connection)
+            : null;
         string? hint = null;
         if (connection is { Connecting: true })
         {
@@ -1157,8 +1176,8 @@ public partial class SourcesPage : Page
             Capacity = profile?.Capacity ?? "",
             Fraction = profile?.Fraction ?? 0,
             ScrapeVisibility = source.Kind == "strm" ? Visibility.Visible : Visibility.Collapsed,
-            Base = isCustom ? "自定义源" : subtitle,
-            BaseTip = http ? source.Base : isCustom ? "本机导入的自定义源" : subtitle,
+            Base = isCustom ? customSubtitle : subtitle,
+            BaseTip = http ? source.Base : isCustom ? customSubtitle : subtitle,
             BaseVisibility = hasLines ? Visibility.Collapsed : Visibility.Visible,
             LineChipVisibility = hasLines ? Visibility.Visible : Visibility.Collapsed,
             LineChipText = lineName,
@@ -1203,8 +1222,13 @@ public partial class SourcesPage : Page
         if (customAssets.Ok && customAssets.Data is { Count: > 0 } assets)
         {
             var icons = new Dictionary<string, ImageSource>(StringComparer.Ordinal);
+            var manifests = new Dictionary<string, CustomManifest>(StringComparer.Ordinal);
             foreach (var asset in assets)
             {
+                if (!string.IsNullOrWhiteSpace(asset.AssetId))
+                {
+                    manifests[asset.AssetId] = asset;
+                }
                 if (string.IsNullOrWhiteSpace(asset.IconPng)) continue;
                 try
                 {
@@ -1225,6 +1249,8 @@ public partial class SourcesPage : Page
             }
             _customIcons.Clear();
             foreach (var pair in icons) _customIcons[pair.Key] = pair.Value;
+            _customManifests.Clear();
+            foreach (var pair in manifests) _customManifests[pair.Key] = pair.Value;
             await Dispatcher.InvokeAsync(() =>
             {
                 if (generation == _cardDataGeneration) RefreshSources();

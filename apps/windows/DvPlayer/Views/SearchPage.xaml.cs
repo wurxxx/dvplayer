@@ -21,6 +21,14 @@ public partial class SearchPage : Page
     /// <summary>多个源同时连上时，每次都重搜一遍会把同一个查询打多次；合并成一次。</summary>
     private readonly DispatcherTimer _reconnectDebounce = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
+    /// <summary>源返回 meta.indexing=true 时后台轻步续爬并原地更新进度与结果。</summary>
+    private readonly DispatcherTimer _indexRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+    private const int MaxIndexRefreshAttempts = 30;
+    private int _indexRefreshAttempts;
+    private int? _lastIndexedCount;
+    private bool _indexStalled;
+    private bool _indexRefreshing;
+
     /// <summary>结果卡片：追加时只加新条目，不整块重设 ItemsSource。</summary>
     private readonly ObservableCollection<SearchCard> _cards = new();
 
@@ -31,8 +39,16 @@ public partial class SearchPage : Page
     private int _version;
 
     private int _total;
+    private SearchMetaDto? _meta;
     private bool _more;
+    private string? _nextCursor;
     private bool _loading;
+    /// <summary>
+    /// 数字分页的偏移量：按 limit 递增，不按展示条数。
+    /// 核心按 offset / limit 还原页码；展示条数因跨源合并去重可能不是
+    /// limit 的整数倍，拿它当 offset 会让核心算错页码、重复或跳过条目。
+    /// </summary>
+    private int _offset;
 
     /// <summary>范围条与聚合编辑器共用的库清单；连上源后惰性拉取。</summary>
     private List<ScopeLibrary> _libraries = new();
@@ -49,6 +65,7 @@ public partial class SearchPage : Page
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         _reconnectDebounce.Tick += OnReconnectDebounceTick;
+        _indexRefreshTimer.Tick += OnIndexRefreshTick;
 
         // 上次的查询词：切页回来还在（重启不带，见 AppServices），OnLoaded 会接着搜一次。
         var saved = AppServices.Instance.Settings.SearchKeyword;
@@ -99,6 +116,7 @@ public partial class SearchPage : Page
     {
         AppServices.Instance.ConnectionChanged -= OnConnectionChanged;
         _reconnectDebounce.Stop();
+        StopIndexRefresh();
 
         // 还没等到防抖就切页：把输入框里现在的词也留下。
         SaveKeyword(_query.Trim());
@@ -592,6 +610,13 @@ public partial class SearchPage : Page
             ? $"{_cards.Count} / {_total}"
             : _cards.Count.ToString();
         var text = browsing ? $"浏览 · {count} 个结果" : $"{count} 个结果";
+        if (_meta?.IndexedCount is >= 0)
+        {
+            text += $" · 已索引 {_meta.IndexedCount}";
+            if (_meta.TotalCount is >= 0) text += $" / {_meta.TotalCount}";
+        }
+        if (_meta?.Indexing == true) text += _indexStalled ? " · 索引未完成" : " · 正在更新索引";
+        if (_meta?.Degraded == true) text += " · 搜索结果可能不完整";
         if (errors.Count > 0)
         {
             text += $" · {errors.Count} 个源没响应";
@@ -717,10 +742,16 @@ public partial class SearchPage : Page
         else
         {
             _version++;
+            StopIndexRefresh();
+            _lastIndexedCount = null;
+            _indexStalled = false;
             _loading = false;
             _cards.Clear();
             _total = 0;
+            _meta = null;
             _more = false;
+            _nextCursor = null;
+            _offset = 0;
             LoadMoreButton.Visibility = Visibility.Collapsed;
         }
 
@@ -770,10 +801,11 @@ public partial class SearchPage : Page
                 return;
             }
 
-            var offset = append ? _cards.Count : 0;
+            var cursor = append ? _nextCursor : null;
             var limit = Math.Max(1, settings.PageSize);
+            var offset = append && cursor == null ? _offset : 0;
             var result = await Task.Run(() =>
-                core.Discover(query, plan.Sources, plan.Libraries, offset, limit)).ConfigureAwait(true);
+                core.Discover(query, plan.Sources, plan.Libraries, offset, limit, cursor: cursor)).ConfigureAwait(true);
             if (version != _version)
             {
                 return;
@@ -798,7 +830,12 @@ public partial class SearchPage : Page
             }
 
             _total = data.Total;
+            _meta = data.Meta ?? _meta;
+            _nextCursor = data.NextCursor;
             _more = data.More && mapped.Count > 0;
+            // 游标分页时核心按游标续页，offset 归零；数字分页按 limit 推进，
+            // 保证 offset / limit 始终得到正确的页码。
+            _offset = cursor is not null ? 0 : offset + limit;
 
             if (_cards.Count == 0)
             {
@@ -806,6 +843,10 @@ public partial class SearchPage : Page
                     browsing ? "这个范围里还没有内容" : $"没有找到「{query}」",
                     browsing ? "换个范围，或先在「媒体源」里扫描这个库" : "试试剧名或更短的关键词");
                 SetResultStatus(browsing, errors);
+                if (!append)
+                {
+                    ScheduleIndexRefreshIfNeeded(browsing);
+                }
                 return;
             }
 
@@ -814,6 +855,10 @@ public partial class SearchPage : Page
             LoadMoreButton.Visibility = _more ? Visibility.Visible : Visibility.Collapsed;
             RefreshHistory();
             SetResultStatus(browsing, errors);
+            if (!append)
+            {
+                ScheduleIndexRefreshIfNeeded(browsing);
+            }
 
             await Task.WhenAll(mapped.Select(card => card.ApplyPosterAsync(card.PosterPath)));
         }
@@ -829,6 +874,139 @@ public partial class SearchPage : Page
             if (version == _version)
             {
                 _loading = false;
+            }
+        }
+    }
+
+    private void StopIndexRefresh()
+    {
+        _indexRefreshTimer.Stop();
+        _indexRefreshAttempts = 0;
+        _indexRefreshing = false;
+    }
+
+    private void ScheduleIndexRefreshIfNeeded(bool browsing)
+    {
+        if (browsing || _meta?.Indexing != true || _indexStalled || _indexRefreshing)
+        {
+            _indexRefreshTimer.Stop();
+            return;
+        }
+
+        if (_indexRefreshAttempts >= MaxIndexRefreshAttempts)
+        {
+            _indexRefreshTimer.Stop();
+            _indexStalled = true;
+            SetResultStatus(false, new List<string>());
+            return;
+        }
+
+        _lastIndexedCount = _meta.IndexedCount;
+        _indexRefreshTimer.Stop();
+        _indexRefreshTimer.Start();
+    }
+
+    private async void OnIndexRefreshTick(object? sender, EventArgs e)
+    {
+        _indexRefreshTimer.Stop();
+        if (_loading || _indexRefreshing || _meta?.Indexing != true || _indexStalled)
+        {
+            return;
+        }
+
+        var query = _query.Trim();
+        if (query.Length == 0)
+        {
+            return;
+        }
+
+        var services = AppServices.Instance;
+        var core = services.Core;
+        if (!services.IsConnected || core is null)
+        {
+            return;
+        }
+
+        var version = _version;
+        var prevIndexed = _lastIndexedCount;
+        var settings = services.Settings;
+        var plan = SearchScopes.Resolve(settings);
+        var limit = Math.Max(1, settings.PageSize);
+        _indexRefreshing = true;
+        _indexRefreshAttempts++;
+        try
+        {
+            var result = await Task.Run(() =>
+                core.Discover(query, plan.Sources, plan.Libraries, 0, limit, cursor: null)).ConfigureAwait(true);
+            if (version != _version)
+            {
+                return;
+            }
+
+            if (!result.Ok || result.Data is null)
+            {
+                _indexStalled = true;
+                SetResultStatus(false, new List<string>());
+                return;
+            }
+
+            var data = result.Data;
+            var items = data.Items ?? new List<MediaItemDto>();
+            var errors = data.Errors ?? new List<string>();
+            _meta = data.Meta ?? _meta;
+            _total = data.Total;
+            _nextCursor = data.NextCursor;
+            _more = data.More && items.Count > 0;
+
+            var existingIds = _cards.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            var added = new List<SearchCard>();
+            if (items.Count > 0 && (items.Count != _cards.Count || items.Any(it => !existingIds.Contains(it.Id))))
+            {
+                _cards.Clear();
+                foreach (var item in items)
+                {
+                    var card = CreateCard(item);
+                    _cards.Add(card);
+                    added.Add(card);
+                }
+                EmptyState.Visibility = Visibility.Collapsed;
+                ResultScroll.Visibility = Visibility.Visible;
+                LoadMoreButton.Visibility = _more ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            var nextIndexed = _meta?.IndexedCount;
+            if (_meta?.Indexing == true && prevIndexed is >= 0 && nextIndexed is >= 0 && nextIndexed <= prevIndexed)
+            {
+                _indexStalled = true;
+            }
+            else if (nextIndexed is >= 0 && prevIndexed is >= 0 && nextIndexed > prevIndexed)
+            {
+                _lastIndexedCount = nextIndexed;
+            }
+
+            SetResultStatus(false, errors);
+            if (added.Count > 0)
+            {
+                await Task.WhenAll(added.Select(card => card.ApplyPosterAsync(card.PosterPath)));
+            }
+        }
+        catch
+        {
+            if (version == _version)
+            {
+                _indexStalled = true;
+                SetResultStatus(false, new List<string>());
+            }
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _indexRefreshing = false;
+                if (_meta?.Indexing == true && !_indexStalled)
+                {
+                    ScheduleIndexRefreshIfNeeded(false);
+                }
             }
         }
     }

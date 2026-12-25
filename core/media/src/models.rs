@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 条目形态。各服务器叫法不同，统一到这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,6 +13,9 @@ pub enum MediaKind {
     Season,
     Episode,
     Folder,
+    Collection,
+    Channel,
+    Programme,
     Video,
 }
 
@@ -28,6 +34,9 @@ impl MediaKind {
             "Season" | "season" => Self::Season,
             "Episode" | "episode" => Self::Episode,
             "Directory" | "Folder" | "folder" => Self::Folder,
+            "Collection" | "collection" => Self::Collection,
+            "Channel" | "channel" => Self::Channel,
+            "Programme" | "programme" => Self::Programme,
             "Video" | "video" => Self::Video,
             _ => Self::Unknown,
         }
@@ -45,6 +54,8 @@ pub struct MediaLibrary {
     pub poster_path: Option<String>,
     #[serde(default)]
     pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_count: Option<i64>,
 }
 
 /// 统一媒体条目。图片只存相对路径，由各源决定怎么拼。
@@ -89,6 +100,8 @@ pub struct MediaItem {
     pub last_played: Option<i64>,
 
     // —— 剧集相关（电影/单集留空）——
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
     /// 季号，从 1 开始。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub season_number: Option<i32>,
@@ -129,6 +142,7 @@ impl Default for MediaItem {
     fn default() -> Self {
         Self {
             tmdb_id: None,
+            group_key: None,
             imdb_id: None,
             id: String::new(),
             title: String::new(),
@@ -434,6 +448,7 @@ impl Default for MediaDetail {
             resolution: None,
             audio_type: None,
             color_range: None,
+            next_item_id: None,
             play_item_id: None,
             single_child_id: None,
             parent_id: None,
@@ -495,6 +510,8 @@ pub struct MediaDetail {
     /// 「继续观看」该播哪个条目（剧集里是某一集）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_item_id: Option<String>,
     /// 只有一季时，直接给出季 id，少一次请求。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub single_child_id: Option<String>,
@@ -521,6 +538,19 @@ pub struct MediaDetail {
     pub genres: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SearchMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexed_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paged<T> {
@@ -533,11 +563,16 @@ pub struct Paged<T> {
     /// 自定义源等拿不到总数的适配器用它，避免把首批条数当成总数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
+    /// 自定义源的不透明下一页游标；普通适配器不填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<SearchMeta>,
 }
 
 impl<T> Paged<T> {
     pub fn empty(page: i32, page_size: i32) -> Self {
-        Self { items: Vec::new(), total: 0, page, page_size, has_more: None }
+        Self { items: Vec::new(), total: 0, page, page_size, has_more: None, next_cursor: None, meta: None }
     }
 
     pub fn has_more(&self) -> bool {
@@ -546,6 +581,49 @@ impl<T> Paged<T> {
             None => (self.page as i64) * (self.page_size as i64) < self.total,
         }
     }
+}
+
+/// 自定义源首页的一个栏目。栏目 ID 和更多入口由核心编码，客户端不解析源原始 ID。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HomeSection {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more_id: Option<String>,
+    /// 更多入口的目标类型：list 进网格，item 进详情；旧核心缺字段时客户端回退。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_count: Option<i64>,
+    pub items: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HomeFeed {
+    pub sections: Vec<HomeSection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FilterOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// 自定义源的动态筛选定义；type 保留协议字段名，dependsOn 只记录上游条件 key。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FilterDefinition {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub options: Vec<FilterOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<String>,
 }
 
 /// 列表的筛选与排序参数。界面只传抽象值（`tv` / `movie` / `folder`），
@@ -568,6 +646,12 @@ pub struct ListQuery {
     /// 是否穿过中间层级递归取子项。整部剧一次列出所有集时用。
     #[serde(default)]
     pub recursive: bool,
+    /// 自定义源的动态筛选值；键和值都由源协议定义，普通适配器忽略。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, Value>,
+    /// 可选的不透明分页游标；只有自定义源 v2 使用，普通适配器忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// 一个可筛选的风格。飞牛是 TMDB genre（id 是数字），Emby 直接用名字。
@@ -733,18 +817,37 @@ pub struct Envelope<T> {
     /// 与数字 `code` 分开：老端忽略未知字段，新端可按错误码分支而不解析文案。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// 调用方是否可以按既定预算重试；旧核心不输出该字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
 }
 
 impl<T> Envelope<T> {
     pub fn ok(data: T) -> Self {
-        Self { ok: true, data: Some(data), error: None, code: None, error_code: None }
+        Self { ok: true, data: Some(data), error: None, code: None, error_code: None, retryable: None }
     }
 
     pub fn err(message: impl Into<String>, code: Option<i64>) -> Self {
-        Self { ok: false, data: None, error: Some(message.into()), code, error_code: None }
+        Self { ok: false, data: None, error: Some(message.into()), code, error_code: None, retryable: None }
     }
 
     pub fn err_with_code(message: impl Into<String>, code: Option<i64>, error_code: Option<String>) -> Self {
-        Self { ok: false, data: None, error: Some(message.into()), code, error_code }
+        Self { ok: false, data: None, error: Some(message.into()), code, error_code, retryable: None }
+    }
+
+    pub fn err_with_retryable(
+        message: impl Into<String>,
+        code: Option<i64>,
+        error_code: Option<String>,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(message.into()),
+            code,
+            error_code,
+            retryable: Some(retryable),
+        }
     }
 }

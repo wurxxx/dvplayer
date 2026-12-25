@@ -222,6 +222,34 @@ struct CustomManifestSummary: View {
         }
     }
 
+    private static func domainList(_ domains: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(domains, id: \.self) { domain in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.faint)
+                        .padding(.top, 2)
+                    Text(domain)
+                        .font(.system(size: Tokens.caption))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private static func capabilityList(_ caps: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(Set(caps)).sorted(), id: \.self) { cap in
+                let label = CustomCapabilityLabel.label(cap)
+                Text(label == cap ? cap : "\(label)（\(cap)）")
+                    .font(.system(size: Tokens.caption))
+                    .foregroundStyle(Theme.text)
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if showIdentity {
@@ -249,20 +277,17 @@ struct CustomManifestSummary: View {
 
             if !manifest.permissions.domains.isEmpty {
                 FieldLabel(text: "需要访问的域名")
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(manifest.permissions.domains, id: \.self) { domain in
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "globe")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Theme.faint)
-                                .padding(.top, 2)
-                            Text(domain)
-                                .font(.system(size: Tokens.caption))
-                                .foregroundStyle(Theme.text)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
+                Self.domainList(manifest.permissions.domains)
+            }
+
+            if !manifest.permissions.mediaDomains.isEmpty {
+                FieldLabel(text: "媒体域名")
+                Self.domainList(manifest.permissions.mediaDomains)
+            }
+
+            if !manifest.permissions.imageDomains.isEmpty {
+                FieldLabel(text: "图片域名")
+                Self.domainList(manifest.permissions.imageDomains)
             }
 
             if !manifest.requires.isEmpty || !manifest.permissions.capabilities.isEmpty {
@@ -270,14 +295,12 @@ struct CustomManifestSummary: View {
                     ? manifest.permissions.capabilities
                     : manifest.requires
                 FieldLabel(text: "声明能力")
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(Set(caps)).sorted(), id: \.self) { cap in
-                        let label = CustomCapabilityLabel.label(cap)
-                        Text(label == cap ? cap : "\(label)（\(cap)）")
-                            .font(.system(size: Tokens.caption))
-                            .foregroundStyle(Theme.text)
-                    }
-                }
+                Self.capabilityList(caps)
+            }
+
+            if !manifest.permissions.optionalCapabilities.isEmpty {
+                FieldLabel(text: "可选能力")
+                Self.capabilityList(manifest.permissions.optionalCapabilities)
             }
 
             if !manifest.permissions.unsupported.isEmpty {

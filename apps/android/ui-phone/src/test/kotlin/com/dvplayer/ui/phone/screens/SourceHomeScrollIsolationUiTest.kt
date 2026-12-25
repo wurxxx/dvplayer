@@ -86,8 +86,6 @@ class SourceHomeScrollIsolationUiTest {
 
         override suspend fun records(): List<PlayRecord> = emptyList()
 
-        override suspend fun refreshCounts(sourceId: String) {}
-
         override suspend fun bitmap(
             path: String?,
             targetWidth: Int,
