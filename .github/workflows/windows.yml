@@ -150,9 +150,9 @@ jobs:
           dotnet --version
           (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
 
-      # 自建共享链接 mpv：FFmpeg / libplacebo / libass / libbluray / libdvdnav /
-      # Lua 都编成共享库，mpv.exe 只负责调度。官方静态构建的 mpv.exe 是 116 MB，
-      # 这里整个 mpv\ 目录都比它小得多（ADR-0012）。
+      # 自建共享链接 mpv：FFmpeg / libplacebo / libass / libbluray / libdvdcss /
+      # libdvdnav / Lua 都编成共享库，mpv.exe 只负责调度。官方静态构建的
+      # mpv.exe 是 116 MB，这里整个 mpv\ 目录都比它小得多（ADR-0012）。
       - name: 装 MSYS2 工具链
         uses: msys2/setup-msys2@v2
         with:
@@ -172,7 +172,6 @@ jobs:
             mingw-w64-x86_64-freetype
             mingw-w64-x86_64-harfbuzz
             mingw-w64-x86_64-fribidi
-            mingw-w64-x86_64-libdvdcss
             mingw-w64-x86_64-zlib
             mingw-w64-x86_64-libjpeg-turbo
             mingw-w64-x86_64-dav1d

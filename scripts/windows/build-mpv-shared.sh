@@ -9,6 +9,7 @@
 #   FFmpeg n9.0.2 / libplacebo v7.387.0 / libass 0.17.4 / libbluray 1.5.0 /
 #   libudfread 1.2.0 / mpv 1eb941f（gpu-next render API）。
 # Windows 额外要：
+#   libdvdcss 1.6.0  —— DVD CSS 解密（libdvdread 依赖；MSYS2 mingw64 仓库没有，自建）
 #   libdvdnav 7.0.0  —— 盘内 DVD 菜单（dvdnav://，GPL）
 #   libdovi          —— libplacebo 的 DV 元数据（MSYS2 包）
 #   Lua 5.2.4        —— mpv 的 --script（原盘章节探测用），静态链接
@@ -37,6 +38,7 @@ PLACEBO_TAG=v7.387.0
 LIBASS_VER=0.17.4
 UDFREAD_VER=1.2.0
 BLURAY_VER=1.5.0
+DVDCSS_VER=1.6.0
 DVDREAD_VER=7.0.0
 DVDNAV_VER=7.0.0
 LUA_VER=5.2.4
@@ -108,6 +110,8 @@ ensure_tar libudfread "libudfread-${UDFREAD_VER}.tar.xz" \
   "https://download.videolan.org/pub/videolan/libudfread/libudfread-${UDFREAD_VER}.tar.xz"
 ensure_tar libbluray "libbluray-${BLURAY_VER}.tar.xz" \
   "https://download.videolan.org/pub/videolan/libbluray/${BLURAY_VER}/libbluray-${BLURAY_VER}.tar.xz"
+ensure_tar libdvdcss "libdvdcss-${DVDCSS_VER}.tar.xz" \
+  "https://download.videolan.org/pub/videolan/libdvdcss/${DVDCSS_VER}/libdvdcss-${DVDCSS_VER}.tar.xz"
 ensure_tar libdvdread "libdvdread-${DVDREAD_VER}.tar.xz" \
   "https://download.videolan.org/pub/videolan/libdvdread/${DVDREAD_VER}/libdvdread-${DVDREAD_VER}.tar.xz"
 ensure_tar libdvdnav "libdvdnav-${DVDNAV_VER}.tar.xz" \
@@ -245,6 +249,27 @@ else
     -Denable_tools=false \
     -Denable_examples=false \
     -Denable_docs=false
+  meson compile -C _build
+  meson install -C _build
+fi
+
+# ------------------------------------------------------------- libdvdcss
+# MSYS2 的 mingw64 仓库没有 libdvdcss（1.6.0 起只剩 ucrt64 / clang64 /
+# clangarm64 变体），和下面的 libdvdread / libdvdnav 一样自己编。装出来的
+# libdvdcss.pc 在 $PREFIX 里，供 libdvdread 的 -Dlibdvdcss=enabled 经
+# pkg-config 找到。
+if [ -f "$PREFIX/lib/pkgconfig/libdvdcss.pc" ]; then
+  step "libdvdcss 已安装，跳过"
+else
+  step "libdvdcss $DVDCSS_VER"
+  cd "$SRC/libdvdcss"
+  rm -rf _build
+  meson setup _build . \
+    --prefix="$PREFIX" \
+    --buildtype=release \
+    --default-library=shared \
+    -Denable_docs=false \
+    -Denable_examples=false
   meson compile -C _build
   meson install -C _build
 fi
@@ -437,7 +462,7 @@ FFmpeg $FFMPEG_TAG（shared，只用解码 / 封装，D3D11VA + DXVA2 + SChannel
 libplacebo $PLACEBO_TAG（仅 D3D11，libdovi + lcms2 ICC）
 libass $LIBASS_VER（DirectWrite 字体，不用 fontconfig）
 libbluray $BLURAY_VER + libudfread $UDFREAD_VER（无 BD-J）
-libdvdnav $DVDNAV_VER（GPL，DVD 盘内菜单）
+libdvdcss $DVDCSS_VER + libdvdnav $DVDNAV_VER（GPL，CSS 解密 + 盘内菜单）
 Lua $LUA_VER（静态链接，--script 支持）
 mpv $MPV_COMMIT（gpu-next + d3d11，GPL）
 
