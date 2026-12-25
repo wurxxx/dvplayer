@@ -762,7 +762,14 @@ verify() {
     # 已没有 .symtab，nm 找不到符号会误判——此时 .done 指纹已记录「按同一
     # 配方构建过」，跳过并打一行说明即可。不用 grep -q 管道：set -o pipefail
     # 下 grep 命中提前关管道会让 readelf / nm 吃 SIGPIPE 误判。
-    elf_sections=$("$TOOLCHAIN/bin/llvm-readelf" -S "$so" 2>/dev/null)
+    # 「已 strip」与「工具异常」要分开：readelf 对不可读文件（空文件 / 非
+    # ELF / 不存在）返回非零且输出为空，而可读 ELF 必有节表——所以空输出
+    # 只能是工具 / 文件异常，必须显式失败，不能混进「已 strip」的正常跳过。
+    local rc=0
+    elf_sections=$("$TOOLCHAIN/bin/llvm-readelf" -S "$so" 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$elf_sections" ]; then
+        die "[$ARCH] llvm-readelf 读取 $so 节表失败（退出码 ${rc}，输出为空）：可能是工具异常或文件不可读"
+    fi
     case "$elf_sections" in
         *.symtab*)
             nm_symbols=$("$TOOLCHAIN/bin/llvm-nm" --defined-only "$so" 2>/dev/null)
@@ -773,19 +780,35 @@ verify() {
             printf '  dvdnav 符号已链入\n'
             ;;
         *)
-            printf '  （.so 已 strip，跳过 dvdnav 符号硬查；.done 指纹已记录按此配方构建过）\n'
+            printf '  （.so 已 strip，无符号表，跳过 dvdnav 符号硬查；.done 指纹已记录按此配方构建过）\n'
             ;;
     esac
     # FFmpeg 默认带 -g，静态链进来后 .so 有 29MB 调试信息；先剥掉再校验。
     "$STRIP" --strip-unneeded "$so"
     log "[$ARCH] 校验 $so"
     "$TOOLCHAIN/bin/llvm-readelf" -d "$so" | awk '/NEEDED/ { print "  NEEDED " $NF }'
-    local min_align=999999999
+    # LOAD 段对齐检查。readelf 空输出必须显式失败：旧实现 min_align 初始化为
+    # 大数，readelf 输出为空（工具异常 / 文件不可读）时循环零次、检查静默通过，
+    # 失去把关意义。strip 只移除符号表与调试段、不动 program headers，合法 .so
+    # 必有 LOAD 段，不存在「文件正常但无 LOAD 段可查」的场景，空输出一律报错。
+    local aligns
+    rc=0
+    aligns=$("$TOOLCHAIN/bin/llvm-readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }') || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        die "[$ARCH] llvm-readelf 读取 $so 程序头失败（退出码 ${rc}）：可能是工具异常或文件不可读"
+    fi
+    if [ -z "$aligns" ]; then
+        die "[$ARCH] llvm-readelf 执行成功但 $so 没有解析出任何 LOAD 段：文件不是合法共享库或工具异常"
+    fi
+    local min_align= a v
     while IFS= read -r a; do
         [ -n "$a" ] || continue
         v=$((16#${a#0x}))
-        [ "$v" -lt "$min_align" ] && min_align=$v
-    done < <("$TOOLCHAIN/bin/llvm-readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+        if [ -z "$min_align" ] || [ "$v" -lt "$min_align" ]; then
+            min_align=$v
+        fi
+    done <<<"$aligns"
+    [ -n "$min_align" ] || die "[$ARCH] 未能从 llvm-readelf 输出解析出 LOAD 对齐值（工具异常）"
     # 16KB 页只出现在 64 位 API 35+ 设备；32 位 ARM 永远 4KB 页，v7a 只校 4KB。
     local want=16384
     [ "$ARCH" = "armeabi-v7a" ] && want=4096
