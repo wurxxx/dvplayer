@@ -764,7 +764,7 @@ impl EmbySource {
                         .user_data
                         .as_ref()
                         .and_then(|u| u.last_played_date.as_deref())
-                        .and_then(parse_iso8601_seconds),
+                        .and_then(iso8601_to_unix),
                 })
             })
             .collect())
@@ -1348,7 +1348,7 @@ impl EmbySource {
             resolution: None,
             last_played: user
                 .and_then(|u| u.last_played_date.as_deref())
-                .and_then(parse_iso8601_seconds),
+                .and_then(iso8601_to_unix),
 
             season_number: d.parent_index_number.filter(|v| *v > 0),
             episode_number: d.index_number.filter(|v| *v > 0),
@@ -2180,36 +2180,6 @@ fn is_dv_codec(codec: &str) -> bool {
     )
 }
 
-/// Emby 的时间是 `2024-05-01T12:34:56.0000000Z`，只需要拆到秒。
-fn parse_iso8601_seconds(value: &str) -> Option<i64> {
-    let s = value.trim();
-    if s.len() < 19 {
-        return None;
-    }
-
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: i64 = s.get(5..7)?.parse().ok()?;
-    let day: i64 = s.get(8..10)?.parse().ok()?;
-    let hour: i64 = s.get(11..13)?.parse().ok()?;
-    let minute: i64 = s.get(14..16)?.parse().ok()?;
-    let second: i64 = s.get(17..19)?.parse().ok()?;
-
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    // Howard Hinnant 的 days_from_civil。
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
 /// `PlaySessionId`：32 位十六进制，拿纳秒时间戳凑一个够用的。
 fn new_session_id() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2301,7 +2271,7 @@ mod tests {
         assert_eq!(item.is_watched, Some(true));
         assert_eq!(item.poster_path.as_deref(), Some("abc123/Primary"));
         assert_eq!(item.backdrop_path.as_deref(), Some("abc123/Backdrop/0"));
-        assert_eq!(item.last_played, parse_iso8601_seconds("2026-11-19T12:00:00Z"));
+        assert_eq!(item.last_played, iso8601_to_unix("2026-11-19T12:00:00Z"));
         assert_eq!(item.parent_title.as_deref(), Some("某剧"));
         assert_eq!(dto.series_id.as_deref(), Some("series-9"));
     }
@@ -2603,12 +2573,12 @@ mod tests {
 
     #[test]
     fn ticks_and_dates_split_correctly() {
-        assert_eq!(parse_iso8601_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso8601_to_unix("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(
-            parse_iso8601_seconds("2024-02-29T23:59:59.0000000Z"),
+            iso8601_to_unix("2024-02-29T23:59:59.0000000Z"),
             Some(1_709_251_199)
         );
-        assert_eq!(parse_iso8601_seconds("nope"), None);
+        assert_eq!(iso8601_to_unix("nope"), None);
     }
 
     #[test]
@@ -3252,7 +3222,50 @@ mod tests {
         assert_eq!(records[0].item_id, "movie-1");
         assert_eq!(records[0].position_seconds, 900);
         assert_eq!(records[0].duration_seconds, 7200);
-        assert_eq!(records[0].last_played, parse_iso8601_seconds("2026-12-20T12:00:00Z"));
+        assert_eq!(records[0].last_played, iso8601_to_unix("2026-12-20T12:00:00Z"));
+    }
+
+    /// 回归：服务器把 `LastPlayedDate` 回成带时区偏移的本地时间（如 `+08:00`）时，
+    /// 必须折算回 UTC。此前这一路走忽略偏移的解析，本地时间被当 UTC，得到一个
+    /// 「未来」时间戳；界面把未来时间 clamp 成 0 就显示「刚刚」——哪怕什么都没播。
+    /// 只回纯 UTC（`Z`）的服务器不受影响，所以两台 Emby 会一个显示「刚刚」一个正常。
+    #[test]
+    fn records_last_played_date_with_offset_is_converted_to_utc() {
+        let body = serde_json::json!({
+            "Items": [{
+                "Id": "movie-1",
+                "Name": "某电影",
+                "Type": "Movie",
+                "RunTimeTicks": 72000000000i64,
+                "UserData": {
+                    "PlaybackPositionTicks": 9000000000i64,
+                    "LastPlayedDate": "2026-12-20T20:00:00+08:00"
+                }
+            }],
+            "TotalRecordCount": 1
+        })
+        .to_string();
+        let (address, _rx) = mock_server(vec![("200 OK", body)]);
+
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.user_id = Some("user-1".into());
+        src.auth.set("test-key".into());
+
+        let records = src.records().unwrap();
+        assert_eq!(records.len(), 1);
+        // 2026-12-20T20:00:00+08:00 == 2026-12-20T12:00:00Z：必须等于它的 UTC 形态。
+        assert_eq!(
+            records[0].last_played,
+            iso8601_to_unix("2026-12-20T12:00:00Z"),
+            "带 +08:00 偏移的 LastPlayedDate 应换算成 UTC"
+        );
+        // 不能等于「忽略偏移」的错解（会把本地时间当 UTC，凭空多 8 小时成未来时间）。
+        assert_ne!(
+            records[0].last_played,
+            iso8601_to_unix("2026-12-20T20:00:00Z"),
+            "不能把本地时间当 UTC（否则成未来时间，界面显示「刚刚」）"
+        );
     }
 
     /// token 被同 DeviceId 重登顶掉（服务器只认新 token）后：下一个请求
