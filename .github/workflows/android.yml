@@ -19,7 +19,8 @@ name: Android
 # （player-mpv 的 abiFilters 固定带这两个架构，缺一份 CMake configure 就 FATAL）。
 # 缓存盖两个架构的 prefix：`build/android-mpv/arm64/prefix` 和
 # `build/android-mpv/armeabi-v7a/prefix`（含 .so、头文件与 .done 标记）。
-# key 只跟构建脚本走：改脚本 = 换产物。
+# key 跟构建脚本与 mpv 补丁走：改脚本或补丁 = 换产物（补丁不进 key 的话，
+# 改补丁后缓存精确命中，build-mpv.sh 根本不会被跑，新补丁永远不生效）。
 # 首次运行（缓存未命中）会真的编一遍，之后都直接命中。
 
 on:
@@ -38,6 +39,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'scripts/android/**'
+      - 'patches/mpv/*.patch'
       - 'core/**'
       - '.github/workflows/android.yml'
       - '.github/release-notes-android-phone.md'
@@ -46,6 +48,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'scripts/android/**'
+      - 'patches/mpv/*.patch'
       - 'core/**'
       - '.github/workflows/android.yml'
 
@@ -149,7 +152,7 @@ jobs:
           path: |
             build/android-mpv/arm64/prefix
             build/android-mpv/armeabi-v7a/prefix
-          key: libmpv-${{ runner.os }}-arm64-armeabi-v7a-${{ hashFiles('scripts/android/build-mpv.sh', 'scripts/android/env.sh') }}
+          key: libmpv-${{ runner.os }}-arm64-armeabi-v7a-${{ hashFiles('scripts/android/build-mpv.sh', 'scripts/android/env.sh', 'patches/mpv/*.patch') }}
           restore-keys: |
             libmpv-${{ runner.os }}-arm64-armeabi-v7a-
 
@@ -329,7 +332,7 @@ jobs:
           path: |
             build/android-mpv/arm64/prefix
             build/android-mpv/armeabi-v7a/prefix
-          key: libmpv-${{ runner.os }}-arm64-armeabi-v7a-${{ hashFiles('scripts/android/build-mpv.sh', 'scripts/android/env.sh') }}
+          key: libmpv-${{ runner.os }}-arm64-armeabi-v7a-${{ hashFiles('scripts/android/build-mpv.sh', 'scripts/android/env.sh', 'patches/mpv/*.patch') }}
           restore-keys: |
             libmpv-${{ runner.os }}-arm64-armeabi-v7a-
 

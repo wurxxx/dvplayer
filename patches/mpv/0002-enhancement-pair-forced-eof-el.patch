@@ -1,0 +1,30 @@
+diff -ruN a/filters/f_enhancement_pair.c b/filters/f_enhancement_pair.c
+--- a/filters/f_enhancement_pair.c	2026-11-23 02:02:04.000000000 +0800
++++ b/filters/f_enhancement_pair.c	2026-12-26 17:18:08.471096800 +0800
+@@ -234,6 +234,26 @@
+         talloc_free(f);
+         return NULL;
+     }
++
++    // The EL decoder can come up in a forced-EOF state: every hardware
++    // decoder failed to configure and the software fallback is disabled
++    // (see select_and_set_hwdec() in vd_lavc.c). reinit() still "succeeds"
++    // because a software avctx is opened, but such a decoder can never emit
++    // a frame. Keeping the pair would hold base-layer frames forever waiting
++    // for an enhancement layer that never arrives - and with a limited
++    // number of decoder output buffers that stalls the base layer's decoder
++    // too (dequeueOutputBuffer() never returns). Render the base layer
++    // alone instead, which is what a failed reinit() above already does.
++    bool el_forced_eof = false;
++    mp_decoder_wrapper_control(p->el_dec, VDCTRL_CHECK_FORCED_EOF,
++                               &el_forced_eof);
++    if (el_forced_eof) {
++        MP_WARN(f, "Enhancement-layer decoder unavailable (forced EOF); "
++                "rendering base layer only.\n");
++        talloc_free(f);
++        return NULL;
++    }
++
+     p->el_in = p->el_dec->f->pins[0];
+     mp_pin_set_manual_connection_for(p->el_in, f);
+ 

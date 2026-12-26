@@ -21,6 +21,29 @@ mpv 的 CFLAGS 追加了 `-I$FFMPEG_SRC`（钉版源码树为权威）。换 FFm
 时按下面「教训」一节处理。生成方式：干净 tarball 解压为 `a/`、改动树为
 `b/`（排除 `.tarball` 标记文件），`diff -ruN a b` 输出即补丁。
 
+## 当前补丁：0002-enhancement-pair-forced-eof-el
+
+修 EL 硬解失败 + 软解回退被禁时的起播死锁（RK3528 / Mali-450 / GL ES 2.0
+真机实测的 P7 双轨 MKV 卡死、黑屏、ANR 根因）。机制：vd_lavc 的 fallback
+循环在所有硬解 avcodec_open2 失败且 `software_fallback == INT_MAX`（回退
+被禁）时置 `force_eof`，但**不 return**——软件 avctx 仍被打开，
+`vd_lavc::create` 因 `avctx != NULL` 照常返回解码器，于是
+`mp_enhancement_pair_create` 里的 `mp_decoder_wrapper_reinit` 「成功」。
+pair filter 建起来后扣住 BL 帧等永不出帧的 EL（EL 的 EOF 不会传进
+pair：EL dec_thread 阻塞在 `mp_dispatch_queue_process(INFINITY)`），
+BL 的 MediaCodec 输出缓冲被耗尽，`dequeueOutputBuffer` 永挂。
+
+补丁在 reinit 成功后立即用 `VDCTRL_CHECK_FORCED_EOF` 查询 EL 解码器：
+若已 forced EOF，拆掉 pair（`talloc_free(f)`）返回 NULL，走现成的
+「rendering base layer only」路径（`f_output_chain.c` 对 NULL 的处理：
+释放 wrapper、不加 pair、relink）。BL 4K 本身是完整画面，弃 EL 只渲 BL
+是有效降级（无 HDR 显示设备上可接受；EL 轨携带的 DV RPU 不再镜像到 BL，
+属预期）。
+
+范围说明：只修**创建期** force_eof（本 bug 的场景：reinit 返回时
+force_eof 已置位——`vd_lavc::create` 同步调 reinit）。建对之后 EL 才死
+的运行时场景（pair_process 需要兜底）未处理，复现再单独加。
+
 ## 曾经有过的补丁：0001-view-cametal-layer
 
 早期 mpv 的 `video/out/mac/view.swift` 在 `isOpaque` 里写的是 `layer as? MetalLayer`，
