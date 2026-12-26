@@ -1,0 +1,392 @@
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -21,6 +21,7 @@
+ #include <math.h>
+ #include <stdarg.h>
+ #include <stdbool.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include <libavutil/common.h>
+@@ -166,6 +167,7 @@
+     int lut_3d_size[3];
+ 
+     struct ra_tex *dither_texture;
++    struct ra_tex *dovi_lut;
+ 
+     struct mp_image_params real_image_params;   // configured format
+     struct mp_image_params image_params;        // texture format (mind hwdec case)
+@@ -248,6 +250,11 @@
+     int components;
+     bool use_linear;
+     float user_gamma;
++
++    // Per-frame Dolby Vision BL reshape state (legacy gpu renderer)
++    bool dovi_reshape;
++    const struct pl_dovi_metadata *dovi_meta;
++    struct pl_color_space dovi_src_color;
+ 
+     // pass info / metrics
+     struct pass_info pass_fresh[VO_PASS_PERF_MAX];
+@@ -662,6 +669,7 @@
+         uninit_scaler(p, &p->scaler[n]);
+ 
+     ra_tex_free(p->ra, &p->dither_texture);
++    ra_tex_free(p->ra, &p->dovi_lut);
+ 
+     for (int n = 0; n < 4; n++) {
+         ra_tex_free(p->ra, &p->merge_tex[n]);
+@@ -2549,6 +2557,254 @@
+     copy_image(p, &(int){0}, img);
+ }
+ 
++// Format a component reference into a packed vec3 uniform (dovr_mm<c>_<s>_<n>.<xyz>).
++static void dovi_mm_ref(char out[40], int c, int s, int idx)
++{
++    snprintf(out, 40, "dovr_mm%d_%d_%d.%c", c, s, idx / 3, "xyz"[idx % 3]);
++}
++
++static double dovi_pq_eotf_norm(double v)
++{
++    // SMPTE ST.2084 EOTF returning 0..1 for 0..10000 cd/m^2
++    const double m1 = 0.1593017578125, m2 = 78.84375;
++    const double c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
++    if (v <= 0.0)
++        return 0.0;
++    double p = pow(v, 1.0 / m2);
++    double num = p - c1 > 0.0 ? p - c1 : 0.0;
++    return pow(num / (c2 - c3 * p), 1.0 / m1);
++}
++
++// PQ EOTF LUT: 4096 entries in a 256x16 RGBA8 texture, storing sqrt(EOTF(v))
++// split across R (high 8 bits) and G (low 8 bits). Mali-450 fragment shaders
++// only have mediump (fp16) floats where pow(x, 1/78.84) collapses near 1.0,
++// whereas sampling sqrt(L) and squaring stays accurate to ~0.1% (well below
++// 8-bit SDR output quantization).
++static bool ensure_dovi_lut(struct gl_video *p)
++{
++    if (p->dovi_lut)
++        return true;
++
++    const struct ra_format *fmt = ra_find_unorm_format(p->ra, 1, 4);
++    if (!fmt)
++        return false;
++
++    uint8_t *lut = talloc_array(NULL, uint8_t, 256 * 16 * 4);
++    for (int i = 0; i < 4096; i++) {
++        double v = (i + 0.5) / 4096.0;
++        double s = sqrt(dovi_pq_eotf_norm(v));
++        int q = (int)(s * 65535.0 + 0.5);
++        if (q > 65535)
++            q = 65535;
++        lut[i * 4 + 0] = (q >> 8) & 0xFF;
++        lut[i * 4 + 1] = q & 0xFF;
++        lut[i * 4 + 2] = 0;
++        lut[i * 4 + 3] = 255;
++    }
++
++    struct ra_tex_params params = {
++        .dimensions = 2,
++        .w = 256,
++        .h = 16,
++        .d = 1,
++        .format = fmt,
++        .render_src = true,
++        .src_linear = false,
++        .src_repeat = false,
++        .initial_data = lut,
++    };
++    p->dovi_lut = ra_tex_create(p->ra, &params);
++    talloc_free(lut);
++    return p->dovi_lut != NULL;
++}
++
++// Dolby Vision BL reshape for the legacy "gpu" renderer (GLES 2.0 / GLSL ES 1.00).
++// Mirrors libplacebo's pl_shader_decode_color_ex() for PL_COLOR_SYSTEM_DOLBYVISION:
++//   code / 2^depth -> RPU reshape -> nonlinear matrix/offset -> PQ EOTF (LUT) ->
++//   (dovi_lms2rgb * linear) matrix -> linear BT.2020 RGB normalized to MP_REF_WHITE.
++// Outputs linear light so pass_colormanage() never runs PQ's broken pow() EOTF.
++// All matrix/pivot/coefficient values are uniforms (no shader recompiles when
++// RPU values change, and no non-constant array indexing on GLES 1.00).
++static void pass_dovi_reshape_bl(struct gl_video *p,
++                                 const struct pl_dovi_metadata *dovi)
++{
++    struct gl_shader_cache *sc = p->sc;
++
++    struct pl_color_repr repr = {
++        .sys = PL_COLOR_SYSTEM_DOLBYVISION,
++        .levels = PL_COLOR_LEVELS_FULL,
++        .bits = {0},
++        .dovi = dovi,
++    };
++    // With bits={0} and levels=FULL, pl_color_repr_normalize() returns 1.0, so
++    // tr.mat = dovi->nonlinear and tr.c = -(nonlinear * nonlinear_offset),
++    // exactly as after pl_shader_decode_color_ex's code_scale step.
++    pl_transform3x3 tr = pl_color_repr_decode_ex(&repr, NULL);
++
++    pl_matrix3x3 lms2rgb = {{
++        { 3.06441879f, -2.16597676f,  0.10155818f},
++        {-0.65612108f,  1.78554118f, -0.12943749f},
++        { 0.01736321f, -0.04725154f,  1.03004253f},
++    }};
++    pl_matrix3x3_mul(&lms2rgb, &dovi->linear);
++
++    gl_sc_uniform_mat3(sc, "dovr_cmat", true, &tr.mat.m[0][0]);
++    gl_sc_uniform_vec3(sc, "dovr_cmat_c", tr.c);
++    gl_sc_uniform_mat3(sc, "dovr_lms2rgb", true, &lms2rgb.m[0][0]);
++
++    float lo[3] = {0.0f, 0.0f, 0.0f}, hi[3] = {1.0f, 1.0f, 1.0f};
++    for (int c = 0; c < 3; c++) {
++        int np = MPMIN(dovi->comp[c].num_pivots, 9);
++        if (np >= 1)
++            lo[c] = dovi->comp[c].pivots[0];
++        if (np >= 2)
++            hi[c] = dovi->comp[c].pivots[np - 1];
++    }
++    gl_sc_uniform_vec3(sc, "dovr_lo", lo);
++    gl_sc_uniform_vec3(sc, "dovr_hi", hi);
++    gl_sc_uniform_texture(sc, "dovr_lut", p->dovi_lut);
++
++    static const char *const lin_basis[3] = {"dovr_sig", "dovr_s2", "dovr_s3"};
++    static const char *const cross_basis[3] = {"dovr_sx", "dovr_sx2", "dovr_sx3"};
++
++    GLSLF("// dolby vision base layer reshape + linearize\n");
++    GLSLF("{\n");
++    // pass_get_images scales non-RGB YUV samples by 1/mp_get_csp_mul() so that
++    // color.rgb == (code / 2^depth) * (256/255) for both LSB and MSB packing;
++    // multiplying by 255/256 yields code / 2^depth as expected by pivots.
++    GLSLF("vec3 dovr_in = color.rgb * (255.0 / 256.0);\n");
++    GLSLF("vec3 dovr_sig = clamp(dovr_in, dovr_lo, dovr_hi);\n");
++    GLSLF("vec3 dovr_s2 = dovr_sig * dovr_sig;\n");
++    GLSLF("vec4 dovr_sx = vec4(dovr_sig.x*dovr_sig.y, dovr_sig.x*dovr_sig.z, "
++          "dovr_sig.y*dovr_sig.z, dovr_sig.x*dovr_sig.y*dovr_sig.z);\n");
++    GLSLF("vec4 dovr_sx2 = dovr_sx * dovr_sx;\n");
++    GLSLF("vec3 dovr_s3 = dovr_s2 * dovr_sig;\n");
++    GLSLF("vec4 dovr_sx3 = dovr_sx2 * dovr_sx;\n");
++
++    for (int c = 0; c < 3; c++) {
++        const struct pl_reshape_data *comp = &dovi->comp[c];
++        int np = MPMIN(comp->num_pivots, 9);
++        int inner = np >= 2 ? np - 2 : 0; // interior pivots (0..7)
++        char uname[64];
++        char piv_ref[7][32];
++        char s_expr[32];
++
++        GLSLF("float dovr_r%d;\n", c);
++        if (np < 1) {
++            GLSLF("dovr_r%d = dovr_in[%d];\n", c, c);
++            continue;
++        }
++
++        // For num_pivots == 1, libplacebo reshapes s = sig[c] = pivots[0]
++        // using segment 0's coefficients; num_pivots >= 2 uses dovr_sig[c].
++        if (np >= 2)
++            snprintf(s_expr, sizeof(s_expr), "dovr_sig[%d]", c);
++        else
++            snprintf(s_expr, sizeof(s_expr), "dovr_lo.%c", "xyz"[c]);
++
++        // Interior pivots pivots[1..np-2], packed 3 floats per vec3 uniform.
++        for (int k = 0; k < (inner + 2) / 3; k++) {
++            float pv[3] = {0.0f, 0.0f, 0.0f};
++            for (int j = 0; j < 3; j++) {
++                int idx = k * 3 + j;
++                if (idx < inner) {
++                    pv[j] = comp->pivots[idx + 1];
++                    snprintf(piv_ref[idx], sizeof(piv_ref[idx]),
++                             "dovr_pv%d_%d.%c", c, k, "xyz"[j]);
++                }
++            }
++            snprintf(uname, sizeof(uname), "dovr_pv%d_%d", c, k);
++            gl_sc_uniform_vec3(sc, uname, pv);
++        }
++
++        int nseg = np >= 2 ? np - 1 : 1; // number of segments: 1..8
++        for (int s = 0; s < nseg; s++) {
++            if (nseg == 1) {
++                GLSLF("{\n");
++            } else if (s == 0) {
++                GLSLF("if (%s < %s) {\n", s_expr, piv_ref[0]);
++            } else if (s < nseg - 1) {
++                GLSLF("} else if (%s < %s) {\n", s_expr, piv_ref[s]);
++            } else {
++                GLSLF("} else {\n");
++            }
++
++            if (comp->method[s] == 0) {
++                // Polynomial: (coeffs.z * s + coeffs.y) * s + coeffs.x
++                snprintf(uname, sizeof(uname), "dovr_pc%d_%d", c, s);
++                float pc[3] = {comp->poly_coeffs[s][0], comp->poly_coeffs[s][1],
++                               comp->poly_coeffs[s][2]};
++                gl_sc_uniform_vec3(sc, uname, pc);
++                GLSLF("dovr_r%d = clamp((%s.z * %s + %s.y) * "
++                      "%s + %s.x, 0.0, 1.0);\n",
++                      c, uname, s_expr, uname, s_expr, uname);
++            } else {
++                // MMR: pack constant + per-order weights sequentially into
++                // vec3 uniforms; ref[] maps each float back to its component.
++                int ord = comp->mmr_order[s];
++                if (ord < 1)
++                    ord = 1;
++                if (ord > 3)
++                    ord = 3;
++
++                float vals[24] = {0.0f};
++                vals[0] = comp->mmr_constant[s];
++                for (int j = 0; j < ord; j++) {
++                    for (int k = 0; k < 7; k++)
++                        vals[1 + 7 * j + k] = comp->mmr_coeffs[s][j][k];
++                }
++
++                int n_vals = 1 + 7 * ord; // 8, 15 or 22 floats
++                for (int k = 0; k < (n_vals + 2) / 3; k++) {
++                    float v[3];
++                    for (int j = 0; j < 3; j++)
++                        v[j] = vals[k * 3 + j];
++                    snprintf(uname, sizeof(uname), "dovr_mm%d_%d_%d", c, s, k);
++                    gl_sc_uniform_vec3(sc, uname, v);
++                }
++
++                char ref[22][40];
++                for (int k = 0; k < n_vals; k++)
++                    dovi_mm_ref(ref[k], c, s, k);
++
++                GLSLF("float a = %s;\n", ref[0]);
++                for (int j = 0; j < ord; j++) {
++                    int b = 1 + 7 * j;
++                    GLSLF("a += dot(vec3(%s, %s, %s), %s);\n",
++                          ref[b], ref[b + 1], ref[b + 2], lin_basis[j]);
++                    GLSLF("a += dot(vec4(%s, %s, %s, %s), %s);\n",
++                          ref[b + 3], ref[b + 4], ref[b + 5], ref[b + 6],
++                          cross_basis[j]);
++                }
++                GLSLF("dovr_r%d = clamp(a, 0.0, 1.0);\n", c);
++            }
++        }
++        GLSLF("}\n");
++    }
++
++    // Nonlinear matrix + offset (ycc_to_rgb), then PQ EOTF via LUT, then
++    // LMS conversion matrix into linear BT.2020 scaled to MP_REF_WHITE units.
++    GLSLF("color.rgb = dovr_cmat * vec3(dovr_r0, dovr_r1, dovr_r2) + dovr_cmat_c;\n");
++    for (int c = 0; c < 3; c++) {
++        // Do row/column decomposition with values <= 256 only: fp16 mediump
++        // cannot represent 4095 exactly (rounds to 4096, which would wrap mod).
++        GLSLF("float dovr_ly%d = clamp(color.%c, 0.0, 1.0) * 16.0;\n", c, "rgb"[c]);
++        GLSLF("float dovr_lr%d = min(floor(dovr_ly%d), 15.0);\n", c, c);
++        GLSLF("float dovr_lc%d = min(floor((dovr_ly%d - dovr_lr%d) * 256.0), 255.0);\n",
++              c, c, c);
++        GLSLF("vec2 dovr_lu%d = (vec2(dovr_lc%d, dovr_lr%d) + vec2(0.5)) * "
++              "vec2(1.0/256.0, 1.0/16.0);\n", c, c, c);
++        GLSLF("vec4 dovr_lt%d = texture2D(dovr_lut, dovr_lu%d);\n", c, c);
++        GLSLF("float dovr_ls%d = (dovr_lt%d.r * 255.0) * (256.0/65535.0) + "
++              "(dovr_lt%d.g * 255.0) * (1.0/65535.0);\n", c, c, c);
++    }
++    GLSLF("vec3 dovr_eotf = vec3(dovr_ls0*dovr_ls0, dovr_ls1*dovr_ls1, "
++          "dovr_ls2*dovr_ls2);\n");
++    GLSLF("color.rgb = dovr_lms2rgb * dovr_eotf;\n");
++    GLSLF("color.rgb = max(color.rgb, 0.0) * (10000.0 / 203.0);\n");
++    GLSLF("}\n");
++}
++
+ // yuv conversion, and any other conversions before main up/down-scaling
+ static void pass_convert_yuv(struct gl_video *p)
+ {
+@@ -2573,14 +2829,18 @@
+     // We always explicitly normalize the range in pass_read_video
+     cparams.input_bits = cparams.texture_bits = 0;
+ 
+-    // Conversion to RGB. For RGB itself, this still applies e.g. brightness
+-    // and contrast controls, or expansion of e.g. LSB-packed 10 bit data.
+-    struct pl_transform3x3 m = {0};
+-    mp_get_csp_matrix(&cparams, &m);
+-    gl_sc_uniform_mat3(sc, "colormatrix", true, &m.mat.m[0][0]);
+-    gl_sc_uniform_vec3(sc, "colormatrix_c", m.c);
+-
+-    GLSL(color.rgb = mat3(colormatrix) * color.rgb + colormatrix_c;)
++    if (p->dovi_reshape && p->dovi_meta && ensure_dovi_lut(p)) {
++        pass_dovi_reshape_bl(p, p->dovi_meta);
++    } else {
++        // Conversion to RGB. For RGB itself, this still applies e.g. brightness
++        // and contrast controls, or expansion of e.g. LSB-packed 10 bit data.
++        struct pl_transform3x3 m = {0};
++        mp_get_csp_matrix(&cparams, &m);
++        gl_sc_uniform_mat3(sc, "colormatrix", true, &m.mat.m[0][0]);
++        gl_sc_uniform_vec3(sc, "colormatrix_c", m.c);
++
++        GLSL(color.rgb = mat3(colormatrix) * color.rgb + colormatrix_c;)
++    }
+ 
+     if (cparams.repr.sys == PL_COLOR_SYSTEM_XYZ)
+         pass_delinearize(p->sc, p->image_params.color.transfer);
+@@ -2717,6 +2977,9 @@
+         use_linear = p->opts.linear_upscaling || p->opts.sigmoid_upscaling;
+     }
+ 
++    if (p->dovi_reshape)
++        use_linear = false; // color.rgb is already linearized by DV reshape
++
+     if (use_linear) {
+         p->use_linear = true;
+         pass_linearize(p->sc, p->image_params.color.transfer);
+@@ -3225,6 +3488,20 @@
+ 
+     if (p->dumb_mode)
+         return true;
++
++    // Dolby Vision BL (e.g. profile 5 IPT-PQ-C2): needs RPU reshape before
++    // display conversion. Legacy init_video stripped repr.sys via
++    // restore_dovi_mapping(), so detect per-frame from mpi directly. Skip
++    // FEL (nlq_active) which needs EL composition.
++    p->dovi_reshape = false;
++    p->dovi_meta = NULL;
++    if (mpi->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION &&
++        mpi->params.repr.dovi && !mpi->params.repr.dovi->nlq_active)
++    {
++        p->dovi_reshape = true;
++        p->dovi_meta = mpi->params.repr.dovi;
++        p->dovi_src_color = mpi->params.color;
++    }
+ 
+     pass_read_video(p);
+     pass_opt_hook_point(p, "NATIVE", &p->texture_offset);
+@@ -3301,8 +3578,29 @@
+         GLSL(color.rgb = pow(color.rgb, vec3(user_gamma));)
+     }
+ 
+-    pass_colormanage(p, p->image_params.color, p->image_params.light,
+-                     &fbo->color_space, flags, false);
++    if (p->dovi_reshape) {
++        struct pl_color_space src = p->dovi_src_color;
++        src.transfer = PL_COLOR_TRC_LINEAR;
++        src.primaries = PL_COLOR_PRIM_BT_2020;
++        // Prefer a tone mapping curve that does not rely on PQ pow() in
++        // fragment mediump floats on GPUs lacking fragment highp.
++        int orig_curve = p->opts.tone_map.curve;
++        float orig_param = p->opts.tone_map.curve_param;
++        if (orig_curve == TONE_MAPPING_AUTO ||
++            orig_curve == TONE_MAPPING_BT_2390 ||
++            orig_curve == TONE_MAPPING_GAMMA)
++        {
++            p->opts.tone_map.curve = TONE_MAPPING_MOBIUS;
++            p->opts.tone_map.curve_param = NAN;
++        }
++        pass_colormanage(p, src, MP_CSP_LIGHT_DISPLAY,
++                         &fbo->color_space, flags, false);
++        p->opts.tone_map.curve = orig_curve;
++        p->opts.tone_map.curve_param = orig_param;
++    } else {
++        pass_colormanage(p, p->image_params.color, p->image_params.light,
++                         &fbo->color_space, flags, false);
++    }
+ 
+     // Since finish_pass_fbo doesn't work with compute shaders, and neither
+     // does the checkerboard/dither code, we may need an indirection via
+@@ -3361,7 +3659,7 @@
+     // Frame blending should always be done in linear light to preserve the
+     // overall brightness, otherwise this will result in flashing dark frames
+     // because mixing in compressed light artificially darkens the results
+-    if (!p->use_linear) {
++    if (!p->use_linear && !p->dovi_reshape) {
+         p->use_linear = true;
+         pass_linearize(p->sc, p->image_params.color.transfer);
+     }

@@ -59,6 +59,29 @@ force_eof 已置位——`vd_lavc::create` 同步调 reinit）。建对之后 EL
 保证注释承诺的「幂等」在失败时也成立；传 NULL（解绑）或换成别的流仍可再次
 尝试。
 
+## 当前补丁：0004-gles2-dovi-reshape-legacy-gpu
+
+在 legacy `"gpu"` 渲染器（OpenGL ES 2.0 / 不支持 `gpu-next` 的设备，如 RK3528
+Mali-450）中补齐 Dolby Vision BL（典型为 Profile 5 IPT-PQ-C2）reshape + 解码。
+`init_video` 的 `mp_image_params_restore_dovi_mapping()` 会把 `image_params.repr.sys`
+改回 `sys_orig`，导致 legacy `gpu` 不做 DV reshape 直接把 IPT-PQ-C2 当 YCbCr 画，
+画面严重偏紫。本补丁只改 `video/out/gpu/video.c`，不改 `shader_cache` / `gpu-next`。
+
+实现要点：
+- 按帧检测 `mpi->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION` 且非 `nlq_active`（跳过 FEL），
+  在 `pass_convert_yuv` 中跳过普通 YUV→RGB 矩阵，改调 `pass_dovi_reshape_bl`。
+- 数学顺序对齐 libplacebo `pl_shader_decode_color_ex`：还原 `code/2^depth`（`color.rgb * 255/256`）
+  → RPU poly/MMR reshape → `dovi->nonlinear` 矩阵与 `nonlinear_offset` → PQ EOTF →
+  `dovi_lms2rgb * dovi->linear`，直接输出线性 BT.2020 RGB（以 `MP_REF_WHITE` 归一化）。
+- Mali-450 fragment 仅支持 mediump（fp16），`pow(v, 1/78.84)` 严重失真，因此 PQ EOTF
+  使用 4096 格 LUT 纹理（256x16 RGBA8，R/G 存 `sqrt(EOTF(v))` 高低 8 位）查表后平方；
+  行列索引分解仅用 `<=256` 数值，避免 fp16 整数舍入（4095→4096）导致纹理回绕。
+- `pass_scale_main` 与 `update_surface` 跳过对已线性化数据的 `pass_linearize`；
+  `pass_colormanage` 以 `src.transfer=LINEAR, src.primaries=BT_2020` 调用，tone mapping
+  临时改用纯算术的 `TONE_MAPPING_MOBIUS`（避免 PQ/BT.2390 的 `pow` 精度问题），
+  最后按 `dst.transfer`（sRGB / BT.1886 等，`pow(x, 1/2.2)` 实测精度达标）做 delinearize。
+- PQ LUT 惰性创建，`uninit_rendering` 中随 `dovi_lut` 释放。仅作用于 legacy `gpu` 渲染路径。
+
 ## 曾经有过的补丁：0001-view-cametal-layer
 
 早期 mpv 的 `video/out/mac/view.swift` 在 `isOpaque` 里写的是 `layer as? MetalLayer`，
