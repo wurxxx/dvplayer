@@ -1,0 +1,37 @@
+diff -ruN a/filters/f_output_chain.c b/filters/f_output_chain.c
+--- a/filters/f_output_chain.c	2026-11-23 02:02:04.000000000 +0800
++++ b/filters/f_output_chain.c	2026-12-26 17:55:30.564831400 +0800
+@@ -409,7 +409,12 @@
+ 
+     mp_assert(p->type == MP_OUTPUT_CHAIN_VIDEO);
+ 
+-    if (p->el_sh == el_sh && (!el_sh || p->el_pair))
++    // Idempotency also for failed attempts: remember the requested el_sh
++    // regardless of whether pairing succeeded. Callers (run_playloop via
++    // update_vo_chain_el_pair) invoke this on every loop iteration; without
++    // recording failures, each call would build and tear down the EL decoder
++    // and relink the filter chain over and over, stalling playback.
++    if (p->el_sh == el_sh)
+         return;
+ 
+     if (p->el_pair) {
+@@ -421,9 +426,10 @@
+         }
+         talloc_free(p->el_pair->wrapper);
+         p->el_pair = NULL;
+-        p->el_sh = NULL;
+     }
+ 
++    p->el_sh = el_sh;
++
+     if (el_sh) {
+         struct mp_user_filter *u = create_wrapper_filter(p);
+         u->name = "el_pair";
+@@ -434,7 +440,6 @@
+         } else {
+             MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, u);
+             p->el_pair = u;
+-            p->el_sh = el_sh;
+         }
+     }
+ 

@@ -44,6 +44,21 @@ BL 的 MediaCodec 输出缓冲被耗尽，`dequeueOutputBuffer` 永挂。
 force_eof 已置位——`vd_lavc::create` 同步调 reinit）。建对之后 EL 才死
 的运行时场景（pair_process 需要兜底）未处理，复现再单独加。
 
+## 当前补丁：0003-el-pair-idempotent-failure
+
+配套 0002 修「降级成 BL-only 后画面一顿一顿」。`mp_output_chain_set_el_stream`
+（`f_output_chain.c`）原去重条件为 `p->el_sh == el_sh && (!el_sh || p->el_pair)`，
+且 `p->el_sh` 只在配对成功时才赋值——一旦 `mp_enhancement_pair_create`
+返回 NULL（例如 0002 的 forced EOF 降级），`p->el_sh` 一直是 NULL，去重永不
+生效。而 `run_playloop` 每轮都调 `update_vo_chain_el_pair` → 本函数：每轮
+重新创建 EL 解码器、试起 MediaCodec（数十毫秒阻塞，跑在负责渲染调度的核心
+线程上）、再 `relink_filter_list` 重建 filter 链。实测每秒十几次循环 2600+
+次，BL 硬解本身零丢帧但渲染端大量丢帧（卡顿来源）。
+
+补丁改为按请求的 `el_sh` 指针记录（成功失败都记，同一 `el_sh` 直接返回），
+保证注释承诺的「幂等」在失败时也成立；传 NULL（解绑）或换成别的流仍可再次
+尝试。
+
 ## 曾经有过的补丁：0001-view-cametal-layer
 
 早期 mpv 的 `video/out/mac/view.swift` 在 `isOpaque` 里写的是 `layer as? MetalLayer`，
