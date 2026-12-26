@@ -35,6 +35,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.dvplayer.player.AudioPassthrough
+import com.dvplayer.player.CacheBudget
 import com.dvplayer.player.ChapterInfo
 import com.dvplayer.player.DisplayHdr
 import com.dvplayer.player.DisplayHdrProbe
@@ -68,6 +69,10 @@ class Media3Player(
      *
      * LoadControl 建好后不可改，所以 Media3 没有运行时精化（那只在 mpv 侧有）；
      * 切内核 / 换集会新建会话，按最新元数据重算预算。
+     *
+     * 真正下发给 Media3 时还会按 Java 堆安全上限封顶（见
+     * [CacheBudget.media3TargetBufferBytes] 与 [effectiveBufferBytes]），
+     * 避免小堆设备被预读撑爆。
      */
     bufferBytes: Long = 512L * 1024 * 1024,
     /**
@@ -196,6 +201,10 @@ class Media3Player(
         )
     }
 
+    /** 实际下发的预读字节：受 Java 堆上限约束，见 [CacheBudget.media3TargetBufferBytes]。 */
+    private val effectiveBufferBytes: Long =
+        CacheBudget.media3TargetBufferBytes(bufferBytes, Runtime.getRuntime().maxMemory())
+
     private val player: ExoPlayer = ExoPlayer.Builder(context)
         .setRenderersFactory(renderersFactory)
         .setTrackSelector(trackSelector)
@@ -204,11 +213,12 @@ class Media3Player(
             DefaultMediaSourceFactory(dataSourceFactory)
                 .setSubtitleParserFactory(DvSubtitleParserFactory()),
         )
-        // 缓冲预算跟着「缓存时长 × 码率」估算走（见 bufferBytes）。
-        // 这个 API 以字节为单位收 Int，最大只到约 2 GB，超过的部分压回上限。
+        // 缓冲预算跟着「缓存时长 × 码率」估算走（见 bufferBytes），再按 Java 堆
+        // 上限封顶（小堆 TV 直接给 512MB 会 OOM）；这个 API 以字节为单位收 Int，
+        // 最大只到约 2 GB，超过的部分压回上限。
         .setLoadControl(
             DefaultLoadControl.Builder()
-                .setTargetBufferBytes(bufferBytes.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt())
+                .setTargetBufferBytes(effectiveBufferBytes.toInt())
                 .build(),
         )
         .apply {
@@ -297,6 +307,14 @@ class Media3Player(
     }
 
     init {
+        if (effectiveBufferBytes != bufferBytes) {
+            val mb = 1024L * 1024L
+            Log.i(
+                TAG,
+                "缓冲预算：请求 ${bufferBytes / mb}MB → 按堆上限封顶 ${effectiveBufferBytes / mb}MB" +
+                    "（maxHeap ${Runtime.getRuntime().maxMemory() / mb}MB）",
+            )
+        }
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 Log.i(TAG, "state=${playbackStateName(playbackState)}")

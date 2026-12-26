@@ -1,7 +1,9 @@
 package com.dvplayer.app.tv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -64,6 +66,49 @@ class TvPlaybackResumeSeekTest {
                 durationMs = 5_316_000,
                 menuBlocked = false,
             ),
+        )
+    }
+
+    // ---- embed 首帧兜底重挂：只认 attach 后真的发生过 detach ----
+
+    @Test
+    fun `embed 慢起播未 detach 不重挂 Surface`() {
+        // P7 双轨 EL 软解 / 慢源：attach 后 2.5s 还没 vo-configured 属正常慢起播，
+        // 没有 detach 就不能重挂同一 Surface（否则渲染线程同步重设 VO 卡死事件线程）。
+        assertFalse(
+            embedSurfaceReattachDue(
+                embed = true,
+                hasSurface = true,
+                voConfigured = false,
+                detachedSinceAttach = false,
+                sinceAttachMs = 10_000,
+            ),
+        )
+    }
+
+    @Test
+    fun `embed attach 后被 detach 且仍未出画才重挂`() {
+        assertTrue(
+            embedSurfaceReattachDue(
+                embed = true,
+                hasSurface = true,
+                voConfigured = false,
+                detachedSinceAttach = true,
+                sinceAttachMs = 1_500,
+            ),
+        )
+        // 未到 1.5s 宽限 / 已出画 / 非 embed / 无 Surface 都不重挂。
+        assertFalse(
+            embedSurfaceReattachDue(true, true, false, true, 1_499),
+        )
+        assertFalse(
+            embedSurfaceReattachDue(true, true, true, true, 5_000),
+        )
+        assertFalse(
+            embedSurfaceReattachDue(false, true, false, true, 5_000),
+        )
+        assertFalse(
+            embedSurfaceReattachDue(true, false, false, true, 5_000),
         )
     }
 }

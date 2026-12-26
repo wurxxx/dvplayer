@@ -102,6 +102,18 @@ class MpvPlayer(
     }
 
     /**
+     * `vo-configured` 的缓存值：pollLoop 每圈刷新。主线程 / Compose 协程读它
+     * 是单个 @Volatile 读，零锁——活锁时直接调 [getProperty] 会攥着 mpv dispatch
+     * 锁永挂（ANR），缓存值最多旧 200ms，且活锁时旧值也不影响判定（见
+     * [TvPlaybackSession.reattachStalledSurfaceIfNeeded] 的心跳闸门）。
+     */
+    @Volatile
+    private var cachedVoConfigured: Boolean = false
+
+    /** 非阻塞读 `vo-configured`；活锁时返回最后一次轮询的缓存值。 */
+    fun isVoConfigured(): Boolean = cachedVoConfigured
+
+    /**
      * 本次 load 起播前强制软解。硬解活锁时引擎救不活（任何同步调用攥着
      * dispatch 锁永挂），只能重建实例以本旗标起播；口径同 DV P5 软解兜底。
      * 默认 false，正常路径零影响。
@@ -367,6 +379,28 @@ class MpvPlayer(
     /** P5 切了软解：本轮轮询结束后重建视频链（`vid` 关掉再打开）。 */
     private var rebuildVideoPending = false
 
+    /** embed VO 是否要关闭 mpv 软件回退（仅 P7 双轨，见 [DvSupplement.embedDisablesSoftwareFallback]）。 */
+    @Volatile
+    private var embedSoftwareFallbackDisabled = false
+
+    private fun applyEmbedSoftwareFallback(profile: Int?) {
+        if (!embed || handle == 0L) return
+        val disable = DvSupplement.embedDisablesSoftwareFallback(embed, profile) &&
+            !forceSoftDecode
+        if (disable == embedSoftwareFallbackDisabled) return
+        val err = setProperty(
+            "hwdec-software-fallback",
+            // 恢复写 "3"（mpv 默认回退次数）："yes" 在 vd_lavc 里映射为 1。
+            if (disable) "no" else "3",
+        )
+        Log.i(
+            TAG,
+            "DV P${profile ?: "-"} embed：${if (disable) "关闭" else "恢复"}软件回退 -> ${err ?: "ok"}",
+        )
+        // 写失败不置位，下次 load / 补判还能重试。
+        if (err == null) embedSoftwareFallbackDisabled = disable
+    }
+
     /**
      * A7：DV 的 profile 决定走硬解还是软解。
      *
@@ -390,6 +424,7 @@ class MpvPlayer(
         // 先告诉 native 是不是 DV 及 profile，再切 SDR：native 已不再叠
         // BL-only 固定补偿（硬解帧已注入 RPU，软硬解同一条 reshape 路径）。
         if (handle != 0L) MpvNative.setDolbyVision(handle, profile != null, profile ?: -1)
+        applyEmbedSoftwareFallback(profile)
         if (profile != null) applyDolbyVisionRendering(profile)
     }
 
@@ -551,7 +586,11 @@ class MpvPlayer(
         dvRenderingApplied = false
         dvProfile = null
         if (handle != 0L) MpvNative.setDolbyVision(handle, false, -1)
-        if (pendingDvProfile != null) setDolbyVisionProfile(pendingDvProfile)
+        if (pendingDvProfile != null) {
+            setDolbyVisionProfile(pendingDvProfile)
+        } else {
+            applyEmbedSoftwareFallback(null)
+        }
         loadAtMs = SystemClock.elapsedRealtime()
         loadStarted = false
         errorReported = false
@@ -958,6 +997,8 @@ class MpvPlayer(
         var lastDrops = 0L
         while (running && handle != 0L) {
             lastPollAtMs = SystemClock.elapsedRealtime()
+            // 缓存 vo-configured 供主线程零锁读取（活锁时 getProperty 会永挂）。
+            cachedVoConfigured = getProperty("vo-configured")?.trim() == "yes"
             if (rebuildVideoPending) {
                 rebuildVideoPending = false
                 setProperty("vid", "auto")

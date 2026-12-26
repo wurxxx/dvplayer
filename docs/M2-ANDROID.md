@@ -129,7 +129,9 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
   `HdrOutputPolicy` 标签回报）；其余情况（GL ES 3.0 设备 / 关闭 HDR 直出 / 无
   embed 能力）走 mpv GL，硬解帧已注入 RPU（dovi_rpu 侧通道），libplacebo reshape
   后 SDR tone-map，无 HDR10 直出分支（实际输出由播放页动态范围标签回报，不再
-  重复写 note）。
+  重复写 note）。P7 双轨在 embed 下关闭 mpv `hwdec-software-fallback`：EL 无法在
+  同一 Surface 上硬解，允许软解会让 EL 软解卡住配对 filter、BL 迟迟不出画（见
+  §10.9.4）。
 - 带代理的源不切 Media3（默认 HttpDataSource 不走代理）：P5 留 mpv SDR
   （`DV P5 → SDR（需代理）`）。
 - 有平台硬解的片源交 Media3（2026-12-20 定；2026-12-21 起已被下面 AUTO 重建规则
@@ -189,6 +191,14 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
      交 Media3（note `MKV 字幕 → Media3 硬解`）。原因：mpv embed（`vo=mediacodec_embed`）
      不渲染字幕 / OSD，MTK 等设备上 AUTO 的 MKV 全走 embed 导致字幕完全不可用；无字幕
      或无索引 MKV 仍留 mpv。
+     **DV P7 带字幕例外（2026-12-26，RK3528 实测）**：非 DV 直出（`!dvDirect`）且
+     非 GL ES 3.0、**开启 HDR 直出（`hdrEnabled`）**的设备上，P7 原本落 mpv embed
+     导致字幕完全无法挂载/显示；现对 `dvProfile == 7 && hdrEnabled && hasSubtitles && hasHw`
+     且容器可 seek（MKV 有 Cues，或已知非 MKV 如 MP4）的片源改走 Media3 硬解 BL
+     （note `DV P7 带字幕 → Media3 硬解`），字幕由 `SubtitleView` 渲染文本 / PGS
+     位图并支持服务端外挂。无字幕 P7、P5/P8、GL3 设备、真 DV 直出设备、关闭 HDR
+     直出与手动解码方式档维持原路由（关闭 HDR 直出时不自动交无 SDR tone-map 的
+     Media3）；Media3 失败仍回退 mpv embed。
   4. 其余有平台硬解 → Media3（note `<编码> → Media3 硬解`，如 `HEVC → Media3 硬解`）。
   5. 平台探测到（硬解集合非空且编码已知）没有该编码硬解 → mpv 软解兜底
      （`forceSoftDecode=true`，降级 `<编码> 无平台硬解 → mpv 软解`）。
@@ -203,6 +213,12 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
     否则重建 embed）。用户从 Media3 手动切 MPV：只有目标是 MPV GL 时被拦截并弹提示，目标
     本身是合法 embed / 软解 / 运行期或失败回退 embed 时放行（见 §3.3）。
     该策略只限制 **10-bit 视频的 MPV GL 渲染**，与字幕格式 / 字幕能力无关（见 §10.9.3）。
+  - **MPV embed 首帧兜底重挂只认 detach（2026-12-26）**：`TvPlaybackSession` 记录
+    本次 attach 之后是否收到过 detach；`reattachStalledSurfaceIfNeeded()` 只在
+    「确实发生过 detach + 1.5s 后仍 `vo-configured != yes`」时重挂同一 Surface，
+    attach 后没有 detach 的慢起播不再误触发（P7 EL 软解慢起播曾被 2.5s 定时重挂，
+    同步重设 `hwdec/wid/vo` 卡死事件线程，三条命令各 3s 超时后触发 stall 重建，见
+    §10.9.4）。
   - 手动「解码方式」（设置页，`PlaybackPrefs.decodePreference`，存
     `dv_playback.xml` 的 `decode_preference`，只存枚举名字符串，白名单
     `DecodePreferences`）优先于自动：
@@ -1283,8 +1299,11 @@ SEI，`RoutingPolicy` 直接给 mpv；DV / 原盘 / 网络流的既有优先级�
   4 GB，默认 512 MB，存 `dv_playback`（`PlaybackPrefs`）。mpv 侧在 `load` 之前写
   `cache=yes`、`demuxer-max-bytes=<N>MiB`、`demuxer-max-back-bytes=<N/2>MiB`
   （回看缓存给一半，拖回去不用重下）；Media3 侧用 `DefaultLoadControl` 的
-  `setTargetBufferBytes`，这个 API 收 Int 字节，平台上限约 2 GB。设置改动在下一次
-  新建会话生效（播放中进不了设置页）。
+  `setTargetBufferBytes`，这个 API 收 Int 字节，平台上限约 2 GB。Media3 下发前
+  还会按 `Runtime.getRuntime().maxMemory() / 4` 封顶（见
+  `CacheBudget.media3TargetBufferBytes`，2026-12-26 补：256MB 堆上 512MB 预算会
+  在 P7 播放约 35s 后 OOM，见 §10.9.4）。设置改动在下一次新建会话生效（播放中
+  进不了设置页）。
 - **缓冲位置 / 速度**：`PlaybackState` 新增 `bufferedMs`、`cacheSpeedBps`，
   mpv 读 `demuxer-cache-time`、`demuxer-cache-duration`、`cache-speed`；Media3 用
   `bufferedPosition`（没有字节速度，不显示）。真机 fnOS 4K 65 Mbps 实测
@@ -2969,6 +2988,98 @@ core/ 重编，版本串核验一致）。
   失败（`TvSettingsUiTest.about group shows version core and the blocked update
   check`）。设备临时 properties 为空、`dvplayer_playback.xml` 已从备份恢复
   （哈希一致）；工作区改动未提交。
+
+#### 10.9.4 P7 双轨 MPV embed 死链与 Media3 缓冲 OOM 修复（2026-12-26，真机已复测）
+
+样片：《歪心狼对阵 ACME》（DV P7 双轨 MKV，3840×2160，HEVC / matroska / cues /
+subs），设备 RK3528 / Mali-450 / GL ES 2.0 / Android 9（Java 堆上限 256MB）。
+本轮已连接真机 `192.168.2.19:5555` 实测，拿到完整 logcat 与 native trace。
+
+- **P7 MPV_EMBED 死链根因（真机实测修正）**：
+  - BL（3840×2160）MediaCodec 首帧已解（`omx_vdec: decode first frame out`）；
+    EL（1920×1080）与 BL 共用同一个 Surface 配置硬解失败
+    （`connect: already connected (cur=3 req=3)` /
+    `configure failed err 0xffffffea` / `OMX.rk.video_decoder.hevc status =
+    -542398533`）。
+  - **旧假设被推翻**：原以为 `hwdec-software-fallback=no` 使 EL `force_eof` 后
+    配对 filter 立即放行 BL。真机 trace 显示核心线程（Thread-9）阻塞在 BL 的
+    `MediaCodec.dequeueOutputBuffer`（`ALooper::awaitResponse` 永挂），EL 的
+    EOF **没有**到达 `f_enhancement_pair` 的 `pair_process`。BL 帧被 pair filter
+    持有（`QUEUE_MAX=8`）+ `extra_hw_frames=8`，MediaCodec 输出 buffer 耗尽后
+    `dequeueOutputBuffer` 在 OMX/Surface 路径同步等待不返回，核心线程停摆 →
+    所有 `mpv_get_property` 在 `mp_dispatch_lock` 等待 → ANR / 黑屏。
+  - **ANR 直接触发点**：`TvPlaybackActivity.LaunchedEffect` 在会话创建 2.5s 后
+    于主线程调用 `reattachStalledSurfaceIfNeeded()`，其同步
+    `MpvPlayer.getProperty("vo-configured")` 调用 `mpv_get_property` 永不返回。
+  - 修复（ANR 路径，已实施）：
+    1. `TvPlaybackSession` 增加 `detachedSinceAttach`：attach 复位、detach 置位；
+       `reattachStalledSurfaceIfNeeded()` 经纯函数 `embedSurfaceReattachDue()` 判定，
+       只有 embed + 有 Surface + 未配置 VO + attach 后确实 detach 过 + 距 attach
+       ≥1.5s 才重挂，且重挂前消费该标志；慢起播不再触发重挂。
+    2. `MpvPlayer` 增加 `cachedVoConfigured`（pollLoop 每 200ms 刷新）与
+       `isVoConfigured()` 零锁读取；`reattachStalledSurfaceIfNeeded()` 改用缓存值，
+       并加 `pollHeartbeatStalled` 闸门：内核活锁时跳过重挂（重挂也到不了内核），
+       主线程不再同步调 `mpv_get_property`。
+    3. `DvSupplement.embedDisablesSoftwareFallback(embed, profile)`：仅
+       embed + P7 返回 true；`MpvPlayer` 据此设 `hwdec-software-fallback=no`。
+       这是触发 mpv 层 `force_eof` 的前提，但单靠它不能让 pair filter 放行 BL，
+       必须配合下面的 mpv 补丁。
+  - **P7 embed 核心卡死根治（mpv 补丁 0002 + 0003，已推送 CI 重建并真机验证）**：
+    - **0002（`0002-enhancement-pair-forced-eof-el.patch`）**：EL 硬解
+      `avcodec_open2` 失败后，软解回退被禁使 `vd_lavc` 置 `force_eof=true` 但不
+      return，软件 avctx 仍被打开并「成功」挂进 pair filter；EL 永不出帧且 EOF
+      传不进 pair。补丁在 `mp_enhancement_pair_create` 的
+      `mp_decoder_wrapper_reinit` 成功后查询 `VDCTRL_CHECK_FORCED_EOF`，若为
+      true 则销毁刚建的 filter 返回 NULL，走现成 BL-only 路径（打 WARN
+      `Enhancement-layer decoder unavailable (forced EOF); rendering base layer only.`）。
+    - **0003（`0003-el-pair-idempotent-failure.patch`）**：0002 单独上线后实测
+      不卡死但「画面一顿一顿」——`mp_output_chain_set_el_stream` 只在配对成功时
+      记录 `p->el_sh`，失败时为 NULL，去重永不生效；`run_playloop` 每轮调
+      `update_vo_chain_el_pair` 导致每 ~70ms 重建 EL MediaCodec（阻塞核心线程）
+      并 `relink_filter_list`（实测累计 2600+ 次，BL 解码 0 丢帧但渲染每 5s 丢
+      45–97 帧）。补丁改为无论成败都记录请求的 `el_sh`，同一指针直接返回。
+    - **CI/构建注意**：libmpv 缓存 key 与 workflow `paths` 必须包含
+      `patches/mpv/*.patch`（否则改补丁不触发 CI 或命中旧缓存）；本地 CMake
+      `IMPORTED` 的 `libmpv.so` 来自
+      `build/android-mpv/<ABI>/prefix/lib/libmpv.so`（优先级高于 jniLibs），
+      替换预编译库必须替换该 prefix 路径并同步 jniLibs。
+- **Media3 P7 播放 OOM 根因与修复**：
+  - 手动切 Media3 时 `DolbyVisionFormats` 把 `dvhe.07.06` 归一化为
+    `video/hevc`，`OMX.rk.video_decoder.hevc` 输出 3840×2160 10-bit PQ 首帧，
+    位置正常推进（320s → 340s）；约 35s 后 `DefaultAllocator.allocate` OOM：
+    `Failed to allocate a 65548 byte allocation ... max allowed footprint
+    268435456`（Java 堆仅 256MB）。
+  - `TvPlaybackSession` 与 `Media3Player` 默认都传 512MB `targetBufferBytes`；
+    Media3 `DefaultLoadControl` 以 `totalBufferBytesAllocated >= targetBufferBytes`
+    判断停载，`DefaultAllocator` 按 64KB 块分配、释放后保留在 `availableAllocations`
+    直到 `trim()/reset()`，峰值接近 `targetBufferBytes`，远超 256MB 堆且无法触发
+    `prioritizeTimeOverSizeThresholds` 的堆余量保护。
+  - 修复：`CacheBudget.media3TargetBufferBytes(requestedBytes, maxHeapBytes)`
+    按 `maxHeapBytes / 4` 封顶并夹到 `[1, Int.MAX_VALUE]`；`Media3Player` 用
+    `Runtime.getRuntime().maxMemory()` 计算 `effectiveBufferBytes` 下发给
+    `DefaultLoadControl` 并打日志（256MB 堆时 512MB → 64MB，约 10–17s 缓冲）。
+- **单测**：`CacheBudgetTest`（256MB 堆封顶 64MB、大堆 / 极端值）、
+  `DvSupplementTest`（仅 embed+P7 关闭软件回退）、
+  `TvPlaybackResumeSeekTest`（慢起播未 detach 不重挂 / detach 后达标才重挂）；
+  `:player:testDebugUnitTest`、`:player-media3:testDebugUnitTest`、
+  `:app-tv:testDebugUnitTest` 全部通过。
+- **真机验证（2026-12-26 16:29，仅 app 侧 ANR 修复、未上 mpv 补丁时）**：
+  - P7 起播仍卡死（核心线程阻塞在 BL `dequeueOutputBuffer`），12s 后 stall 兜底
+    触发软解重建。ANR 路径已封住（主线程不再同步 `getProperty`）。
+  - 空 `audio-files` 已修（不再下发空字符串，消除 `Cannot open file ''` 日志）。
+- **真机验证（2026-12-26 22:35，含 mpv 0002 + 0003 的 CI libmpv）**：
+  - 路由 `MPV_EMBED`（`pref=AUTO`，`decode_preference=AUTO`），BL 硬解
+    `OMX.hevc` 3840×2160（`hwdec mediacodec`）。
+  - EL 硬解失败（`Could not open codec.` / `Software decoding fallback is disabled.`）
+    后触发 0002 降级：`Enhancement-layer decoder unavailable (forced EOF);
+    rendering base layer only.` **全程只出现 1 次**（`Failed to set up
+    enhancement-layer pairing.` 同样 1 次），0003 保证不再反复重建。
+  - 持续播放 2 分钟以上位置稳定推进（579s → 693s+，1 倍速），**渲染丢帧 0、
+    解码丢帧 0**，无 `Too many packets`、无 `ANR in`、无崩溃；BL 相关
+    MediaCodec 线程 `wchan` 均为正常 futex/nanosleep 等待，未卡
+    `dequeueOutputBuffer`，不再依赖 12s stall 软解重建。
+  - 预期降级说明：弃 EL 只渲 BL（完整 4K 基础层画面），无 HDR 显示设备上 PQ
+    直出颜色偏淡属已知硬件限制。
 
 ### 10.10 TV 详情页剧集列表：季切换 / 选集行 / OK 起播（2026-12-22）
 

@@ -43,4 +43,20 @@ object DvSupplement {
         profile != 5 -> Action.KEEP_HWDEC
         else -> Action.SWITCH_SOFT
     }
+
+    /**
+     * mpv embed（`vo=mediacodec_embed`）下是否需要关闭 `hwdec-software-fallback`。
+     *
+     * P7 双轨的 EL 增强层和 BL 共用同一个 Surface，EL 硬解配置必然失败
+     * （`connect: already connected`）。若允许软件回退，EL 会起一个 1080p 10-bit
+     * HEVC 软解，`f_enhancement_pair` 在等到匹配 EL 帧之前不会放行 BL，embed VO
+     * 就迟迟拿不到首帧；而 `vo=mediacodec_embed` 本身又不消费 enhancement_layer。
+     * 关闭软件回退后 EL 解码失败置 `force_eof`；配合 mpv 补丁 0002（检测
+     * forced EOF 时不建 pair）走 BL-only 降级。单靠 EOF 本身并不会让上游
+     * pair filter 放行 BL（EOF 传不进 pair，反而扣住 BL 帧导致卡死）。
+     *
+     * 只限 embed + P7；其它情况保留默认软解回退（普通片源 hwdec 失败还能兜底）。
+     */
+    fun embedDisablesSoftwareFallback(embed: Boolean, profile: Int?): Boolean =
+        embed && profile == 7
 }

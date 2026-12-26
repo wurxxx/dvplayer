@@ -171,6 +171,110 @@ class TvRoutePolicyTest {
     }
 
     @Test
+    fun `无 DV 直出的老盒子 P7 带字幕且索引完整时交 Media3`() {
+        val device = hevcDevice.copy(
+            matroska = true,
+            media3Seekable = true,
+            hasSubtitles = true,
+        )
+        val d = decide(dvProfile = 7, device = device, videoCodec = "HEVC")
+        assertEquals(EngineId.MEDIA3, d.engine)
+        assertEquals(DecodeMode.MEDIA3, d.mode)
+        assertFalse(d.mpvEmbed)
+        assertFalse(d.forceSoftDecode)
+        assertEquals("DV P7 带字幕 → Media3 硬解", d.note)
+        assertNull(d.degradation)
+
+        // 已知非 MKV（如 MP4）带字幕也可走 Media3（不要求 MKV Cues 标记）。
+        val mp4 = decide(
+            dvProfile = 7,
+            device = device.copy(matroska = false, media3Seekable = null),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MEDIA3, mp4.engine)
+    }
+
+    @Test
+    fun `P7 字幕例外不影响无字幕 P5 无索引 GL3 无硬解或手动档`() {
+        val subDevice = hevcDevice.copy(
+            matroska = true,
+            media3Seekable = true,
+            hasSubtitles = true,
+        )
+        // 无字幕 P7：仍走 mpv embed（直出更稳）。
+        val noSubs = decide(
+            dvProfile = 7,
+            device = subDevice.copy(hasSubtitles = false),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, noSubs.engine)
+        assertTrue(noSubs.mpvEmbed)
+
+        // MKV 缺 Cues / 无索引，或容器未知：保守留 mpv。
+        for (badSeek in listOf(subDevice.copy(media3Seekable = false), subDevice.copy(media3Seekable = null))) {
+            val d = decide(dvProfile = 7, device = badSeek, videoCodec = "HEVC")
+            assertEquals(EngineId.MPV, d.engine)
+            assertTrue(d.mpvEmbed)
+        }
+        val unknownContainer = decide(
+            dvProfile = 7,
+            device = subDevice.copy(matroska = null, media3Seekable = null),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, unknownContainer.engine)
+
+        // P5 无 DV 能力时仍 mpv 软解（平台直出 P5 会发绿紫），不套 P7 例外。
+        val p5 = decide(dvProfile = 5, device = subDevice, videoCodec = "HEVC")
+        assertEquals(EngineId.MPV, p5.engine)
+        assertTrue(p5.forceSoftDecode)
+
+        // P8 未纳入本次例外，维持原 mpv 路径。
+        val p8 = decide(dvProfile = 8, device = subDevice, videoCodec = "HEVC")
+        assertEquals(EngineId.MPV, p8.engine)
+        assertTrue(p8.mpvEmbed)
+
+        // GL3 设备走 MPV GL（本身有 libass / pgssub 字幕渲染），不抢去 Media3。
+        val gl3 = decide(
+            dvProfile = 7,
+            device = subDevice.copy(glEs3 = true),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, gl3.engine)
+        assertFalse(gl3.mpvEmbed)
+
+        // 平台明确无 HEVC 硬解：不送 Media3。
+        val noHw = decide(dvProfile = 7, device = subDevice.copy(hardwareDecoders = setOf("H264")), videoCodec = "HEVC")
+        assertEquals(EngineId.MPV, noHw.engine)
+
+        // 真 DV 显示 + DV 解码设备且开 HDR 直出：不算「非 DV 直出」，不触发本例外。
+        val dvTv = decide(
+            dvProfile = 7,
+            device = subDevice.copy(dvDisplay = true, dvDecoder = true),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, dvTv.engine)
+
+        // 带代理 / 原盘：仍留 mpv。
+        assertEquals(EngineId.MPV, decide(dvProfile = 7, hasProxy = true, device = subDevice, videoCodec = "HEVC").engine)
+        assertEquals(EngineId.MPV, decide(disc = true, dvProfile = 7, device = subDevice, videoCodec = "HEVC").engine)
+
+        // 关闭「HDR 直出」时不交 Media3（Media3 无强制 SDR tone-map，且标签会误报 SDR）。
+        val hdrOff = decide(dvProfile = 7, device = subDevice, videoCodec = "HEVC", hdrEnabled = false)
+        assertEquals(EngineId.MPV, hdrOff.engine)
+        assertFalse(hdrOff.mpvEmbed)
+
+        // 手动档不受 AUTO 例外影响。
+        assertEquals(
+            EngineId.MPV,
+            decide(dvProfile = 7, device = subDevice, videoCodec = "HEVC", preference = DecodePreference.MPV_EMBED).engine,
+        )
+        assertEquals(
+            EngineId.MPV,
+            decide(dvProfile = 7, device = subDevice, videoCodec = "HEVC", preference = DecodePreference.MPV_GL).engine,
+        )
+    }
+
+    @Test
     fun `带代理的源不切 Media3`() {
         val p5 = decide(dvProfile = 5, hasProxy = true, device = dvDevice)
         assertEquals(EngineId.MPV, p5.engine)

@@ -1,6 +1,9 @@
 package com.dvplayer.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -45,5 +48,17 @@ class DvSupplementTest {
         // P7 / P8 不为正确性切软解；呈现走 SDR tone-map。
         assertEquals(DvSupplement.Action.KEEP_HWDEC, DvSupplement.decide(7, "mediacodec"))
         assertEquals(DvSupplement.Action.KEEP_HWDEC, DvSupplement.decide(8, "auto-safe"))
+    }
+
+    @Test
+    fun `仅 embed 下的 P7 关闭软件回退`() {
+        // P7 双轨 EL 无法在同一 Surface 硬解：embed 下若软件回退会起 EL 软解，
+        // 把 BL 卡在配对 filter 里；关掉回退让 EL 置 force_eof，配合 mpv 0002
+        // 不建 pair、只渲 BL（EOF 本身不会放行上游 pair）。其余组合保持默认回退。
+        assertTrue(DvSupplement.embedDisablesSoftwareFallback(embed = true, profile = 7))
+        assertFalse(DvSupplement.embedDisablesSoftwareFallback(embed = true, profile = 5))
+        assertFalse(DvSupplement.embedDisablesSoftwareFallback(embed = true, profile = 8))
+        assertFalse(DvSupplement.embedDisablesSoftwareFallback(embed = true, profile = null))
+        assertFalse(DvSupplement.embedDisablesSoftwareFallback(embed = false, profile = 7))
     }
 }

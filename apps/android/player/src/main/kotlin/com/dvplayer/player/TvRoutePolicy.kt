@@ -221,6 +221,28 @@ object TvRoutePolicy {
             if (hdrEnabled && dvDirect && (dvProfile == 5 || dvProfile == 8)) {
                 return Decision(EngineId.MEDIA3, mode = DecodeMode.MEDIA3, note = null)
             }
+            // P7 带字幕例外（2026-12-26 真机实测）：非 DV 直出且不支持 GL ES 3.0
+            // 的设备（RK3528 等老盒子）P7 会落 mpv embed（vo=mediacodec_embed），
+            // 而 embed 完全不渲染字幕 / OSD，TvPlaybackSession 也会拦截字幕切换，
+            // 导致内嵌与外挂字幕都不可用。若片源带字幕、容器 seek 可靠
+            // （MKV 需确认有 Cues；已知非 MKV 如 MP4 也可；容器未知保守跳过）
+            // 且平台有该编码硬解，改交 Media3：Media3 在无 DV 显示设备上按 BL
+            // 硬解 P7（DolbyVisionBaseLayerVideoRenderer），字幕由 SubtitleView
+            // （文本 / PGS 位图）渲染并支持服务端外挂字幕；Media3 失败再回退
+            // mpv embed（TvPlaybackActivity 的 engineFallback 路径）。
+            // 无字幕 P7 / GL3 设备（走 MPV GL 有字幕渲染）/ 真 DV 直出设备不变。
+            // hdrEnabled=false（用户关「HDR 直出」）时不交 Media3：与非 DV 分支
+            // 同口径（Media3 没有强制 SDR tone-map 手段，不自动接管关闭直出的源）。
+            if (dvProfile == 7 && hdrEnabled && !dvDirect && hasHw &&
+                !device.glEs3 && device.mpvEmbed && device.hasSubtitles &&
+                (device.matroska == false ||
+                    (device.matroska == true && device.media3Seekable == true))
+            ) {
+                return Decision(
+                    EngineId.MEDIA3, mode = DecodeMode.MEDIA3,
+                    note = "DV P7 带字幕 → Media3 硬解",
+                )
+            }
             return mpvDecision(
                 device, dvProfile, videoCodec = videoCodec, note = null,
                 allowEmbed = autoAllowEmbed,

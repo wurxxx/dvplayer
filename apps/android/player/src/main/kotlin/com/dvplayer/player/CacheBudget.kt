@@ -73,4 +73,23 @@ object CacheBudget {
      * 「预读受分钟数约束」的意图。
      */
     fun backBytes(budgetBytes: Long): Long = maxOf(64 * MB, budgetBytes / 2)
+
+    /**
+     * Media3 `DefaultLoadControl.targetBufferBytes` 的安全上限：不超过 Java 堆的
+     * 1/4。Media3 的 `DefaultAllocator` 按 64KB 块分配采样数据，峰值分配量接近
+     * `targetBufferBytes`；直接传 512MB 在 256MB 堆的 TV 盒子上会把堆撑爆
+     * （实测 P7 双轨播约 35s 后 `OutOfMemoryError`，`MockAllocator` 报
+     * `max allowed footprint 268435456`）。
+     *
+     * 只看应用可用堆上限（`Runtime.getRuntime().maxMemory()`），不依赖平台；
+     * 请求值或堆上限异常时保守封顶到 Int 范围 / 至少 1 字节。
+     */
+    fun media3TargetBufferBytes(requestedBytes: Long, maxHeapBytes: Long): Long {
+        val requested = requestedBytes.coerceIn(1L, Int.MAX_VALUE.toLong())
+        if (maxHeapBytes <= 0L) return requested
+        val heapCap = (maxHeapBytes / MEDIA3_HEAP_DIVISOR).coerceAtLeast(1L)
+        return minOf(requested, heapCap)
+    }
+
+    private const val MEDIA3_HEAP_DIVISOR = 4L
 }

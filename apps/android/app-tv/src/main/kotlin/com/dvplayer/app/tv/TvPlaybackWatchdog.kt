@@ -15,7 +15,10 @@ package com.dvplayer.app.tv
 internal object TvPlaybackWatchdog {
 
     /** 起播后的判定点：到点仍没有真实出帧就判 noVideo。 */
-    const val CHECK_DELAY_MS = 8_000L
+    // 15s 而非 8s：RK3528 上 4K P7 网络流冷启动（打开 HTTP 流 + 大位置续播 seek
+    // 缓冲 + MediaCodec 配置）实测到首帧约 10.5–11s，8s 会短暂弹出「黑屏解释层」
+    // 再在首帧到达后撤回，造成「不支持 DV」的误报。15s 仍在慢起播容忍内。
+    const val CHECK_DELAY_MS = 15_000L
 
     /** noVideo 置起后的观察间隔：画面后到（慢起播）时撤回解释层。 */
     const val POLL_INTERVAL_MS = 1_000L

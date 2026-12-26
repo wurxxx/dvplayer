@@ -119,4 +119,26 @@ class CacheBudgetTest {
         assertEquals(64 * mb, CacheBudget.backBytes(128 * mb))    // 恰在下限上
         assertEquals(65 * mb, CacheBudget.backBytes(130 * mb))    // 预算过半后才超下限
     }
+
+    // —— media3TargetBufferBytes：Java 堆安全上限 ——
+
+    @Test
+    fun `media3 target buffer is capped at quarter of max heap`() {
+        // RK3528 TV 盒 Java 堆 256MB：请求 512MB 封顶到 64MB，避免 DefaultAllocator OOM。
+        assertEquals(64 * mb, CacheBudget.media3TargetBufferBytes(512 * mb, 256 * mb))
+        // 请求本身低于堆上限时保持请求值。
+        assertEquals(32 * mb, CacheBudget.media3TargetBufferBytes(32 * mb, 256 * mb))
+        // 大堆设备仍按请求值走（512MB 请求 < 512MB 堆的 1/4? 此时 1/4=128MB 封顶）。
+        assertEquals(128 * mb, CacheBudget.media3TargetBufferBytes(512 * mb, 512 * mb))
+    }
+
+    @Test
+    fun `media3 target buffer clamps extreme values safely`() {
+        // 非法堆读数不做堆封顶，只夹到 [1, Int.MAX_VALUE]。
+        assertEquals(Int.MAX_VALUE.toLong(), CacheBudget.media3TargetBufferBytes(Long.MAX_VALUE, 0))
+        assertEquals(1L, CacheBudget.media3TargetBufferBytes(0, 256 * mb))
+        assertEquals(1L, CacheBudget.media3TargetBufferBytes(-1, 256 * mb))
+        // 极小堆至少给 1 字节。
+        assertEquals(1L, CacheBudget.media3TargetBufferBytes(512 * mb, 1))
+    }
 }

@@ -14,6 +14,12 @@ import org.junit.Test
 class TvPlaybackWatchdogTest {
 
     @Test
+    fun `判定点容忍 4K 网络冷启动首帧延迟不早于 15s`() {
+        // RK3528 实测 4K P7 带续播 seek 冷起到首帧约 10.5–11s，8s 会误弹黑屏解释层。
+        assertTrue(TvPlaybackWatchdog.CHECK_DELAY_MS >= 15_000L)
+    }
+
+    @Test
     fun `无错误且片源有视频且未出帧才判 noVideo`() {
         assertTrue(
             watchdogNoVideo(

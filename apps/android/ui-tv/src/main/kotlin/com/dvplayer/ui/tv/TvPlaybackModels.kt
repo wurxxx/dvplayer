@@ -452,6 +452,6 @@ data class TvPlaybackState(
     val outputAudio: String? = null,
     /** 片源显示宽高比（已含 PAR / 旋转）；未知为 null。embed 直出按它定 Surface 尺寸。 */
     val videoAspect: Float? = null,
-    /** 起播 8s 后内核仍没有真实出视频（黑屏看门狗），界面要解释原因；画面后到会撤回。 */
+    /** 起播 15s 后内核仍没有真实出视频（黑屏看门狗），界面要解释原因；画面后到会撤回。 */
     val noVideo: Boolean = false,
 )

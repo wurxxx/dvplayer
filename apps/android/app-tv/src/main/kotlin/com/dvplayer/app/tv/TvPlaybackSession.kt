@@ -107,11 +107,13 @@ class TvPlaybackSession(
     @Volatile private var mpvRenderCheckAtMs = 0L
     @Volatile private var mpvRenderFallbackFired = false
 
-    /** 最近一次 attach 的 Surface / 尺寸：embed 首帧未出时兜底重挂（surfaceChanged 被跳过）。 */
+    /** 最近一次 attach 的 Surface / 尺寸：embed 首帧未出且 Surface 曾被 detach 时重挂。 */
     @Volatile private var attachedSurface: android.view.Surface? = null
     @Volatile private var attachedWidth: Int = 0
     @Volatile private var attachedHeight: Int = 0
     @Volatile private var attachAtMs: Long = 0L
+    /** 本次 attach 之后是否收到过 detach。没有 detach 时首帧未出多为慢起播，不能重挂。 */
+    @Volatile private var detachedSinceAttach: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = PlaybackPrefs(appContext)
@@ -375,7 +377,7 @@ class TvPlaybackSession(
             engine.setHttpHeaders(source.headers.map { it.name to it.value })
             engine.onVideoSize = { _, _ -> videoSizeSeen = true }
         }
-        // 黑屏看门狗：起播 8s 内核仍没有真实出视频就置 noVideo，界面解释原因。
+        // 黑屏看门狗：起播 15s 内核仍没有真实出视频就置 noVideo，界面解释原因。
         // 判定基于真实出帧信号（Media3：onVideoSize；mpv：vo-configured + 帧尺寸，
         // 口径见 [watchdogNoVideo]），不按「4K + 软解」猜——真盒实测软解 4K
         // 可以出画（只是不流畅），猜错会盖出与事实不符的解释层。置起后继续观察：
@@ -462,7 +464,11 @@ class TvPlaybackSession(
                 "demuxer-lavf-o",
                 source.decryptionKey?.takeIf { it.isNotBlank() }?.let { "decryption_key=$it" } ?: "",
             )
-            engine.setProperty("audio-files", source.audioUrl?.takeIf { it.isNotBlank() } ?: "")
+            // 只在真有伴音轨文件时才下发：空字符串会让 mpv 尝试 open 空路径
+            // （日志 `Cannot open file ''` / `Failed to open .`），白占一次打开失败。
+            source.audioUrl?.takeIf { it.isNotBlank() }?.let {
+                engine.setProperty("audio-files", it)
+            }
             val address = proxy.trim()
             if (address.isNotEmpty()) {
                 engine.setProperty(
@@ -578,22 +584,43 @@ class TvPlaybackSession(
         attachedWidth = width
         attachedHeight = height
         attachAtMs = SystemClock.elapsedRealtime()
+        detachedSinceAttach = false
         postCommand { engine.attach(surface, width, height) }
     }
 
     /**
-     * embed 路径兜底：首帧迟迟未出（旧层退场的 detach 可能把新会话刚 attach 的
-     * Surface 冲掉，而 embed 下 surfaceChanged 被跳过不再重挂）时，把同一 Surface
-     * 重新 attach 一次。只在 embed + mpv 下生效，GL / Media3 返回 false。
+     * embed 路径兜底：仅当本次 attach 之后确实收到过 detach（旧层退场的
+     * surfaceDestroyed→detach 落到新会话，把刚 attach 的 Surface 冲掉），且首帧
+     * 迟迟未出时，才把同一 Surface 重新 attach 一次。只在 embed + mpv 下生效，
+     * GL / Media3 返回 false。
+     *
+     * 不能只看「attach 后 1.5s 还没 vo-configured」就重挂：P7 双轨的 EL 增强层
+     * 软解慢、首帧本来就晚，embed 下重挂同一个 Surface 会让渲染线程重新同步
+     * `set hwdec / wid / vo`，把事件线程卡死（三条命令 3s 超时）并触发 stall 重建。
+     *
+     * vo-configured 读 [MpvPlayer.isVoConfigured] 缓存值而不是同步 getProperty：
+     * 本函数在 Compose 主线程调用，内核活锁（如 P7 embed 核心线程攥在
+     * MediaCodec.dequeueOutputBuffer）时同步 mpv_get_property 会永挂 → ANR。
+     * 心跳停摆说明内核已活锁，重挂也救不活，直接跳过（交给 stall 兜底重建）。
      */
     fun reattachStalledSurfaceIfNeeded(): Boolean {
         if (!embedMpv) return false
         val s = attachedSurface ?: return false
         val mpv = engine as? MpvPlayer ?: return false
-        val configured = mpv.getProperty("vo-configured")?.trim() == "yes"
-        if (configured) return false
-        if (SystemClock.elapsedRealtime() - attachAtMs < 1_500L) return false
-        Log.i(TAG, "embed 首帧未出（attach 可能被旧层 detach 冲掉），重挂 Surface")
+        // 内核活锁：轮询心跳停摆，任何重挂都到不了内核，跳过防 ANR / 防白重挂。
+        if (mpv.pollHeartbeatStalled(TvPlaybackWatchdog.POLL_STALE_MS)) return false
+        val configured = mpv.isVoConfigured()
+        val sinceAttachMs = SystemClock.elapsedRealtime() - attachAtMs
+        if (!embedSurfaceReattachDue(
+                embed = true,
+                hasSurface = true,
+                voConfigured = configured,
+                detachedSinceAttach = detachedSinceAttach,
+                sinceAttachMs = sinceAttachMs,
+            )
+        ) return false
+        detachedSinceAttach = false
+        Log.i(TAG, "embed 首帧未出（attach 后 Surface 曾被 detach），重挂 Surface")
         attach(s, attachedWidth, attachedHeight)
         return true
     }
@@ -602,7 +629,10 @@ class TvPlaybackSession(
         (engine as? Media3Player)?.attachView(view)
     }
 
-    fun detach() = postCommand { engine.detach() }
+    fun detach() {
+        if (attachedSurface != null) detachedSinceAttach = true
+        postCommand { engine.detach() }
+    }
 
     /** Media3 的字幕 cue 回调：mpv 自己把字画进画面，不需要壳层。 */
     fun setOnCues(listener: ((androidx.media3.common.text.CueGroup) -> Unit)?) {
@@ -1229,6 +1259,16 @@ class TvPlaybackSession(
 
 /** 续播 seek 判定：旧实例还在重载过渡期上报旧位置时的安全余量。 */
 private const val RESUME_FRESH_MARGIN_MS = 1_500L
+
+/** embed 首帧兜底重挂判定：只认 attach 后真的发生过 detach，且宽限期过后仍未出画。 */
+internal fun embedSurfaceReattachDue(
+    embed: Boolean,
+    hasSurface: Boolean,
+    voConfigured: Boolean,
+    detachedSinceAttach: Boolean,
+    sinceAttachMs: Long,
+): Boolean = embed && hasSurface && !voConfigured && detachedSinceAttach &&
+    sinceAttachMs >= 1_500L
 
 /**
  * reload（重试 / 解码热切）后续播 seek 的落点判定（null = 还不能 seek）。
