@@ -49,6 +49,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     private val audioPassCalls = mutableListOf<Boolean>()
     private val autoNextCalls = mutableListOf<Boolean>()
     private val decodeCalls = mutableListOf<Boolean>()
+    private val kernelCalls = mutableListOf<String>()
     private val discTitleCalls = mutableListOf<Int>()
 
     @Before
@@ -67,6 +68,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         audioPassCalls.clear()
         autoNextCalls.clear()
         decodeCalls.clear()
+        kernelCalls.clear()
         discTitleCalls.clear()
     }
 
@@ -122,6 +124,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
                         onToggleAudioPassthrough = { audioPassCalls += it },
                         onToggleAutoNext = { autoNextCalls += it },
                         onToggleDecodeMode = { decodeCalls += it },
+                        onSwitchKernel = { kernelCalls += it },
                         video = { /* 视频槽：设备域，测试传空。 */ },
                     )
                 }
@@ -402,6 +405,57 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         compose.onNode(hasText("解码方式") and hasClickAction()).performScrollTo().performClick()
         settle()
         assertTrue(decodeCalls.isEmpty())
+    }
+
+    @Test
+    fun `kernel row switches to the other kernel when clicked`() {
+        val ui = visibleUi()
+        val state = mutableStateOf(
+            TvPlaybackSettings(
+                kernelSwitchable = listOf("MPV", "Media3"),
+                currentKernel = "Media3",
+            ),
+        )
+        render(ui = ui, settingsState = state)
+        compose.onNodeWithText("设置").performClick()
+        settle()
+        compose.onNodeWithText("内核").assertExists()
+        compose.onNodeWithText("当前：Media3（OK 切到 MPV）").assertExists()
+        // 右侧显示当前内核名称徽标（不是「开 / 关」开关）。
+        compose.onNodeWithText("Media3").assertExists()
+        compose.onNode(hasText("内核") and hasClickAction()).performClick()
+        settle()
+        assertEquals(listOf("MPV"), kernelCalls)
+    }
+
+    @Test
+    fun `kernel row shows blocked reason and still reports click`() {
+        val ui = visibleUi()
+        render(
+            ui = ui,
+            settings = TvPlaybackSettings(
+                kernelSwitchable = listOf("MPV", "Media3"),
+                currentKernel = "Media3",
+                kernelBlockedNote = "10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解",
+            ),
+        )
+        compose.onNodeWithText("设置").performClick()
+        settle()
+        compose.onNodeWithText("10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解").assertExists()
+        compose.onNodeWithText("Media3").assertExists()
+        compose.onNode(hasText("内核") and hasClickAction()).performClick()
+        settle()
+        // 点击仍回调（由上层弹操作提示说明被阻止），不静默吞按键。
+        assertEquals(listOf("MPV"), kernelCalls)
+    }
+
+    @Test
+    fun `kernel row is hidden when no kernel is switchable`() {
+        val ui = visibleUi()
+        render(ui = ui, settings = TvPlaybackSettings(kernelSwitchable = emptyList()))
+        compose.onNodeWithText("设置").performClick()
+        settle()
+        compose.onNodeWithText("内核").assertDoesNotExist()
     }
 
     // ------------------------------------------------------------ 选集
@@ -872,7 +926,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
             focusPanelContent()
         }
         render(ui = ui)
-        compose.onNodeWithText("OK 确认 · ↑ 回标签行 · BACK 隐藏控制条").assertExists()
+        compose.onNodeWithText("OK 确认 · ↑↓ 移焦 · ↑ 到顶回标签行 · BACK 隐藏控制条").assertExists()
         // 焦点自然移回标签行（胶囊 onFocusChanged 置真，不是请求标记）：提示行随之切到标签行口径。
         ui.focusTabRow()
         settle()
@@ -909,6 +963,18 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         compose.mainClock.advanceTimeBy(1_000)
         settle()
         compose.onNodeWithText("快进 10s").assertDoesNotExist()
+    }
+
+    @Test
+    fun `notice hint shows and clears itself after 2_6s`() {
+        val ui = visibleUi()
+        render(ui = ui)
+        ui.showNotice("10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解")
+        settle()
+        compose.onNodeWithText("10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解").assertExists()
+        compose.mainClock.advanceTimeBy(2_700)
+        settle()
+        compose.onNodeWithText("10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解").assertDoesNotExist()
     }
 
     // ------------------------------------------------------------ 直播直链

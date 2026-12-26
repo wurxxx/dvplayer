@@ -753,26 +753,17 @@ class MpvPlayer(
      * 注意 `panscan` 只对「视频矩形超出窗口」的裁切有效，认不出片源自带的
      * 上下黑边（2.39:1 内容装在 16:9 帧里时高度方向的留边裁不掉）；要裁那部分
      * 得用 `video-crop` 或 `video-zoom`，本播放器不追求彻底去黑边。
+     *
+     * `vo=mediacodec_embed` 不走缩放：MediaCodec 直接把帧输出到 Surface，上面这些
+     * 属性全部被 VO 忽略（画面会按 Surface 尺寸拉伸）。embed 的画面比例由 TV 壳层
+     * 按 [PlaybackState.videoAspect] 调整 SurfaceView 尺寸实现，这里不下发属性，
+     * 避免切回 libmpv 时残留 `video-zoom` / `video-aspect-override`。
      */
     override fun setAspect(keepAspect: Boolean, panscan: Float, aspectOverride: String) {
+        if (embed) return
         setProperty("keepaspect", if (keepAspect) "yes" else "no")
         setProperty("panscan", panscan.coerceIn(0f, 1f).toString())
         setProperty("video-aspect-override", aspectOverride.ifEmpty { "no" })
-        // vo=mediacodec_embed 忽略 keepaspect/panscan/video-aspect-override（VO 不缩放）：
-        // 用 video-zoom 把画面裁到目标比例。
-        val vp = getProperty("video-params/par")?.toDoubleOrNull() ?: 1.0
-        val vw = getProperty("dwidth")?.toDoubleOrNull() ?: 0.0
-        val vh = getProperty("dheight")?.toDoubleOrNull() ?: 0.0
-        if (!embed || vw <= 0 || vh <= 0) return
-        val src = vw * vp / vh
-        var zoom = 1.0
-        if (panscan > 0f) {
-            zoom += panscan * 0.25
-        } else {
-            val target = aspectOverride.toDoubleOrNull()
-            if (target != null && target > 0.0) zoom = src / target
-        }
-        setProperty("video-zoom", "%.6f".format(zoom))
     }
 
     /** `hwdec-current` 是 mpv 当前真正在用的解码方式；"no" 就是软解。 */
@@ -781,6 +772,13 @@ class MpvPlayer(
         if (mode.isEmpty()) return null
         return mode != "no"
     }
+
+    /**
+     * 当前视频轨的编码 profile（如 HEVC `Main 10`、H.264 `High 10`）；
+     * 轨道还没就绪或容器没带 profile 时返回 null。
+     */
+    fun videoCodecProfile(): String? =
+        getProperty("current-tracks/video/codec-profile")?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * 实际输出：
@@ -840,6 +838,10 @@ class MpvPlayer(
         val cacheAheadMs = (propSeconds("demuxer-cache-duration") * 1000).toLong()
         val cacheSpeed = getProperty("cache-speed")?.toDoubleOrNull()
             ?.takeIf { !it.isNaN() && it > 0 } ?: 0.0
+        // 显示比例（含 PAR / 旋转）。embed 直出 VO 不缩放，TV 壳层按它给 SurfaceView
+        // 定尺寸；非 embed 路径由 mpv 自己按比例居中，这里只是顺手带上。
+        val videoAspect = getProperty("video-params/aspect")?.trim()?.toFloatOrNull()
+            ?.takeIf { it.isFinite() && it > 0f }
         return PlaybackState(
             positionMs = positionMs,
             durationMs = (duration * 1000).toLong(),
@@ -851,6 +853,7 @@ class MpvPlayer(
             started = positionMs > 0,
             bufferedMs = maxOf(cacheTimeMs, positionMs + cacheAheadMs, positionMs),
             cacheSpeedBps = cacheSpeed.toLong(),
+            videoAspect = videoAspect,
         )
     }
 

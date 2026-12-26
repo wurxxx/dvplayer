@@ -96,7 +96,7 @@ private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
  * - ↓ / MENU 唤出底部标签行（选集 / 原画 / 字幕 / 音轨 / 倍速 / 设置 / 信息），
  *   焦点落在标签上即自动展开对应内容（向下展开动画），不再需要 OK 确认；
  * - 标签行内 ←→ 移焦切标签、↓ / OK 进内容第一项（选集抽屉 = 当前剧集卡）；
- *   内容内 ↑ 逐层回标签行（多季抽屉剧集行 ↑ 先回季胶囊行）、OK 确认；
+ *   内容内 ↑ 逐项上移、首项再 ↑ 回标签行（多季抽屉剧集行 ↑ 先回季胶囊行）、OK 确认；
  *   信息标签聚焦即显示信息层；BACK 隐藏控制条；
  * - 非控制态：OK 播放/暂停（出错重试）、←/→ seek ±10s 长按阶梯加速（直播禁用）、
  *   物理媒体键照旧；暂停时屏幕中央显示大播放钮（点按 / OK 继续）；
@@ -135,13 +135,14 @@ fun TvPlaybackScreen(
     onToggleAudioPassthrough: (Boolean) -> Unit = {},
     onToggleAutoNext: (Boolean) -> Unit = {},
     onToggleDecodeMode: (Boolean) -> Unit = {},
+    onSwitchKernel: (String) -> Unit = {},
     video: @Composable () -> Unit,
     /**
      * 视频之上、控制层之下的字幕叠层（宿主给 Media3 的 SubtitleView；ui-tv
      * 自身不依赖 media3-ui）。默认空：mpv 内核自己把字画进画面，不叠。
      */
     subtitleOverlay: @Composable () -> Unit = {},
-    /** 字幕面板的诚实提示（如 embed 直出不渲染字幕）；null 不显示。 */
+    /** 字幕面板的补充提示（如外挂字幕加载中）；null 不显示。 */
     subtitleNote: String? = null,
 ) {
     val palette = DvTheme.palette
@@ -308,6 +309,13 @@ fun TvPlaybackScreen(
         val hint = ui.seekHint ?: return@LaunchedEffect
         delay(900)
         if (ui.seekHint == hint) ui.seekHint = null
+    }
+    // 操作提示（切内核被阻止等）2.6s 后自清；重复触发按 noticeTick 重新计时。
+    LaunchedEffect(ui.noticeTick) {
+        val tick = ui.noticeTick
+        val hint = ui.noticeHint ?: return@LaunchedEffect
+        delay(2_600)
+        if (ui.noticeTick == tick && ui.noticeHint == hint) ui.noticeHint = null
     }
 
     // 标签内容区（面板 / 选集抽屉 / 信息）滑出动画：退场时 ui 状态已先清空，
@@ -489,6 +497,7 @@ fun TvPlaybackScreen(
                                     onToggleAudioPassthrough = onToggleAudioPassthrough,
                                     onToggleAutoNext = onToggleAutoNext,
                                     onToggleDecodeMode = onToggleDecodeMode,
+                                    onSwitchKernel = onSwitchKernel,
                                 )
                             }
                             TvSheetKind.NONE -> Unit
@@ -534,14 +543,14 @@ fun TvPlaybackScreen(
                     ) {
                         Text(
                             // 屏上按键提示随键位走（内容在标签行下方展开：标签行
-                            // ↓/OK 进内容，内容里 ↑ 逐层收回标签行）。
+                            // ↓/OK 进内容，内容里 ↑ 逐项上移、首项再 ↑ 收回标签行）。
                             when {
                                 ui.panelContentFocused && ui.drawerOpen && ui.drawerOnSeasons ->
                                     "OK 选季 · ↓ 进剧集 · ↑ 回标签行 · BACK 隐藏控制条"
                                 ui.panelContentFocused && ui.drawerOpen ->
                                     if (seasons.size > 1) "OK 换集 · ←→ 移焦 · ↑ 回季胶囊 · BACK 隐藏控制条"
                                     else "OK 换集 · ←→ 移焦 · ↑ 回标签行 · BACK 隐藏控制条"
-                                ui.panelContentFocused -> "OK 确认 · ↑ 回标签行 · BACK 隐藏控制条"
+                                ui.panelContentFocused -> "OK 确认 · ↑↓ 移焦 · ↑ 到顶回标签行 · BACK 隐藏控制条"
                                 (ui.barFocused || ui.tagRowFocused) && ui.infoOpen -> "←→ 切标签 · BACK 隐藏控制条"
                                 ui.barFocused || ui.tagRowFocused -> "←→ 切标签 · ↓/OK 进内容 · BACK 隐藏控制条"
                                 ui.live -> "OK 播放/暂停 · ↓/MENU 控制条 · 媒体键 播放/停止"
@@ -634,6 +643,19 @@ fun TvPlaybackScreen(
                     Spacer(Modifier.height(14.dp))
                     Text("按 OK 重试 · BACK 退出", color = palette.accentInk, fontSize = 12.sp)
                 }
+            }
+        }
+
+        // 一次性操作提示（如切内核被阻止的原因）：画在最上层（控制层 / 面板之上），
+        // 独立于控制层显隐，2.6s 自动消失。
+        ui.noticeHint?.let { hint ->
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xEE101014), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text(hint, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -873,6 +895,7 @@ private fun TvControlPanel(
     onToggleAudioPassthrough: (Boolean) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onToggleDecodeMode: (Boolean) -> Unit,
+    onSwitchKernel: (String) -> Unit,
 ) {
     when (ui.activeTab) {
         TvPlaybackTab.EPISODES -> Unit
@@ -927,6 +950,7 @@ private fun TvControlPanel(
             onToggleAudioPassthrough = onToggleAudioPassthrough,
             onToggleAutoNext = onToggleAutoNext,
             onToggleDecodeMode = onToggleDecodeMode,
+            onSwitchKernel = onSwitchKernel,
         )
     }
 }
@@ -957,13 +981,18 @@ private fun VideoQualityPanel(
                 label = label,
                 selected = aspectMode == value,
                 firstFocusRequester = first.takeIf { index == 0 },
+                onFocusChange = { if (it) ui.panelFirstItemFocused = index == 0 },
             ) { onSetAspect(value) }
         }
         if (state.videoCodec != null) {
             PanelSectionLabel("画质")
             // 「画质」行展示实际解码方式 + 编码：硬解 / 软解 + hev1，别只露编码让人误会。
             val decodeMode = if (settings.hardwareDecode) "硬解" else "软解"
-            PanelOptionRow(label = "当前解码 · $decodeMode · ${state.videoCodec}", selected = true) {}
+            PanelOptionRow(
+                label = "当前解码 · $decodeMode · ${state.videoCodec}",
+                selected = true,
+                onFocusChange = { if (it) ui.panelFirstItemFocused = false },
+            ) {}
         }
     }
 }
@@ -986,10 +1015,12 @@ private fun TrackListPanel(
         // 诚实提示（如 embed 直出不渲染字幕）：面板顶部说明，轨道行照常可选。
         note?.let { PanelHintText(it) }
         if (showOff) {
+            val isFirst = pending
             PanelOptionRow(
                 label = "关",
                 selected = offSelected,
-                firstFocusRequester = first.takeIf { pending },
+                firstFocusRequester = first.takeIf { isFirst },
+                onFocusChange = { if (it) ui.panelFirstItemFocused = isFirst },
             ) { onSelect(null) }
             pending = false
         }
@@ -997,10 +1028,12 @@ private fun TrackListPanel(
             PanelHintText("当前片源没有可用轨道")
         } else {
             tracks.forEach { track ->
+                val isFirst = pending
                 PanelOptionRow(
                     label = track.title,
                     selected = track.selected,
-                    firstFocusRequester = first.takeIf { pending },
+                    firstFocusRequester = first.takeIf { isFirst },
+                    onFocusChange = { if (it) ui.panelFirstItemFocused = isFirst },
                 ) {
                     onSelect(track.id)
                 }
@@ -1033,6 +1066,7 @@ private fun DiscTitlePanel(
                     label = title.label,
                     selected = title.current,
                     firstFocusRequester = first.takeIf { index == 0 },
+                    onFocusChange = { if (it) ui.panelFirstItemFocused = index == 0 },
                 ) { onSelect(title.index) }
             }
         }
@@ -1065,10 +1099,16 @@ private fun SpeedPanel(
                 label = formatSpeed(speed),
                 selected = selected,
                 firstFocusRequester = first.takeIf { index == 0 },
+                onFocusChange = { if (it) ui.panelFirstItemFocused = index == 0 },
             ) { onPick(speed) }
         }
         if (kotlin.math.abs(current - 1f) >= 0.01f) {
-            PanelOptionRow(label = "恢复原速", selected = false, onClick = onReset)
+            PanelOptionRow(
+                label = "恢复原速",
+                selected = false,
+                onFocusChange = { if (it) ui.panelFirstItemFocused = false },
+                onClick = onReset,
+            )
         }
     }
 }
@@ -1085,16 +1125,36 @@ private fun SettingsPanel(
     onToggleAudioPassthrough: (Boolean) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onToggleDecodeMode: (Boolean) -> Unit,
+    onSwitchKernel: (String) -> Unit,
 ) {
     val first = ui.panelFirstRequesters[TvPlaybackTab.SETTINGS]
     PanelColumn {
         // 飞牛口径：左侧菜单 + 右侧子选项；TV 端用纵向开关行，每行即时生效并落盘。
         PanelSectionLabel("播放")
+        if (settings.kernelSwitchable.isNotEmpty()) {
+            val current = settings.currentKernel ?: settings.kernelSwitchable.first()
+            val next = settings.kernelSwitchable.firstOrNull { it != current }
+            val blocked = settings.kernelBlockedNote != null
+            PanelKernelRow(
+                label = "内核",
+                value = when {
+                    blocked -> settings.kernelBlockedNote.orEmpty()
+                    next != null -> "当前：$current（OK 切到 $next）"
+                    else -> "当前：$current"
+                },
+                kernel = current,
+                blocked = blocked,
+                enabled = next != null,
+                firstFocusRequester = first,
+                onFocusChange = { if (it) ui.panelFirstItemFocused = true },
+            ) { if (next != null) onSwitchKernel(next) }
+        }
         PanelToggleRow(
             label = "HDR 直出",
             value = if (settings.hdrPassthrough) "开启（显示端支持就直出）" else "关闭（一律 SDR）",
             checked = settings.hdrPassthrough,
-            firstFocusRequester = first,
+            firstFocusRequester = if (settings.kernelSwitchable.isEmpty()) first else null,
+            onFocusChange = { if (it) ui.panelFirstItemFocused = settings.kernelSwitchable.isEmpty() },
         ) { onToggleHdrPassthrough(!settings.hdrPassthrough) }
         PanelToggleRow(
             label = "音频直通",
@@ -1104,11 +1164,13 @@ private fun SettingsPanel(
                 else -> "开启（设备不支持时回落解码）"
             },
             checked = settings.audioPassthrough,
+            onFocusChange = { if (it) ui.panelFirstItemFocused = false },
         ) { onToggleAudioPassthrough(!settings.audioPassthrough) }
         PanelToggleRow(
             label = "自动连播",
             value = if (settings.autoNext) "开启" else "关闭",
             checked = settings.autoNext,
+            onFocusChange = { if (it) ui.panelFirstItemFocused = false },
         ) { onToggleAutoNext(!settings.autoNext) }
         PanelSectionLabel("高级")
         val decodeHint = if (settings.decodeSwitchable) "OK 切换" else "当前内核不可切"
@@ -1117,6 +1179,7 @@ private fun SettingsPanel(
             value = "当前：${if (settings.hardwareDecode) "硬解优先" else "软件解码"}（$decodeHint）",
             checked = settings.hardwareDecode,
             enabled = settings.decodeSwitchable,
+            onFocusChange = { if (it) ui.panelFirstItemFocused = false },
         ) { if (settings.decodeSwitchable) onToggleDecodeMode(!settings.hardwareDecode) }
         spec?.let { s ->
             PanelHintText(
@@ -1175,6 +1238,7 @@ private fun PanelOptionRow(
     label: String,
     selected: Boolean,
     firstFocusRequester: FocusRequester? = null,
+    onFocusChange: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     val palette = DvTheme.palette
@@ -1186,7 +1250,10 @@ private fun PanelOptionRow(
             .then(firstFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .fillMaxWidth()
             .heightIn(min = 44.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChange(it.isFocused)
+            }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .tvFocusRing(focused, shape)
             .background(
@@ -1222,6 +1289,7 @@ private fun PanelToggleRow(
     checked: Boolean = true,
     enabled: Boolean = true,
     firstFocusRequester: FocusRequester? = null,
+    onFocusChange: (Boolean) -> Unit = {},
     onToggle: () -> Unit,
 ) {
     val palette = DvTheme.palette
@@ -1233,7 +1301,10 @@ private fun PanelToggleRow(
             .then(firstFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .fillMaxWidth()
             .heightIn(min = 44.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChange(it.isFocused)
+            }
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -1282,6 +1353,81 @@ private fun PanelToggleRow(
         )
     }
 }
+
+/**
+ * 内核行：右侧显示当前内核名称徽标（不是「开 / 关」——内核是 Media3 ↔ MPV
+ * 二选一，不是开关）；副标题在可切换时提示下一个内核，被策略锁定时直接写原因。
+ */
+@Composable
+private fun PanelKernelRow(
+    label: String,
+    value: String,
+    kernel: String,
+    blocked: Boolean,
+    enabled: Boolean,
+    firstFocusRequester: FocusRequester? = null,
+    onFocusChange: (Boolean) -> Unit = {},
+    onClick: () -> Unit,
+) {
+    val palette = DvTheme.palette
+    var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        Modifier
+            .then(firstFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChange(it.isFocused)
+            }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .tvFocusRing(focused, shape)
+            .background(
+                if (focused) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                shape,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = Color.White.copy(alpha = if (enabled) 0.92f else 0.55f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                value,
+                color = if (blocked) KernelBlockedInk else palette.accentInk,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = kernel,
+            color = if (blocked) Color.White.copy(alpha = 0.85f) else palette.onAccent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            modifier = Modifier
+                .background(
+                    if (blocked) Color.White.copy(alpha = 0.14f) else palette.accent,
+                    RoundedCornerShape(999.dp),
+                )
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    }
+}
+
+private val KernelBlockedInk = Color(0xFFFFB74D)
 
 // ------------------------------------------------------------ 进度条 / 信息层 / 抽屉
 

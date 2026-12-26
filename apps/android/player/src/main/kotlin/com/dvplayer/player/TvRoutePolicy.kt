@@ -69,6 +69,11 @@ object TvRoutePolicy {
          * 有 Cues → true；缺 Cues → false。非 MKV 留 null，按容器正常走）。
          */
         val media3Seekable: Boolean? = null,
+        /**
+         * 片源带字幕轨（内嵌或服务端外挂）。MKV 走 mpv embed 时字幕画不出来，
+         * 所以可 seek 且带字幕的 MKV 自动路由到 Media3（字幕 / 选轨可用）。
+         */
+        val hasSubtitles: Boolean = false,
         /** mpv 是否支持 `vo=mediacodec_embed` 硬解直出（设备能力探测）。 */
         val mpvEmbed: Boolean = false,
         /**
@@ -260,7 +265,12 @@ object TvRoutePolicy {
         }
         if (hasHw) {
             // 设备有该编码硬解：交 Media3 硬解（DV 规则已先判）。
-            return Decision(EngineId.MEDIA3, mode = DecodeMode.MEDIA3, note = "${codec!!.label} → Media3 硬解")
+            val note = if (device.matroska == true && device.hasSubtitles) {
+                "MKV 字幕 → Media3 硬解"
+            } else {
+                "${codec!!.label} → Media3 硬解"
+            }
+            return Decision(EngineId.MEDIA3, mode = DecodeMode.MEDIA3, note = note)
         }
         if (!hwKnown) {
             // 编码未知 / 硬解探测失败：不武断软解，交 mpv 硬解起播（有 embed 用 embed）。
@@ -278,12 +288,17 @@ object TvRoutePolicy {
     }
 
     /**
-     * 片源是否优先走 mpv：MKV 容器、容器探测失败（matroska=null，保守按未知 →
-     * mpv），或 Media3 seek 明确不可靠（缺 Cues，media3Seekable=false）。探明是
-     * 非 MKV（matroska=false）且 seek 无异常时不触发这里。
+     * 片源是否优先走 mpv：
+     * - MKV 容器、容器探测失败（matroska=null，保守按未知 → mpv），或 Media3
+     *   seek 明确不可靠（缺 Cues，media3Seekable=false）；
+     * - MKV 带字幕且确认有 Cues 时例外：交给 Media3 才能渲染字幕 / 选轨；
+     *   无字幕的 MKV 维持 mpv embed（实测 seek / 直出更稳）。
+     * 探明是非 MKV（matroska=false）且 seek 无异常时不触发这里。
      */
     private fun isMpvPreferred(device: Device): Boolean =
-        device.matroska != false || device.media3Seekable == false
+        device.media3Seekable == false ||
+            device.matroska == null ||
+            (device.matroska == true && (!device.hasSubtitles || device.media3Seekable != true))
 
     /**
      * mpv 侧的决策：硬解优先；设备有 embed 能力且允许 embed 且硬解可用时用

@@ -181,6 +181,11 @@ class Media3Player(
             if (FfmpegLibrary.isAvailable()) {
                 setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             }
+            Log.i(
+                TAG,
+                "音频渲染：ffmpegJNI=${FfmpegLibrary.isAvailable()}，" +
+                    "extensionMode=${if (FfmpegLibrary.isAvailable()) "ON" else "OFF"}",
+            )
         }
 
     private val trackSelector = DefaultTrackSelector(appContext).apply {
@@ -222,6 +227,8 @@ class Media3Player(
 
     private var listener: PlayerEngine.Listener? = null
     private var surfaceView: SurfaceView? = null
+    /** 当前交给 ExoPlayer 的 Surface（与壳层 SurfaceView 绑定），用于判断是否已 attach。 */
+    private var currentSurface: Surface? = null
 
     /** 画面裁切模式；[attachView] 之后要重新套一次（换 Surface 会丢）。 */
     private var resizeMode: Int = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
@@ -230,6 +237,9 @@ class Media3Player(
     private var lastState: PlaybackState? = null
     private var lastTracks: List<TrackInfo> = emptyList()
     private var polling = false
+
+    /** 最近一次视频显示比例（含 PAR / 旋转）；还没拿到视频参数时为 null。 */
+    private var videoAspect: Float? = null
 
     /** reload 后等轨道就绪再恢复的音轨 id。 */
     private var pendingAudioRestore: String? = null
@@ -299,6 +309,12 @@ class Media3Player(
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoAspect = media3VideoAspect(
+                        width = videoSize.width,
+                        height = videoSize.height,
+                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+                        rotationDegrees = videoSize.unappliedRotationDegrees,
+                    )
                     onVideoSize?.invoke(videoSize.width, videoSize.height)
                 }
             }
@@ -397,23 +413,27 @@ class Media3Player(
     }
 
     override fun attach(surface: Surface, width: Int, height: Int) {
-        // ExoPlayer 需要 View 才能正确处理屏幕旋转 / 尺寸变化；这里由
-        // [attachView] 传入 SurfaceView，保持与 mpv 的 attach 语义一致。
-        Log.i(TAG, "attach surface ${width}x$height（用 attachView 接管画面）")
-    }
-
-    /** SurfaceView 交给 ExoPlayer；它自己管理 Surface 生命周期。 */
-    fun attachView(view: SurfaceView) {
-        surfaceView = view
-        player.setVideoSurfaceView(view)
+        // 直接把 SurfaceView 的 Surface 交给 ExoPlayer：默认缩放按 Surface 尺寸等比
+        // 居中并保留黑边（和 mpv VO 一样），壳层按目标比例缩 SurfaceView 就能强制
+        // 16:9 / 4:3 / 拉伸填满。注意不能改用 setVideoSurfaceView——那走 TextureView
+        // 缩放，SurfaceView 怎么变都只是画面裁切 / letterbox，不会拉伸。
+        // 必须在主线程调（setVideoSurface 会碰 ExoPlayer 的 ApplicationLooper）。
+        surfaceView = null
+        currentSurface = surface
         player.setVideoScalingMode(resizeMode)
+        player.setVideoSurface(surface)
+        Log.i(TAG, "attach surface ${width}x$height")
     }
 
     /**
-     * 画面比例。Media3 的缩放模式只有「保持比例」和「保持比例 + 裁切」两种，
-     * 没有拉伸，也没有强制比例：这两种模式在 Media3 上退化为适应。
-     * DV 走 mpv，HDR10+ 片源和手动切内核会走这里。
+     * 画面比例：Media3 内核不做比例缩放（[setAspect] 只映射裁切），
+     * 强制 16:9 / 4:3 / 拉伸填满由 TV 壳层改 SurfaceView 尺寸实现。
      */
+    fun attachView(view: SurfaceView) {
+        // 画面走 [attach] 的裸 Surface，不再用 setVideoSurfaceView（它会把
+        // 缩放模式切回适配 TextureView 的行为，SurfaceView 尺寸变化不生效）。
+    }
+
     override fun setAspect(keepAspect: Boolean, panscan: Float, aspectOverride: String) {
         val mode = if (panscan > 0f && keepAspect) {
             C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
@@ -421,11 +441,12 @@ class Media3Player(
             C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         }
         resizeMode = mode
-        surfaceView?.let { player.setVideoScalingMode(mode) }
+        if (currentSurface != null) player.setVideoScalingMode(mode)
     }
 
     override fun detach() {
-        surfaceView?.let { player.clearVideoSurfaceView(it) }
+        player.clearVideoSurface()
+        currentSurface = null
         surfaceView = null
     }
 
@@ -433,6 +454,11 @@ class Media3Player(
         currentUrl = url
         subtitles.clear()
         chapters = if (url.contains("://")) emptyList() else Mp4Chapters.parse(File(url))
+        // 重新 load 后强制下一轮轮询重新上报 State / Tracks，重试与切集时
+        // 轨道恢复 / 默认字幕才会再走一遍。
+        lastState = null
+        lastTracks = emptyList()
+        videoAspect = null
         player.setMediaItem(buildItem(url))
         player.prepare()
         player.playWhenReady = true
@@ -473,6 +499,9 @@ class Media3Player(
         subtitles += MediaItem.SubtitleConfiguration.Builder(uri)
             .setMimeType(mime)
             .setLabel(label)
+            // Format.id 会带上它：壳层据此认出内核报出的外挂字幕轨（handoff
+            // 保留外挂选择，面板也不重复合成行）。
+            .setId(path)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
         pendingSubtitleLabel = label
@@ -504,6 +533,15 @@ class Media3Player(
     }
 
     override fun selectTrack(kind: TrackKind, trackId: String) {
+        if (kind == TrackKind.SUB && trackId == "no") {
+            // 字幕面板的「关」行：关闭文本轨，别把 "no" 当 group 下标吞掉。
+            // clearOverridesOfType 别漏：之前选轨留下的 override 会盖过「禁用文本轨」。
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            return
+        }
         val parts = trackId.split(':')
         val groupIndex = parts.getOrNull(1)?.toIntOrNull() ?: return
         val trackIndex = parts.getOrNull(2)?.toIntOrNull() ?: return
@@ -515,9 +553,10 @@ class Media3Player(
         }
         if (group.type != expected) return
         val override = TrackSelectionOverride(group.mediaTrackGroup, trackIndex)
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+        val builder = player.trackSelectionParameters.buildUpon()
             .setOverrideForType(override)
-            .build()
+        if (kind == TrackKind.SUB) builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        player.trackSelectionParameters = builder.build()
     }
 
     override fun state(): PlaybackState {
@@ -537,11 +576,13 @@ class Media3Player(
                 player.playbackState == Player.STATE_ENDED,
             // ExoPlayer 只给缓存到的位置，没有「字节 / 秒」；速度条留给 mpv 显示。
             bufferedMs = player.bufferedPosition.coerceAtLeast(position),
+            videoAspect = videoAspect,
         )
     }
 
     override fun tracks(): List<TrackInfo> {
         val out = mutableListOf<TrackInfo>()
+        val externalIds = subtitles.mapNotNull { it.id }.toSet()
         player.currentTracks.groups.forEachIndexed { groupIndex, group ->
             val kind = when (group.type) {
                 C.TRACK_TYPE_VIDEO -> TrackKind.VIDEO
@@ -551,6 +592,7 @@ class Media3Player(
             }
             for (trackIndex in 0 until group.length) {
                 val format = group.getTrackFormat(trackIndex)
+                val externalId = format.id?.takeIf { it in externalIds }
                 out += TrackInfo(
                     id = "${group.type}:$groupIndex:$trackIndex",
                     kind = kind,
@@ -559,9 +601,10 @@ class Media3Player(
                         ?: "${kindLabel(kind)} $trackIndex",
                     language = format.language,
                     // 调试页用：字幕轨没有 codecs，退回显示 MIME，便于核对外部字幕类型。
-                    codec = format.codecs ?: format.id ?: format.sampleMimeType,
+                    codec = format.codecs ?: format.sampleMimeType ?: format.id,
                     selected = group.isTrackSelected(trackIndex),
-                    external = false,
+                    external = externalId != null,
+                    externalFilename = externalId,
                 )
             }
         }
@@ -715,6 +758,27 @@ class Media3Player(
     private companion object {
         const val TAG = "DvMedia3"
     }
+}
+
+/**
+ * Media3 `VideoSize` → 显示宽高比（已按 PAR / 旋转换算，如 2.39 宽银幕）。
+ * 宽高非法时返回 null；TV 壳层按它给 SurfaceView 定尺寸（和 mpv embed 同一口径）。
+ */
+internal fun media3VideoAspect(
+    width: Int,
+    height: Int,
+    pixelWidthHeightRatio: Float,
+    rotationDegrees: Int,
+): Float? {
+    if (width <= 0 || height <= 0) return null
+    val par = pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val rotated = ((rotationDegrees % 180) + 180) % 180 == 90
+    val aspect = if (rotated) {
+        height.toFloat() / (width * par)
+    } else {
+        (width * par) / height
+    }
+    return aspect.takeIf { it.isFinite() && it > 0f }
 }
 
 /**

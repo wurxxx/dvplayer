@@ -58,6 +58,34 @@ class TvExternalSubtitlesTest {
     }
 
     @Test
+    fun `选中外挂合成行或内核已报出的外挂轨都能找回外挂直链`() {
+        val streams = listOf(track("a"), track("b"))
+        // 合成行：按 external:<下标> 从 subtitleStreams 取直链。
+        assertEquals(
+            "http://x/b.srt",
+            TvExternalSubtitles.urlForSelection("external:1", emptyList(), streams),
+        )
+        // 内核已报出的外挂轨（mpv external-filename / Media3 SubtitleConfiguration id）。
+        val kernel = listOf(
+            TrackInfo(
+                id = "text:0:0",
+                kind = TrackKind.SUB,
+                title = "b.srt",
+                external = true,
+                externalFilename = "http://x/b.srt",
+            ),
+            TrackInfo(id = "1", kind = TrackKind.SUB, title = "ENG"),
+        )
+        assertEquals(
+            "http://x/b.srt",
+            TvExternalSubtitles.urlForSelection("text:0:0", kernel, streams),
+        )
+        assertNull(TvExternalSubtitles.urlForSelection("1", kernel, streams))
+        assertNull(TvExternalSubtitles.urlForSelection("no", kernel, streams))
+        assertNull(TvExternalSubtitles.urlForSelection("external:9", kernel, streams))
+    }
+
+    @Test
     fun `纯外挂源合成行且选中态凭挂起直链`() {
         val streams = listOf(track("a", language = "zh-CN"))
         val eligible = TvExternalSubtitles.eligible(streams, emptySet())

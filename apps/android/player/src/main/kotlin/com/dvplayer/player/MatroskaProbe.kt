@@ -39,6 +39,10 @@ object MatroskaProbe {
     private const val ID_SEEK_ID = 0x53AB
     private const val ID_CLUSTER = 0x1F43B675
     private const val ID_CUES = 0x1C53BB6B
+    private const val ID_TRACKS = 0x1654AE6B
+    private const val ID_TRACK_ENTRY = 0xAE
+    private const val ID_TRACK_TYPE = 0x83
+    private const val ID_CODEC_ID = 0x86
 
     /** 顶层元素 ID 文本（探测结果里给路由用）。 */
     const val KIND_MATROSKA = "matroska"
@@ -53,6 +57,10 @@ object MatroskaProbe {
     data class Info(
         val isMatroska: Boolean?,
         val hasCues: Boolean?,
+        /** Tracks 里是否有字幕轨（TrackType=17）；本地源没有媒体库轨道元数据时靠它路由。 */
+        val hasSubtitleTracks: Boolean = false,
+        /** Tracks 里主视频轨的归一编码名（如 `hevc` / `h264`）；读不到为 null。 */
+        val videoCodec: String? = null,
     )
 
     /** 只读头部这么多字节：EBML / Segment / SeekHead / Info / Tracks 都在这里。 */
@@ -89,7 +97,111 @@ object MatroskaProbe {
         val afterEbml = skipElement(buf, 0, len) ?: return Info(true, null)
         val seg = readId(buf, afterEbml, len) ?: return Info(true, null)
         if (seg.first != ID_SEGMENT) return Info(true, null)
-        return Info(true, scanCues(buf, len, seg))
+        val tracks = scanTracks(buf, len, seg)
+        return Info(
+            isMatroska = true,
+            hasCues = scanCues(buf, len, seg),
+            hasSubtitleTracks = tracks.hasSubtitleTracks,
+            videoCodec = tracks.videoCodec,
+        )
+    }
+
+    private data class TrackScan(
+        val hasSubtitleTracks: Boolean = false,
+        val videoCodec: String? = null,
+    )
+
+    /**
+     * 扫 Segment 顶层元素找 Tracks（通常在第一个 Cluster 之前）。只读轨道类型与
+     * 编码，用于本地源缺媒体库元数据时补 `hasSubtitles` / `videoCodec`。
+     */
+    private fun scanTracks(buf: ByteArray, len: Int, seg: Pair<Int, Int>): TrackScan {
+        val segSize = readVint(buf, seg.second, len) ?: return TrackScan()
+        var p = segSize.second
+        var guard = 0
+        while (p < len) {
+            if (guard++ >= 64) return TrackScan()
+            val id = readId(buf, p, len) ?: return TrackScan()
+            val size = readVint(buf, id.second, len) ?: return TrackScan()
+            val bodyStart = size.second
+            if (id.first == ID_CLUSTER) return TrackScan()
+            if (size.first < 0) return TrackScan()
+            val bodyEndLong = bodyStart.toLong() + size.first
+            if (bodyEndLong > len || bodyEndLong <= p) return TrackScan()
+            if (id.first == ID_TRACKS) {
+                return parseTracks(buf, bodyStart, bodyEndLong.toInt())
+            }
+            p = bodyEndLong.toInt()
+        }
+        return TrackScan()
+    }
+
+    private fun parseTracks(buf: ByteArray, start: Int, end: Int): TrackScan {
+        var hasSubtitles = false
+        var videoCodec: String? = null
+        var i = start
+        var guard = 0
+        while (i < end && guard++ < 64) {
+            val id = readId(buf, i, end) ?: break
+            val size = readVint(buf, id.second, end) ?: break
+            val bodyStart = size.second
+            if (size.first < 0) break
+            val bodyEndLong = bodyStart.toLong() + size.first
+            if (bodyEndLong > end || bodyEndLong <= i) break
+            if (id.first == ID_TRACK_ENTRY) {
+                val entry = parseTrackEntry(buf, bodyStart, bodyEndLong.toInt())
+                if (entry.first) hasSubtitles = true
+                if (videoCodec == null) videoCodec = entry.second
+            }
+            i = bodyEndLong.toInt()
+        }
+        return TrackScan(hasSubtitles, videoCodec)
+    }
+
+    /** @return (是否字幕轨, 视频轨归一编码名或 null) */
+    private fun parseTrackEntry(buf: ByteArray, start: Int, end: Int): Pair<Boolean, String?> {
+        var trackType: Long? = null
+        var codecId: String? = null
+        var i = start
+        var guard = 0
+        while (i < end && guard++ < 64) {
+            val id = readId(buf, i, end) ?: break
+            val size = readVint(buf, id.second, end) ?: break
+            val bodyStart = size.second
+            if (size.first < 0) break
+            val bodyEndLong = bodyStart.toLong() + size.first
+            if (bodyEndLong > end || bodyEndLong <= i) break
+            val bodyEnd = bodyEndLong.toInt()
+            when (id.first) {
+                ID_TRACK_TYPE -> if (bodyEnd > bodyStart) {
+                    var v = 0L
+                    for (k in bodyStart until bodyEnd) v = (v shl 8) or (buf[k].toLong() and 0xFF)
+                    trackType = v
+                }
+                ID_CODEC_ID -> codecId = String(buf, bodyStart, bodyEnd - bodyStart, Charsets.US_ASCII).trim()
+            }
+            i = bodyEnd
+        }
+        return when (trackType) {
+            1L -> false to mapVideoCodec(codecId)
+            17L -> true to null
+            else -> false to null
+        }
+    }
+
+    private fun mapVideoCodec(codecId: String?): String? {
+        val c = codecId?.trim()?.uppercase().orEmpty()
+        if (c.isEmpty()) return null
+        return when {
+            c.startsWith("V_MPEGH/ISO/HEVC") || c.contains("HEVC") || c.contains("H265") -> "hevc"
+            c.startsWith("V_MPEG4/ISO/AVC") || c.contains("H264") || c.contains("AVC") -> "h264"
+            c == "V_VP8" -> "vp8"
+            c == "V_VP9" -> "vp9"
+            c == "V_AV1" -> "av1"
+            c.startsWith("V_MPEG2") -> "mpeg2"
+            c.startsWith("V_MPEG4/ISO") || c.startsWith("V_MPEG4/") -> "mpeg4"
+            else -> null
+        }
     }
 
     /**

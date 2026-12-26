@@ -3,6 +3,7 @@ package com.dvplayer.app.tv
 import com.dvplayer.core.SubtitleTrack
 import com.dvplayer.data.TrackLabels
 import com.dvplayer.player.TrackInfo
+import com.dvplayer.player.TrackKind
 import com.dvplayer.ui.tv.TvTrack
 
 /**
@@ -28,6 +29,23 @@ internal object TvExternalSubtitles {
     /** 面板行 id 解析出的 subtitleStreams 下标；非外挂行返回 null。 */
     fun streamIndex(id: String): Int? =
         if (id.startsWith(ID_PREFIX)) id.removePrefix(ID_PREFIX).toIntOrNull() else null
+
+    /**
+     * 面板里点中的字幕行对应的服务端外挂直链：
+     * - `external:<n>` 合成行 → subtitleStreams[n].url；
+     * - 内核已报出的外挂轨（mpv `external-filename` / Media3 SubtitleConfiguration id）→ 直链。
+     * 内嵌轨 / 关字幕 / 无效下标返回 null。
+     */
+    fun urlForSelection(
+        id: String,
+        tracks: List<TrackInfo>,
+        streams: List<SubtitleTrack>,
+    ): String? {
+        val index = streamIndex(id)
+        if (index != null) return streams.getOrNull(index)?.url?.takeIf { it.isNotBlank() }
+        return tracks.firstOrNull { it.kind == TrackKind.SUB && it.id == id }
+            ?.externalFilename?.takeIf { it.isNotBlank() }
+    }
 
     /**
      * 可合成面板行的外挂字幕轨：`isExternal`、带直链、且内核还没报出来。

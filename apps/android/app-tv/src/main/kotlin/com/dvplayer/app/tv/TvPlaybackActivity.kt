@@ -16,6 +16,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,7 @@ import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.PlayerTitles
 import com.dvplayer.data.childrenAll
 import com.dvplayer.design.DvTheme
+import com.dvplayer.player.DecodeMode
 import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.DolbyVisionProbe
 import com.dvplayer.player.EngineId
@@ -78,6 +80,7 @@ import com.dvplayer.ui.tv.TvSeason
 import com.dvplayer.ui.tv.TvSpec
 import com.dvplayer.ui.tv.TvTrackPanelKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.dvplayer.data.runCatchingNoCancellation
 
@@ -92,7 +95,7 @@ import com.dvplayer.data.runCatchingNoCancellation
  * - ↓ / MENU 唤出底部标签行（选集 / 原画 / 字幕 / 音轨 / 倍速 / 设置 / 信息）并
  *   聚焦第一颗标签，焦点落在标签上即自动展开对应内容（不再需要 OK 确认）；
  * - 标签行内 ←→ 移焦切标签、内容随之切换；↓ 进当前标签内容第一项；内容区
- *   ←→ 选值、OK 确认；↑ 回标签行（内容保持展开）；BACK 隐藏控制条；
+ *   ←→ 选值、OK 确认；↑ 逐项上移，首项再 ↑ 回标签行（内容保持展开）；BACK 隐藏控制条；
  * - 非控制态：OK 播放/暂停（错误时重试）、←→ seek ±10s（长按阶梯加速
  *   10s→30s→60s，直播直链禁用）；
  * - 物理媒体键始终有效：播放/暂停、快进/快退 ±10s（直播禁用）、停止（= 退出
@@ -201,6 +204,9 @@ class TvPlaybackActivity : ComponentActivity() {
                             s?.close()
                         },
                         hasOtherSession = { s -> sessionRef?.let { it !== s } == true },
+                        onCurrentPositionMs = { sessionRef?.state?.value?.positionMs ?: 0L },
+                        onCurrentHandoff = { sessionRef?.handoffSnapshot() },
+                        onCurrentSession = { sessionRef },
                         onSeek = { delta ->
                             sessionRef?.let { s ->
                                 s.seekTo((s.state.value.positionMs + delta).coerceAtLeast(0))
@@ -416,6 +422,8 @@ private sealed interface Load {
         val records: List<PlayRecord> = emptyList(),
         /** 解码方式展示名（路由结果的 [com.dvplayer.player.DecodeMode]；手动极简覆盖用）。 */
         val decodeMode: String? = null,
+        /** 路由结果的 mpv 软解标记：切内核时据此决定是否强制软解（DV P5 / 无硬解）。 */
+        val routeForceSoft: Boolean = false,
         /** 容器格式标签（探测确认 MKV 才有）；未知 / 非 MKV 为 null。 */
         val container: String? = null,
         /** 降级原因（DV P5 改路由等），播放页规格 chips / 信息层写清；无降级为 null。 */
@@ -435,6 +443,9 @@ private fun TvPlaybackRoute(
     onSessionGone: (TvPlaybackSession) -> Unit,
     onCloseSession: () -> Unit,
     hasOtherSession: (TvPlaybackSession) -> Boolean,
+    onCurrentPositionMs: () -> Long = { 0L },
+    onCurrentHandoff: () -> TvPlaybackHandoff? = { null },
+    onCurrentSession: () -> TvPlaybackSession? = { null },
     onSeek: (Long) -> Unit,
     onTogglePause: () -> Unit,
     onCycleAudio: () -> Unit,
@@ -471,6 +482,10 @@ private fun TvPlaybackRoute(
         )
         return
     }
+    // 切内核 / 运行期回退：先等旧会话把内核释放完（关 mpv GL 渲染线程），再改状态
+    // 重建会话。否则 Compose 先拆旧 SurfaceView 时，旧渲染线程可能卡在
+    // eglSwapBuffers，3s 后泄线程并在 Mali 驱动里崩溃（10-bit 直链回退实测）。
+    val switchHandler = remember { Handler(Looper.getMainLooper()) }
     // 主界面挂过 holder 就共用同一个仓库；直接 adb 进来时自己建一个连上。
     val repo = remember {
         (DvRepoHolder.repo ?: DvRepository(context).also { DvRepoHolder.repo = it })
@@ -486,6 +501,15 @@ private fun TvPlaybackRoute(
     // 跟着变（复用换集机制：旧会话 close、新会话以软解起播）。每条目一次
     // （remember(itemId) 归零），软解实例不再挂 stall 回调，不循环。
     var softRetry by remember(itemId) { mutableIntStateOf(0) }
+    // 内核切换手动档（设置面板「内核」行）：null = 按路由结果；非 null = 用户指定
+    // 的内核（MPV / MEDIA3）。切过之后 TvRoutePolicy 仍按 AUTO 走只影响下次起播，
+    // 会话按它重建并以当前位置续播（见 ReadyPlayback 的 kernelOverride / resumeMs）。
+    var kernelOverride by remember(itemId) { mutableStateOf<EngineId?>(null) }
+    // 切内核时要续播到的位置：onKernelSwitch 先把当前会话位置记在这里，
+    // 新会话构造时把它当作 startPositionMs（新会话首帧出来前就能落位）。
+    var kernelSwitchResumeMs by remember(itemId) { mutableStateOf<Long?>(null) }
+    // 切内核时带过去的倍速 / 比例 / 字幕 / 音轨偏好（新会话构造时套回）。
+    var kernelHandoff by remember(itemId) { mutableStateOf<TvPlaybackHandoff?>(null) }
     // 媒体库加载失败后的重试计数：递增即重新 load。
     var loadAttempt by remember(itemId) { mutableIntStateOf(0) }
     // 换集重跑时先把值清成 null：produceState 的 state 无键，旧值会保留到
@@ -575,6 +599,28 @@ private fun TvPlaybackRoute(
                 },
                 softRetry = softRetry,
                 onStallFallback = { softRetry++ },
+                kernelOverride = kernelOverride,
+                resumeMs = kernelSwitchResumeMs,
+                handoff = kernelHandoff,
+                onSwitchKernel = { target, posOverride, handoffOverride ->
+                    // 读当前会话位置与播放偏好：新会话从这一点续播并套回偏好。
+                    val old = onCurrentSession()
+                    val pos = posOverride ?: onCurrentPositionMs()
+                    val snapshot = handoffOverride ?: onCurrentHandoff()
+                    val apply = {
+                        kernelSwitchResumeMs = pos
+                        kernelHandoff = snapshot
+                        kernelOverride = if (target == EngineId.MEDIA3) EngineId.MEDIA3 else EngineId.MPV
+                    }
+                    // 这里先收起控制层避免旧画面继续占屏；旧会话交给 closeAndThen
+                    // 收尾后再换新会话（旧 DisposableEffect 的 close 幂等）。
+                    ui.closeControls()
+                    if (old != null) {
+                        old.closeAndThen { switchHandler.post(apply) }
+                    } else {
+                        apply()
+                    }
+                },
                 onSetSpeed = onSetSpeed,
                 onSetAspect = onSetAspect,
                 onToggleHdrPassthrough = onToggleHdrPassthrough,
@@ -604,6 +650,10 @@ private fun ReadyPlayback(
     onPlayEpisode: (String) -> Unit,
     softRetry: Int,
     onStallFallback: () -> Unit,
+    kernelOverride: EngineId? = null,
+    resumeMs: Long? = null,
+    handoff: TvPlaybackHandoff? = null,
+    onSwitchKernel: (EngineId, Long?, TvPlaybackHandoff?) -> Unit = { _, _, _ -> },
     onSetSpeed: (Float) -> Unit = {},
     onSetAspect: (String) -> Unit = {},
     onToggleHdrPassthrough: (Boolean) -> Unit = {},
@@ -615,18 +665,117 @@ private fun ReadyPlayback(
     // （手机侧 PlaybackController.recovery 同口径，只 Media3 → mpv，不循环）。
     var engineFallback by remember(load.play.url) { mutableIntStateOf(0) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val actualEngineId = if (engineFallback > 0 && load.engineId == EngineId.MEDIA3) {
+    // 运行期 10-bit 回退（改用 mpv embed / 切 Media3）需要的本地状态：按片源 / 手动
+    // 切核归零——手动切核会带新的 resumeMs / handoff（见 onSwitchKernel），本地旧值
+    // 不能继续盖过它们。
+    var mpvEmbedFallback by remember(load.play.url, kernelOverride) { mutableStateOf(false) }
+    var localResumeMs by remember(load.play.url, kernelOverride) { mutableStateOf<Long?>(null) }
+    var localHandoff by remember(load.play.url, kernelOverride) { mutableStateOf<TvPlaybackHandoff?>(null) }
+    // 回退 / 拦截切内核时的说明（显示在设置面板与信息层）。
+    var renderNote by remember(load.play.url) { mutableStateOf<String?>(null) }
+    // 运行期已确认片源是 >8-bit（片源元数据缺位深时由 mpv 属性认出），
+    // 之后再点切到 MPV 也按拦截处理，避免反复黑屏回退。
+    var runtimeHighBitDepth by remember(load.play.url) { mutableStateOf(false) }
+    val glEs3Device = remember { com.dvplayer.player.GlesProbe.supportsGlEs3(context) }
+    val sourceHighBitDepth = remember(load.info) {
+        isHighBitDepthVideo(
+            bitDepth = load.info?.video?.bitDepth,
+            codecProfile = load.info?.video?.profile,
+            pixelFormat = load.info?.video?.pixelFormat,
+        )
+    }
+    val routedEngineId = if (engineFallback > 0 && load.engineId == EngineId.MEDIA3) {
         EngineId.MPV
     } else {
         load.engineId
     }
-    // 解码路由结果（load() 里 TvRoutePolicy 定死）：mpv embed / mpv 软解 / 硬解，
-    // 会话按这个起播，不再靠 kernelNote 猜。软解重建（stall 兜底）时不能用 embed：
-    // embed 是 MediaCodec 直出链路，不做软解。
-    val routeSoft = load.engineId == EngineId.MPV &&
-        load.decodeMode == com.dvplayer.player.DecodeMode.MPV_SOFT.label
-    val softDecode = softRetry > 0 || routeSoft
-    val embed = !softDecode && load.decodeMode == com.dvplayer.player.DecodeMode.MPV_EMBED.label
+    val requestedEngineId = kernelOverride ?: routedEngineId
+    // 解码路由结果（load() 里 TvRoutePolicy 定死）：mpv embed / mpv 软解 / 硬解。
+    val mpvRouted = load.engineId == EngineId.MPV
+    val requestedRouteSoft = requestedEngineId == EngineId.MPV &&
+        if (mpvRouted) {
+            load.decodeMode == com.dvplayer.player.DecodeMode.MPV_SOFT.label
+        } else {
+            load.routeForceSoft
+        }
+    // 原路由本身可走 embed / 软解时，切回 MPV 仍走合法路径，不受 10-bit GL 封锁限制。
+    // 切到 mpv（路由是 Media3，含回退 / 手动切核）统一走 GL（带 libass 字幕）；
+    // 只有路由结果本身指定 embed（autoAllowEmbed=!glEs3 且落到 mpv 路由）才走 embed。
+    val requestedEmbed = requestedEngineId == EngineId.MPV && !requestedRouteSoft &&
+        if (mpvRouted) {
+            load.decodeMode == DecodeMode.MPV_EMBED.label
+        } else {
+            false
+        }
+    // 能否在播放中切换内核：原盘（mpv 专属）不切；有选单 / 音频直链 / 加密 / 代理
+    // 的源也不切（Media3 不认识盘结构、不走代理，ClearKey 固定 mpv）。
+    val media3Usable = !load.play.disc &&
+        load.play.decryptionKey.isNullOrEmpty() &&
+        load.play.audioUrl.isNullOrEmpty() &&
+        load.proxy.isBlank()
+    val kernelSwitchable = listOf("MPV", "Media3").takeIf { media3Usable }.orEmpty()
+    // 10-bit 自动回退只在 Media3 能正确播放时用（DV 必须留给 mpv 整形）。
+    val media3FallbackUsable = media3Usable && load.dvProfile == null
+    // GL ES 2.x（RK3528 / Mali-450）上 mpv GL 硬解 >8-bit 无法导入 AFBC / nv12_10
+    // 输出（画面纯黑）：已知 10-bit 时别起 MPV GL，直接改用 Media3 硬解；Media3
+    // 不可用（原盘 / 代理 / DV）才退回 mpv 硬解直出（embed，字幕不可用）。
+    // 10-bit GL ES 2.x 封锁与回退计划（纯函数，单测见 TvPlaybackActivityTest）。
+    val highBitDepth = sourceHighBitDepth || runtimeHighBitDepth
+    val kernelFallbackPlan = tvKernelFallbackPlan(
+        requestedEngineId = requestedEngineId,
+        requestedRouteSoft = requestedRouteSoft,
+        requestedEmbed = requestedEmbed,
+        mpvEmbedFallback = mpvEmbedFallback,
+        glEs3 = glEs3Device,
+        highBitDepth = highBitDepth,
+        media3FallbackUsable = media3FallbackUsable,
+        engineFallback = engineFallback,
+    )
+    val mpvGlBlocked = kernelFallbackPlan.mpvGlBlocked
+    // Media3 失败回退（engineFallback>0）后不能又被 10-bit 策略送回 Media3，否则第二次
+    // 失败直接错误层；此时改走 embed 硬解直出兜底。
+    val fallbackToEmbed = kernelFallbackPlan.fallbackToEmbed
+    val autoEngineFallback = kernelFallbackPlan.autoEngineFallback
+    val actualEngineId = if (autoEngineFallback) EngineId.MEDIA3 else requestedEngineId
+    val routeSoft = actualEngineId == EngineId.MPV && requestedRouteSoft
+    val softDecode = actualEngineId == EngineId.MPV && (softRetry > 0 || routeSoft)
+    val embed = actualEngineId == EngineId.MPV && !softDecode &&
+        (requestedEmbed || fallbackToEmbed || mpvEmbedFallback)
+    val autoRenderNote = when {
+        mpvGlBlocked && autoEngineFallback ->
+            "10-bit 视频在此设备无法用 MPV GL 渲染，已改用 Media3 硬解"
+        fallbackToEmbed ->
+            "10-bit 视频在此设备无法用 MPV GL 渲染，已改用 mpv 硬解直出（不渲染字幕）"
+        else -> null
+    }
+    val currentKernelLabel = if (actualEngineId == EngineId.MEDIA3) "Media3" else "MPV"
+    // 10-bit 在 GL ES 2.x 上无法用 MPV GL 渲染（MPV 软解也不够实时）：设置页
+    // 「内核」行直接写明锁定原因，点击仍回调 onSwitchKernel 弹一次提示，不再静默。
+    // 目标 MPV 若是合法 embed / 软解 / 回退 embed 路径则不封锁；只有会再次被自动
+    // 改回 Media3 的 GL 路径才封锁。
+    val targetMpvSoft = if (mpvRouted) {
+        load.decodeMode == DecodeMode.MPV_SOFT.label
+    } else {
+        load.routeForceSoft
+    }
+    val targetMpvEmbed = mpvRouted && load.decodeMode == DecodeMode.MPV_EMBED.label
+    val targetMpvPlan = tvKernelFallbackPlan(
+        requestedEngineId = EngineId.MPV,
+        requestedRouteSoft = targetMpvSoft,
+        requestedEmbed = targetMpvEmbed,
+        mpvEmbedFallback = mpvEmbedFallback,
+        glEs3 = glEs3Device,
+        highBitDepth = highBitDepth,
+        media3FallbackUsable = media3FallbackUsable,
+        engineFallback = engineFallback,
+    )
+    val mpvGlTargetBlocked = tvMpvKernelSwitchBlocked(targetMpvPlan)
+    val mpvGlBlockedMessage = "10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解"
+    val kernelBlockedNote = if (mpvGlTargetBlocked && actualEngineId != EngineId.MPV) {
+        mpvGlBlockedMessage
+    } else {
+        null
+    }
     // 设置面板的「解码方式」跟实际路由 / 软解重建对齐（强制软解时不能还显示硬解优先）。
     LaunchedEffect(load.play.url, softDecode) {
         ui.softwareDecode = softDecode
@@ -649,27 +798,88 @@ private fun ReadyPlayback(
             0
         }
     }
-    val session = remember(load.play.url, softRetry, engineFallback) {
+    // 当前会话引用：运行期回退要先 closeAndThen 等旧内核收尾再改状态建新会话。
+    val localSessionRef = remember { arrayOfNulls<TvPlaybackSession>(1) }
+    val effectiveResumeMs = localResumeMs ?: resumeMs
+    val effectiveHandoff = localHandoff ?: handoff
+    val media3AutoFallbackArmed = actualEngineId == EngineId.MEDIA3 && engineFallback == 0 &&
+        (autoEngineFallback || (load.engineId == EngineId.MEDIA3 && kernelOverride == null))
+    val session = remember(
+        load.play.url,
+        softRetry,
+        engineFallback,
+        actualEngineId,
+        effectiveResumeMs,
+        effectiveHandoff,
+        embed,
+    ) {
         TvPlaybackSession(
             context = context,
             repo = repo,
             source = load.play,
             engineId = actualEngineId,
             dvProfile = load.dvProfile,
-            startPositionMs = if (load.play.disc && discStartMs > 0) discStartMs else load.startMs,
+            startPositionMs = when {
+                effectiveResumeMs != null && effectiveResumeMs > 0L -> effectiveResumeMs
+                load.play.disc && discStartMs > 0 -> discStartMs
+                else -> load.startMs
+            },
             proxy = load.proxy,
             mediaInfo = load.info,
             allowSelfSigned = load.allowSelfSigned,
-            onStallFallback = onStallFallback,
-            onEngineFallback = if (load.engineId == EngineId.MEDIA3 && engineFallback == 0) {
+            // 切到 Media3 时 mpv 的 stall 软解兜底不适用（软解重建只救 mpv）。
+            onStallFallback = if (actualEngineId == EngineId.MPV) onStallFallback else null,
+            // Media3 失败回退 mpv 只在「自动 / 路由选的 Media3 且首次失败」时触发；
+            // 用户手动切到 Media3 后失败不循环回退（保留用户选择）。
+            onEngineFallback = if (media3AutoFallbackArmed) {
                 { mainHandler.post { engineFallback++ } }
             } else {
                 null
             },
+            // MPV GL 起播后才发现 >8-bit（片源元数据缺位深 / 直链）：自动切回
+            // Media3 硬解或改用 embed 直出，并从当前位置 + 偏好续播。先等旧会话
+            // 关闭（渲染线程退出）再换会话，旧 SurfaceView 在关闭前保持挂载。
+            onMpvRenderIncompatible = if (actualEngineId == EngineId.MPV) {
+                { positionMs, snapshot ->
+                    mainHandler.post {
+                        // engineFallback>0 时 tvKernelFallbackPlan 已把 10-bit 目标定为
+                        // embed，不能再报“改用 Media3”，否则实际路由与说明矛盾。
+                        val wantMedia3 = media3FallbackUsable && engineFallback == 0
+                        val apply = {
+                            runtimeHighBitDepth = true
+                            localResumeMs = positionMs
+                            localHandoff = snapshot
+                            if (wantMedia3) {
+                                renderNote =
+                                    "10-bit 视频在此设备无法用 MPV GL 渲染，已自动改用 Media3 硬解"
+                            } else {
+                                renderNote =
+                                    "10-bit 视频在此设备无法用 MPV GL 渲染，已改用 mpv 硬解直出（不渲染字幕）"
+                                mpvEmbedFallback = true
+                            }
+                        }
+                        if (wantMedia3 || !embed) {
+                            val old = localSessionRef[0]
+                            if (old != null) {
+                                old.closeAndThen { mainHandler.post(apply) }
+                            } else {
+                                apply()
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            },
+            handoff = effectiveHandoff,
             forceSoftDecode = softDecode,
             mpvEmbed = embed,
         )
     }
+    localSessionRef[0] = session
+    // 切内核是「重建会话」：session 的 remember 键变化后 Compose 会重建会话对象，
+    // 旧会话的 DisposableEffect 在 onDispose 里 close（已幂等）；Crossfade 的
+    // 240ms 退场窗口内旧层还挂着旧会话，onSwitchKernel 先收控制层避免误操作。
     // 会话挂到 Activity 上供键位分发；离开时摘掉。换集时旧会话走这里 close：
     // 只 save 不 close 的话上一集的内核不释放、还会继续出声（手机端换集也是
     // 先停旧会话）。close 幂等，Activity 退出路径重复调也没事。
@@ -684,6 +894,18 @@ private fun ReadyPlayback(
     }
 
     val state by session.state.collectAsState()
+    // embed 首帧兜底：切内核重建会话时，旧层退场的 surfaceDestroyed→detach 可能落到
+    // 新会话并冲掉它刚 attach 的 embed Surface；而 embed 下 surfaceChanged 被跳过不再
+    // 重挂，SurfaceView 会停在旧帧（黑屏、声音正常）。这里等一会再检查，未出画就重挂
+    // 同一 Surface（只 embed+mpv 生效，GL / Media3 直接返回 false）。
+    LaunchedEffect(session, embed) {
+        if (!embed) return@LaunchedEffect
+        delay(2_500)
+        if (session.reattachStalledSurfaceIfNeeded()) {
+            delay(2_000)
+            session.reattachStalledSurfaceIfNeeded()
+        }
+    }
     val error by session.error.collectAsState()
 
     // ---- 原盘：标题表 / 菜单状态镜像到界面状态 ----
@@ -819,7 +1041,18 @@ private fun ReadyPlayback(
     // 降级 / 直通 / 解码），拿不到才退回片源声称格式。实际解码编码在
     // state.videoCodec 里，屏幕层合并展示。路由长文案（kernelNote）不进 chips，
     // 只在信息层 / 设置面板展示。
-    val spec = remember(load, state.outputVideo, state.outputAudio, actualEngineId, ui.softwareDecode) {
+    val spec = remember(
+        load,
+        state.outputVideo,
+        state.outputAudio,
+        actualEngineId,
+        ui.softwareDecode,
+        softRetry,
+        engineFallback,
+        embed,
+        autoRenderNote,
+        renderNote,
+    ) {
         val v = load.info?.video
         TvSpec(
             kernel = if (actualEngineId == EngineId.MPV) "MPV" else "Media3",
@@ -830,7 +1063,7 @@ private fun ReadyPlayback(
             resolution = if (v?.width != null && v?.height != null) "${v.width}×${v.height}" else null,
             frameRate = v?.frameRate?.takeIf { it > 0 }?.let(::fpsLabel),
             dynamicRange = state.outputVideo
-                // embed 直出没有 EGL / DV 元数据：内核回报前/拿不到时不能退回片源
+                // embed 直出没有 EGL / DV 元数据：内核回报前拿不到时不能退回片源
                 // 声称的 Dolby Vision（实际只输出 BL）；等 outputInfo 给真实标签。
                 ?: if (v?.dolbyVision == true && !embed) "Dolby Vision" else null,
             degradation = listOfNotNull(
@@ -840,7 +1073,9 @@ private fun ReadyPlayback(
             note = listOfNotNull(
                 load.kernelNote,
                 if (softRetry > 0) "正在以软件解码重试…" else null,
-            ).joinToString(" · ").ifBlank { null },
+                autoRenderNote,
+                renderNote,
+            ).distinct().joinToString(" · ").ifBlank { null },
             audioOutput = state.outputAudio,
         )
     }
@@ -926,7 +1161,15 @@ private fun ReadyPlayback(
                 onSetAspect(mode)
             },
             aspectMode = ui.aspectMode,
-            settings = playbackSettings(ui, spec, playbackPrefs, embed),
+            settings = playbackSettings(
+                ui,
+                spec,
+                playbackPrefs,
+                embed,
+                kernelSwitchable = kernelSwitchable,
+                currentKernel = currentKernelLabel,
+                kernelBlockedNote = kernelBlockedNote,
+            ),
             onToggleHdrPassthrough = onToggleHdrPassthrough,
             onToggleAudioPassthrough = onToggleAudioPassthrough,
             onToggleAutoNext = onToggleAutoNext,
@@ -936,13 +1179,30 @@ private fun ReadyPlayback(
                 val software = !hardware
                 if (session.setSoftwareDecode(software)) ui.softwareDecode = software
             },
-            // embed 直出链路不渲染字幕：面板顶部给诚实提示（选轨仍可用，切回
-            // GL / Media3 的解码方式重启播放后生效）。
+            // 播放中切内核（MPV ↔ Media3）：重建会话续播（仅普通片源，见 kernelSwitchable）。
+            // GL ES 2.x 设备上 10-bit 无法用 MPV GL 渲染：直接拦截并写说明，保持
+            // Media3 硬解不黑屏（片源元数据缺位深时由会话运行期回退兜住）。
+            onSwitchKernel = { target ->
+                if (kernelSwitchable.isNotEmpty()) {
+                    val targetEngine =
+                        if (target.equals("Media3", ignoreCase = true)) EngineId.MEDIA3 else EngineId.MPV
+                    if (targetEngine == EngineId.MPV && mpvGlTargetBlocked) {
+                        Log.i(TAG, "切内核被阻止：$mpvGlBlockedMessage")
+                        renderNote = mpvGlBlockedMessage
+                        ui.showNotice(mpvGlBlockedMessage)
+                    } else {
+                        renderNote = null
+                        onSwitchKernel(targetEngine, null, null)
+                    }
+                }
+            },
+            // embed 直出（vo=mediacodec_embed）不渲染字幕 / OSD，面板顶部如实提示。
             subtitleNote = if (embed) {
                 "embed 直出不渲染字幕；可在设置里切换解码方式（GL / 硬解）后重播"
             } else {
                 null
             },
+
             subtitleOverlay = {
                 // AndroidView 的 factory 只跑一次：换集后 session 变了要连 View 一起换。
                 subtitleView?.let { view ->
@@ -954,7 +1214,23 @@ private fun ReadyPlayback(
             video = {
                 // AndroidView 的 factory 只跑一次：换集后 session 变了要连 View 一起换。
                 key(session) {
-                    AndroidView(factory = { surfaceView }, modifier = Modifier.fillMaxSize())
+                    // embed 直出（vo=mediacodec_embed）与 Media3 直出都不做 VO 缩放：
+                    // MediaCodec 的帧会铺满 SurfaceView，所以由壳层按目标比例给
+                    // SurfaceView 定尺寸并居中，多出来的区域露出窗口黑底。mpv GL
+                    // 由内核自己按比例居中，SurfaceView 保持整屏。
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val shellAspect = embed || actualEngineId == EngineId.MEDIA3
+                        val targetAspect =
+                            if (shellAspect) embedAspectRatio(ui.aspectMode, state.videoAspect) else null
+                        AndroidView(
+                            factory = { surfaceView },
+                            modifier = if (targetAspect != null) {
+                                Modifier.aspectRatio(targetAspect)
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                        )
+                    }
                 }
             },
         )
@@ -1002,8 +1278,14 @@ private fun DirectPlayback(
             isDirect = true,
         )
     }
-    // 直链（live_url / 调试入口）固定走 mpv GL（不走路由，不强制 embed）。
-    val session = remember(play.url) {
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    // 直链固定先起 mpv GL；运行期发现 >8-bit（RK3528 GL 无法渲染）时退回
+    // mpv 硬解直出（embed）并带过倍速 / 比例 / 轨道偏好；live 不续播位置。
+    var embedFallback by remember(play.url) { mutableStateOf(false) }
+    var handoff by remember(play.url) { mutableStateOf<TvPlaybackHandoff?>(null) }
+    var renderNote by remember(play.url) { mutableStateOf<String?>(null) }
+    val liveSessionRef = remember { arrayOfNulls<TvPlaybackSession>(1) }
+    val session = remember(play.url, embedFallback, handoff) {
         TvPlaybackSession(
             context = context,
             repo = repo,
@@ -1015,10 +1297,33 @@ private fun DirectPlayback(
             mediaInfo = null,
             allowSelfSigned = true,
             onStallFallback = null,
+            onMpvRenderIncompatible = { _, snapshot ->
+                mainHandler.post {
+                    if (!embedFallback) {
+                        val old = liveSessionRef[0]
+                        val apply = {
+                            renderNote = "10-bit 视频在此设备无法用 MPV GL 渲染，已改用 mpv 硬解直出（不渲染字幕）"
+                            handoff = snapshot
+                            embedFallback = true
+                        }
+                        // 先等旧 GL 会话彻底关闭（渲染线程退出）再换 embed 会话：
+                        // 旧 SurfaceView 保持挂载到 close 完成，避免 eglSwapBuffers
+                        // 卡在已销毁 Surface 上（timeout 泄漏后 Mali 崩溃）。
+                        if (old != null) {
+                            old.closeAndThen { mainHandler.post(apply) }
+                        } else {
+                            apply()
+                        }
+                    }
+                }
+            },
+            handoff = handoff,
             forceSoftDecode = false,
             live = true,
+            mpvEmbed = embedFallback,
         )
     }
+    liveSessionRef[0] = session
     DisposableEffect(session) {
         onSession(session)
         onDispose {
@@ -1072,7 +1377,6 @@ private fun DirectPlayback(
             })
         }
     }
-
     // SourceBadge 等小组件要读 LocalDvRepo（同 ReadyPlayback 的包裹）。
     CompositionLocalProvider(LocalDvRepo provides repo) {
     TvPlaybackScreen(
@@ -1094,12 +1398,12 @@ private fun DirectPlayback(
         onPlayEpisode = {},
         spec = TvSpec(
             kernel = "MPV",
-            // 直播直链固定 mpv GL：解码方式同样按实际生效值显硬解 / 软解。
+            // 直播直链固定 mpv：解码方式同样按实际生效值显硬解 / 软解。
             decode = if (ui.softwareDecode) "软解" else "硬解",
             resolution = null,
             dynamicRange = state.outputVideo,
             degradation = null,
-            note = null,
+            note = renderNote,
             audioOutput = state.outputAudio,
         ),
         onSelectTrack = { kind, id ->
@@ -1128,9 +1432,21 @@ private fun DirectPlayback(
             val software = !hardware
             if (session.setSoftwareDecode(software)) ui.softwareDecode = software
         },
+        subtitleNote = if (embedFallback) "embed 直出不渲染字幕" else null,
         video = {
             key(session) {
-                AndroidView(factory = { surfaceView }, modifier = Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val targetAspect =
+                        if (embedFallback) embedAspectRatio(ui.aspectMode, state.videoAspect) else null
+                    AndroidView(
+                        factory = { surfaceView },
+                        modifier = if (targetAspect != null) {
+                            Modifier.aspectRatio(targetAspect)
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    )
+                }
             }
         },
     )
@@ -1142,6 +1458,56 @@ internal fun fpsLabel(fps: Double): String =
     if (fps % 1.0 == 0.0) "${fps.toLong()}fps"
     else "%.3f".format(fps).trimEnd('0').trimEnd('.') + "fps"
 
+/**
+ * embed 直出的目标显示比例；null 表示整屏拉伸。
+ *
+ * `vo=mediacodec_embed` 不做缩放：MediaCodec 的帧直接输出到 SurfaceView，View
+ * 多大画面就拉伸成多大。所以按模式给 SurfaceView 定尺寸并居中（窗口黑底补边）：
+ * - `""`（适应）：跟随片源显示比例（[videoAspect]，含 PAR / 旋转）；
+ * - `"16:9"` / `"4:3"`：按指定比例放进屏幕（片源被拉伸到该画幅）；
+ * - `"fill"`（拉伸填满）：整屏。
+ * 片源比例未知（还没拿到视频参数）时返回 null，先整屏、拿到后自动收紧。
+ */
+internal fun embedAspectRatio(mode: String, videoAspect: Float?): Float? = when (mode) {
+    "16:9" -> 16f / 9f
+    "4:3" -> 4f / 3f
+    "fill" -> null
+    else -> videoAspect?.takeIf { it.isFinite() && it > 0f }
+}
+
+/** 10-bit 在 GL ES 2.x 上的内核回退计划（三个互斥/相关判定集中在这里，单测钉住）。 */
+internal data class TvKernelFallbackPlan(
+    /** 这次请求的是 mpv GL 且 10-bit 在 GL ES 2.x 上不可渲染。 */
+    val mpvGlBlocked: Boolean,
+    /** 改走 mpv embed 硬解直出（Media3 不可用，或 Media3 失败回退已经用过一次）。 */
+    val fallbackToEmbed: Boolean,
+    /** 自动改走 Media3 硬解（仅首次，未触发过 Media3 失败回退）。 */
+    val autoEngineFallback: Boolean,
+)
+
+internal fun tvKernelFallbackPlan(
+    requestedEngineId: EngineId,
+    requestedRouteSoft: Boolean,
+    requestedEmbed: Boolean,
+    mpvEmbedFallback: Boolean,
+    glEs3: Boolean,
+    highBitDepth: Boolean,
+    media3FallbackUsable: Boolean,
+    engineFallback: Int,
+): TvKernelFallbackPlan {
+    val blocked = requestedEngineId == EngineId.MPV && !requestedRouteSoft &&
+        !requestedEmbed && !mpvEmbedFallback && !glEs3 && highBitDepth
+    return TvKernelFallbackPlan(
+        mpvGlBlocked = blocked,
+        fallbackToEmbed = blocked && (!media3FallbackUsable || engineFallback > 0),
+        autoEngineFallback = blocked && media3FallbackUsable && engineFallback == 0,
+    )
+}
+
+/** 手动切回 MPV 是否仍被 10-bit GL 封锁（目标路由是合法 embed / 软解 / 回退 embed 时不封锁）。 */
+internal fun tvMpvKernelSwitchBlocked(targetMpvPlan: TvKernelFallbackPlan): Boolean =
+    targetMpvPlan.mpvGlBlocked && !targetMpvPlan.fallbackToEmbed
+
 /** 设置面板的开关键值（从 PlaybackPrefs 读当前值；解码方式看内核能力）。 */
 @Composable
 private fun playbackSettings(
@@ -1149,6 +1515,9 @@ private fun playbackSettings(
     spec: TvSpec?,
     prefs: PlaybackPrefs?,
     embed: Boolean = false,
+    kernelSwitchable: List<String> = emptyList(),
+    currentKernel: String? = null,
+    kernelBlockedNote: String? = null,
 ): TvPlaybackSettings {
     val context = LocalContext.current
     // 读同一个 PlaybackPrefs 实例（Activity 传入）：它里面的 mutableState 才会在
@@ -1162,6 +1531,9 @@ private fun playbackSettings(
         // 解码方式热切只有 mpv 支持（Media3 走平台解码器）；embed 直出链路也不
         // 支持热切到软解，禁用。拿不到 spec 时按 mpv 默认放行。
         decodeSwitchable = !embed && (spec?.isMpv ?: true),
+        kernelSwitchable = kernelSwitchable,
+        currentKernel = currentKernel,
+        kernelBlockedNote = kernelBlockedNote,
     )
 }
 
@@ -1187,13 +1559,11 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             play.url.contains("://") -> play.dvProfile
             else -> runCatching { DolbyVisionProbe.probe(play.url)?.profile }.getOrNull()
         }
-        // TV 侧路由（2026-12 定，见 TvRoutePolicy）：
+        // TV 侧路由（2026-12 定，见 TvRoutePolicy；2026-12-21 起 AUTO 重建）：
         // - 设备真能输出 DV（显示端 DV + 平台 DV 解码器，无代理）且 HDR 直出开：
         //   P5 / P8 交 Media3 走 MediaCodec 直出 DV（mpv 的 EGL 路径写不了 DV 元数据）；
-        // - 无 DV 能力时 P5（HDR 直出开）仍交 Media3 只播 BL（老设备 mpv P5 软整形
-        //   链路黑屏）；关掉 HDR 直出一律留 mpv 做 SDR；
-        // - P7 / P8 留 mpv（in-band RPU 已按 PTS 注入成 DOVI side data，
-        //   libplacebo reshape 后走 SDR tone-map）；
+        // - 无 DV 能力 / 关闭 HDR 直出：一律留 mpv 整形，P5 软解，P7 / P8 硬解优先
+        //   （非 GL3 且 embed 可用时走 embed 硬解直出，否则 GL + RPU 注入 SDR tone-map）；
         // - 带代理 / 原盘的源留 mpv（Media3 不走代理 / 不认识原盘结构）；
         // - 非 DV 的 MKV / 容器未知 / 关闭 HDR 直出或 HDR10+ 切 Media3 → mpv（embed
         //   能力优先）；其余编码有平台硬解时交 Media3 硬解，没硬解 mpv 软解兜底。
@@ -1236,6 +1606,10 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
         // （[GlesProbe]）：GL3 设备自动路由走 GL 渲染（libplacebo 色彩管理），
         // embed 直出只留给不支持 GL3 的老盒子。
         val gles3 = com.dvplayer.player.GlesProbe.supportsGlEs3(context)
+        val hasSubtitles = info?.subtitles?.isNotEmpty() == true ||
+            play.subtitleStreams.isNotEmpty() ||
+            probe?.hasSubtitleTracks == true
+        val videoCodec = info?.video?.codec ?: play.videoCodec ?: probe?.videoCodec
         val deviceCap = TvRoutePolicy.Device(
             dvDisplay = com.dvplayer.player.HdrType.DOLBY_VISION in hdr.types,
             dvDecoder = hdr.hasDolbyVisionDecoder,
@@ -1243,6 +1617,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             hardwareDecoders = VideoDecoderProbe.hardwareCodecs(),
             matroska = matroska,
             media3Seekable = media3Seekable,
+            hasSubtitles = hasSubtitles,
             mpvEmbed = true,
             glEs3 = gles3,
         )
@@ -1253,7 +1628,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             hasProxy = !cfg?.proxy.isNullOrBlank(),
             device = deviceCap,
             hdrEnabled = prefs.hdrPassthrough,
-            videoCodec = info?.video?.codec,
+            videoCodec = videoCodec,
             preference = preference,
             hdr10PlusToMedia3 = prefs.hdr10PlusToMedia3 && prefs.hdrPassthrough,
         )
@@ -1267,7 +1642,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             TAG,
             "TV 路由：pref=$preference engine=$engineId（dvProfile=$dvForRoute，" +
                 "codec=${info?.video?.codec}，matroska=$matroska，cues=${media3Seekable}，" +
-                "hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
+                "subs=$hasSubtitles，hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
                 "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${routeDecision.note}",
         )
         // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
@@ -1353,6 +1728,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             seasonIndex = episodeBox.seasonIndex,
             records = records,
             decodeMode = decodeMode,
+            routeForceSoft = routeDecision.forceSoftDecode,
             container = container,
             kernelNote = kernelNote,
             kernelDegradation = kernelDegradation,

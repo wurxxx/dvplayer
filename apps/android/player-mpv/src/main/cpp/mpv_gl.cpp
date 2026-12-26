@@ -332,7 +332,21 @@ bool create_render_context(Player *p) {
             {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
-        err = mpv_render_context_create(&p->render, p->mpv, fallback);
+        // GL ES 2.x 设备（RK3528）：gpu-next 需要 GL3 初始化会失败；显式试旧 gpu
+        // 着色器路径（GL ES 2 可跑），带 libass 字幕 / OSD 合成，不再依赖 embed VO。
+        const char *legacy = "gpu";
+        mpv_render_param gpu_params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+            {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init_params},
+            {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+            {MPV_RENDER_PARAM_RENDERER, const_cast<char *>(legacy)},
+            {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        err = mpv_render_context_create(&p->render, p->mpv, gpu_params);
+        if (err < 0) {
+            LOGW("mpv_render_context_create(gpu 旧路径) 失败: %s，回退默认渲染后端", mpv_error_string(err));
+            err = mpv_render_context_create(&p->render, p->mpv, fallback);
+        }
         if (err < 0) {
             LOGE("mpv_render_context_create 失败: %s", mpv_error_string(err));
             return false;

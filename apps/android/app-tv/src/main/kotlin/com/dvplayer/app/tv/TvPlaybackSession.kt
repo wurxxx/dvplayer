@@ -12,11 +12,13 @@ import com.dvplayer.core.PlaySource
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.TrackLabels
+import com.dvplayer.data.TrackPrefs
 import com.dvplayer.player.AudioOutputProbe
 import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.DiscMenuGate
 import com.dvplayer.player.DiscTitle
 import com.dvplayer.player.EngineId
+import com.dvplayer.player.GlesProbe
 import com.dvplayer.player.PlaybackMemory
 import com.dvplayer.player.PlayerEngine
 import com.dvplayer.player.PlayerEvent
@@ -65,6 +67,14 @@ class TvPlaybackSession(
     private val onStallFallback: (() -> Unit)? = null,
     /** Media3 播放失败时一次性回调：播放页据此改用 mpv 重建会话；null 表示不回退。 */
     private val onEngineFallback: (() -> Unit)? = null,
+    /**
+     * GL ES 2.x 设备上 mpv GL 硬解遇到 >8-bit 视频（Mali-450 无法导入
+     * AFBC / nv12_10，画面纯黑）时的一次性回调：参数是当前播放位置和
+     * 可跨内核复用的偏好快照；null 表示不回退。
+     */
+    private val onMpvRenderIncompatible: ((Long, TvPlaybackHandoff) -> Unit)? = null,
+    /** 跨内核切换 / 重建会话时带过来的播放偏好（位置由调用方经 startPositionMs 传）。 */
+    handoff: TvPlaybackHandoff? = null,
     /** 本会话是否软解兜底重建实例（[com.dvplayer.player.mpv.MpvPlayer.forceSoftDecode]）。 */
     private val forceSoftDecode: Boolean = false,
     /**
@@ -91,6 +101,17 @@ class TvPlaybackSession(
 
     /** 本会话 mpv 是否走 vo=mediacodec_embed（不渲染字幕 / OSD）。 */
     private val embedMpv: Boolean = mpvEmbed
+
+    /** 设备 GL ES 版本（只在 mpv GL 的 10-bit 回退判定里读一次）。 */
+    private val glEs3Device: Boolean by lazy { GlesProbe.supportsGlEs3(appContext) }
+    @Volatile private var mpvRenderCheckAtMs = 0L
+    @Volatile private var mpvRenderFallbackFired = false
+
+    /** 最近一次 attach 的 Surface / 尺寸：embed 首帧未出时兜底重挂（surfaceChanged 被跳过）。 */
+    @Volatile private var attachedSurface: android.view.Surface? = null
+    @Volatile private var attachedWidth: Int = 0
+    @Volatile private var attachedHeight: Int = 0
+    @Volatile private var attachAtMs: Long = 0L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = PlaybackPrefs(appContext)
@@ -146,20 +167,32 @@ class TvPlaybackSession(
 
     // ---- 重开（切解码方式 / 重试）时要恢复的播放偏好（都在命令线程写、命令线程读） ----
     /** 当前倍速；0f = 没设置过（走内核默认）。重开 load 后补回去。 */
-    @Volatile private var speedPreference = 0f
+    @Volatile private var speedPreference = handoff?.speed ?: 0f
     /** 当前画面比例（空串 = 适应）；重开 load 后补回去。 */
-    @Volatile private var aspectPreference = ""
+    @Volatile private var aspectPreference = handoff?.aspect.orEmpty()
     /** 当前字幕轨（"no" = 关）；null = 没选过。重开 load 后补回去。 */
-    @Volatile private var subtitlePreference: String? = null
+    @Volatile private var subtitlePreference = if (handoff?.subtitleOff == true) "no" else null
     /** 当前音频轨；null = 没选过。重开 load 后补回去。 */
     @Volatile private var audioPreference: String? = null
+    /** 最近一次内核报出的轨道表（跨内核切走时按它生成字幕 / 音轨身份）。 */
+    @Volatile private var lastTracks: List<TrackInfo> = emptyList()
+    /** 跨内核切换带来的字幕 / 音轨身份：等新内核轨道表到达后按语言 / 标题配对。 */
+    @Volatile private var pendingSubtitleIdentity: TrackPrefs.Identity? = handoff?.subtitle
+    @Volatile private var pendingAudioIdentity: TrackPrefs.Identity? = handoff?.audio
     /**
      * 刚选中、还没被内核 track-list 报出来的服务端外挂字幕直链：面板合成行凭它
      * 显示选中态；内核报出对应轨后清掉（选中态改由内核行承担，同手机端
      * `pendingExternalSubtitleUrl` 口径）。重开（retry / 切解码）清空：loadfile
      * 会重置轨表，sub-add 进去的外挂字幕跟着没了。
      */
-    @Volatile private var pendingExternalSubtitleUrl: String? = null
+    @Volatile private var pendingExternalSubtitleUrl: String? =
+        handoff?.externalSubtitleUrl?.takeIf { it.isNotBlank() }
+    /**
+     * 当前选中的服务端外挂字幕直链（跨内核切换 / 运行期回退写进 handoff，新会话
+     * 启动后重新 addSubtitle）。选内嵌轨 / 关字幕时清掉。
+     */
+    @Volatile private var selectedExternalSubtitleUrl: String? =
+        handoff?.externalSubtitleUrl?.takeIf { it.isNotBlank() }
     /**
      * 重开后等待轨道表就绪再补一次字幕 / 音轨选择：load 之后立刻 selectTrack 时
      * mpv 还没解析完轨道，会落空；onEvent(Tracks) 到达时补一次。
@@ -168,6 +201,17 @@ class TvPlaybackSession(
 
     /** load 之后把倍速 / 比例 / 字幕 / 音轨补回去（新开的 mpv 实例和 Media3 都会丢这些）。 */
     private fun applyPlaybackPreferences() {
+        if (engine is Media3Player) {
+            if (speedPreference > 0f) engine.setSpeed(speedPreference)
+            if (aspectPreference.isNotEmpty()) {
+                when (aspectPreference) {
+                    "fill" -> engine.setAspect(keepAspect = false, panscan = 1f, aspectOverride = "")
+                    else -> engine.setAspect(keepAspect = true, panscan = 0f, aspectOverride = aspectPreference)
+                }
+            }
+            if (subtitlePreference != null || audioPreference != null) restoreTracksPending = true
+            return
+        }
         if (engine !is MpvPlayer) return
         if (speedPreference > 0f) engine.setSpeed(speedPreference)
         if (aspectPreference.isNotEmpty()) {
@@ -176,6 +220,7 @@ class TvPlaybackSession(
                 else -> engine.setAspect(keepAspect = true, panscan = 0f, aspectOverride = aspectPreference)
             }
         }
+
         // 字幕轨独立恢复：与 selectTrack / toggleSubtitle 一致，embed VO 不渲染字幕。
         if (!embedMpv) subtitlePreference?.let { engine.selectTrack(TrackKind.SUB, it) }
         audioPreference?.let { engine.selectTrack(TrackKind.AUDIO, it) }
@@ -188,6 +233,10 @@ class TvPlaybackSession(
     @Volatile private var lastReportAtMs = 0L
     @Volatile private var lastReportedMs = -1L
     @Volatile private var closed = false
+    /** close 收尾（内核释放完成）通知：close 阶段/完成态都保证只触发一次。 */
+    private val closeLock = Any()
+    private var closeFinished = false
+    private val closeWaiters = mutableListOf<() -> Unit>()
     @Volatile private var lastDurationMs = 0L
     @Volatile private var lastPositionMs = startPositionMs
     /** 起播位置：mpv 打开文件前 seek 会丢，等第一次拿到时长再 seek。 */
@@ -213,7 +262,9 @@ class TvPlaybackSession(
     @Volatile private var pausedByBackground = false
 
     /** 默认字幕只在首次 Tracks 事件时应用一次（用户后来手选的不覆盖）。 */
-    @Volatile private var autoSubtitleApplied = false
+    @Volatile private var autoSubtitleApplied =
+        handoff?.subtitleOff == true || handoff?.subtitle != null ||
+            !handoff?.externalSubtitleUrl.isNullOrBlank()
 
     /** 实际输出（HDR / DV / 音频直通）节流读取：mpv 每次读几个属性，1s 一次够用。 */
     @Volatile private var lastOutputPollAtMs = 0L
@@ -227,6 +278,39 @@ class TvPlaybackSession(
         if (info.video != current.outputVideo || info.audio != current.outputAudio) {
             _state.value = current.copy(outputVideo = info.video, outputAudio = info.audio)
         }
+    }
+
+    /**
+     * GL ES 2.x 设备（RK3528 / Mali-450）上 mpv GL 硬解无法导入 10-bit 输出
+     * （AFBC 0x1b / nv12_10 都落 dummy_mali_image → 画面纯黑）：识别到这种组合
+     * 时通知播放页回退（切回 Media3 或软解重建），只触发一次。
+     */
+    private fun maybeFallbackMpvRender() {
+        if (closed || embedMpv || mpvRenderFallbackFired) return
+        val callback = onMpvRenderIncompatible ?: return
+        val mpv = engine as? MpvPlayer ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - mpvRenderCheckAtMs < 500L) return
+        mpvRenderCheckAtMs = now
+        val hw = mpv.hardwareDecode() ?: return
+        val video = mediaInfo?.video
+        val profile = mpv.videoCodecProfile() ?: video?.profile
+        val unrenderable = mpvGlHighBitDepthUnrenderable(
+            glEs3 = glEs3Device,
+            embed = embedMpv,
+            hardwareDecode = hw,
+            codecProfile = profile,
+            bitDepth = video?.bitDepth,
+            pixelFormat = video?.pixelFormat,
+        )
+        if (!unrenderable) return
+        mpvRenderFallbackFired = true
+        Log.i(
+            TAG,
+            "MPV GL 硬解 10-bit 在 GL ES 2.x 上不可渲染（profile=$profile · " +
+                "bitDepth=${video?.bitDepth}），触发回退",
+        )
+        callback(lastPositionMs, handoffSnapshot())
     }
 
     /**
@@ -394,8 +478,7 @@ class TvPlaybackSession(
             }
             if (source.disc && !embedMpv) {
                 // 对齐桌面端 HDMV 语义：光盘默认进盘内菜单（标题面板选正片可
-                // 直达）；BD-J 无 Java 环境的盘内核自动回落直接播正片。embed
-                // 路由不渲染 OSD（盘内菜单 / PGS 字幕都看不见），不开菜单模式。
+                // 直达）；BD-J 无 Java 环境的盘内核自动回落直接播正片。
                 engine.setDiscMenuMode(true)
             }
         }
@@ -444,6 +527,11 @@ class TvPlaybackSession(
         engine.setListener(::onEvent)
         engine.load(source.url)
         engine.play()
+        if (handoff != null) applyPlaybackPreferences()
+        // 外挂字幕不在 track-list / MediaItem 里，跨内核重建后要重新 addSubtitle。
+        handoff?.externalSubtitleUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            if (!embedMpv) runCatching { engine.addSubtitle(url) }
+        }
     }
 
     /**
@@ -485,8 +573,30 @@ class TvPlaybackSession(
     // 返回、也不依赖它同步生效——它只是把输出 surface 交给引擎，排队后命令线程空闲时
     // 立即执行，首帧至多晚几毫秒。Media3 的 engine.attach 是 no-op（画面走 attachView，
     // ExoPlayer 自管线程、轻量），保持直调即可。
-    fun attach(surface: android.view.Surface, width: Int, height: Int) =
+    fun attach(surface: android.view.Surface, width: Int, height: Int) {
+        attachedSurface = surface
+        attachedWidth = width
+        attachedHeight = height
+        attachAtMs = SystemClock.elapsedRealtime()
         postCommand { engine.attach(surface, width, height) }
+    }
+
+    /**
+     * embed 路径兜底：首帧迟迟未出（旧层退场的 detach 可能把新会话刚 attach 的
+     * Surface 冲掉，而 embed 下 surfaceChanged 被跳过不再重挂）时，把同一 Surface
+     * 重新 attach 一次。只在 embed + mpv 下生效，GL / Media3 返回 false。
+     */
+    fun reattachStalledSurfaceIfNeeded(): Boolean {
+        if (!embedMpv) return false
+        val s = attachedSurface ?: return false
+        val mpv = engine as? MpvPlayer ?: return false
+        val configured = mpv.getProperty("vo-configured")?.trim() == "yes"
+        if (configured) return false
+        if (SystemClock.elapsedRealtime() - attachAtMs < 1_500L) return false
+        Log.i(TAG, "embed 首帧未出（attach 可能被旧层 detach 冲掉），重挂 Surface")
+        attach(s, attachedWidth, attachedHeight)
+        return true
+    }
 
     fun attachView(view: android.view.SurfaceView) {
         (engine as? Media3Player)?.attachView(view)
@@ -582,6 +692,8 @@ class TvPlaybackSession(
         pendingUserSeekMs = null
         // loadfile 重置轨表，sub-add 进去的外挂字幕跟着没了（同手机端 retry 口径）。
         pendingExternalSubtitleUrl = null
+        selectedExternalSubtitleUrl = null
+        lastTracks = emptyList()
         // 重新打开：回到起播加载态（直播等无时长流靠 started 结束加载层）。
         _state.value = _state.value.copy(
             paused = false,
@@ -644,11 +756,35 @@ class TvPlaybackSession(
 
     fun selectTrack(kind: TrackKind, id: String) = postCommand {
         val externalIndex = if (kind == TrackKind.SUB) TvExternalSubtitles.streamIndex(id) else null
+        val externalUrl = if (kind == TrackKind.SUB) {
+            TvExternalSubtitles.urlForSelection(id, lastTracks, source.subtitleStreams)
+        } else {
+            null
+        }
         when (kind) {
             TrackKind.AUDIO -> audioPreference = id
-            // 外挂行不进 subtitlePreference：重开补回走 engine.selectTrack（sid），
-            // 外挂轨不在 track-list 里，补回会落空。
-            TrackKind.SUB -> if (externalIndex == null) subtitlePreference = id
+            // 外挂字幕（合成行或内核已报出的外挂轨）不进 subtitlePreference：重开补回
+            // 走 engine.selectTrack 会落空，改由 selectedExternalSubtitleUrl 记进
+            // handoff，新会话再 addSubtitle。内嵌轨 / 关字幕清掉外挂选中态。
+            TrackKind.SUB -> when {
+                externalIndex != null -> if (externalUrl != null) {
+                    pendingExternalSubtitleUrl = externalUrl
+                    selectedExternalSubtitleUrl = externalUrl
+                    subtitlePreference = null
+                }
+                externalUrl != null -> {
+                    // 内核已把 sub-add 的外挂轨报进 track-list：别清掉直链，否则
+                    // 跨内核 handoff 只剩普通字幕身份、新内核也不会重新 addSubtitle。
+                    pendingExternalSubtitleUrl = null
+                    selectedExternalSubtitleUrl = externalUrl
+                    subtitlePreference = null
+                }
+                else -> {
+                    subtitlePreference = id
+                    pendingExternalSubtitleUrl = null
+                    selectedExternalSubtitleUrl = null
+                }
+            }
             else -> Unit
         }
         // embed VO 不能画字幕 / OSD，字幕轨无论选哪条都画不出来，直接不切。
@@ -657,17 +793,15 @@ class TvPlaybackSession(
             // 服务端外挂字幕不在内核 track-list 里，必须走 addSubtitle（sid 只能选
             // 已在列表里的轨）；鉴权头走全局 http-header-fields（init 里设过），
             // 子轨直链请求能带上。同手机端 PlaybackSession.selectTrack 口径。
-            val url = source.subtitleStreams.getOrNull(externalIndex)?.url
-            if (url.isNullOrBlank()) {
+            if (externalUrl.isNullOrBlank()) {
                 Log.w(TAG, "外挂字幕轨不存在：$id")
                 return@postCommand
             }
-            Log.i(TAG, "加载外挂字幕：$url")
-            pendingExternalSubtitleUrl = url
-            runCatching { engine.addSubtitle(url) }
+            Log.i(TAG, "加载外挂字幕：$externalUrl")
+            runCatching { engine.addSubtitle(externalUrl) }
             return@postCommand
         }
-        // 选内嵌轨 / 关字幕：之前挂起的外挂合成行不再显示选中态。
+        // 选内嵌轨 / 关字幕 / 内核已报出的外挂轨：挂起的合成行选中态清理掉。
         pendingExternalSubtitleUrl = null
         engine.selectTrack(kind, id)
     }
@@ -717,6 +851,8 @@ class TvPlaybackSession(
             pendingSeekMs = resumeMs
             // loadfile 重置轨表，sub-add 进去的外挂字幕跟着没了（同 retry 口径）。
             pendingExternalSubtitleUrl = null
+            selectedExternalSubtitleUrl = null
+            lastTracks = emptyList()
             // 复位进度上报节流：重开从 0 起播，避免被上一次的节流窗口吞掉新位置。
             lastReportedMs = -1L
             // 清掉错误层：错误状态里切解码要能重新起播；回到起播加载态（与 retry 同口径）。
@@ -746,6 +882,37 @@ class TvPlaybackSession(
         return true
     }
 
+    /**
+     * 切内核 / 重建会话前取一份与引擎无关的播放偏好：倍速、画面比例、字幕是否
+     * 关闭、当前字幕与音轨身份（同类型下标 + 语言 + 标题）。新会话通过构造参数
+     * [handoff] 套回去（轨道 id 跨内核不同，等轨道表到达后按身份配对）。
+     */
+    fun handoffSnapshot(): TvPlaybackHandoff {
+        val tracks = lastTracks
+        fun identity(kind: TrackKind, id: String?): TrackPrefs.Identity? {
+            if (id.isNullOrEmpty()) return null
+            val ofKind = tracks.filter { it.kind == kind }
+            val index = ofKind.indexOfFirst { it.id == id }
+            if (index < 0) return null
+            val track = ofKind[index]
+            return TrackPrefs.Identity(index, track.language, track.title)
+        }
+        val subtitleOff = subtitlePreference == "no"
+        val externalUrl = selectedExternalSubtitleUrl?.takeIf { it.isNotBlank() }
+        return TvPlaybackHandoff(
+            speed = speedPreference,
+            aspect = aspectPreference,
+            subtitleOff = subtitleOff,
+            subtitle = if (subtitleOff || externalUrl != null) {
+                null
+            } else {
+                identity(TrackKind.SUB, subtitlePreference)
+            },
+            audio = identity(TrackKind.AUDIO, audioPreference),
+            externalSubtitleUrl = if (subtitleOff) null else externalUrl,
+        )
+    }
+
     /** 退出 / 进后台写回本地续播位置（直播不写：实时流没有续播语义）。 */
     fun save() {
         // 盘内菜单期间不写：菜单的位置不是正片进度（桌面端同口径，避免菜单
@@ -768,35 +935,67 @@ class TvPlaybackSession(
         return position to duration
     }
 
-    override fun close() {
-        if (closed) return
-        closed = true
+    override fun close() = requestClose(null)
+
+    /**
+     * 关闭并在内核真正释放完成后回调（[onClosed] 在 close 的工作线程上，
+     * 调用方需要切主线程时自行 post）。用于切内核 / 回退重建会话：先让旧
+     * 内核（尤其 mpv GL 渲染线程）在旧 SurfaceView 仍挂着时收尾，再换新会话，
+     * 避免 Surface 先被移除导致 eglSwapBuffers 卡死/驱动崩溃。
+     */
+    fun closeAndThen(onClosed: () -> Unit) = requestClose(onClosed)
+
+    private fun requestClose(onClosed: (() -> Unit)?) {
+        var runNow = false
+        var start = false
+        synchronized(closeLock) {
+            if (onClosed != null) {
+                if (closeFinished) runNow = true else closeWaiters += onClosed
+            }
+            if (!closed) {
+                closed = true
+                start = true
+            }
+        }
+        if (runNow) {
+            onClosed?.invoke()
+            return
+        }
+        if (!start) return
         reportScope.cancel()
         // 整段投命令线程：close 常在主线程被调（DisposableEffect onDispose / 退出
         // 路径），而 snapshot() 要读 mpv 属性（攥核心锁）、engine.close() 要等内核
         // 线程收尾——内核冻住时主线程会跟着死（2026-12 实测换集 ANR + 杀进程）。
         // 绕过 postCommand 的 closed 守卫，直接入队。
         val finish = Runnable {
-            // 直播不写续播、不上报（itemId 是 "live:" 占位，进媒体库是脏数据）；
-            // 盘内菜单期间同理（菜单位置不是正片进度）。
-            if (!live && !_discMenuActive.value) {
-                runCatching {
-                    val (position, duration) = snapshot()
-                    if (duration > 0) {
-                        memory.save(source.url, position, duration)
-                        writeDiscProgress(position, duration)
-                        // 只报真正播过的：没起播就退出（位置 0）不报停止，
-                        // 与手机 / 桌面同一口径，不记没有播放的「最后播放」。
-                        if (shouldReportPlayback(position, duration)) {
-                            // 退出时的最后一次上报用独立 scope：reportStopped 是 suspend。
-                            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                                runCatchingNoCancellation { repo.reportStopped(source.itemId, position / 1000, duration / 1000) }
+            try {
+                // 直播不写续播、不上报（itemId 是 "live:" 占位，进媒体库是脏数据）；
+                // 盘内菜单期间同理（菜单位置不是正片进度）。
+                if (!live && !_discMenuActive.value) {
+                    runCatching {
+                        val (position, duration) = snapshot()
+                        if (duration > 0) {
+                            memory.save(source.url, position, duration)
+                            writeDiscProgress(position, duration)
+                            // 只报真正播过的：没起播就退出（位置 0）不报停止，
+                            // 与手机 / 桌面同一口径，不记没有播放的「最后播放」。
+                            if (shouldReportPlayback(position, duration)) {
+                                // 退出时的最后一次上报用独立 scope：reportStopped 是 suspend。
+                                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                    runCatchingNoCancellation { repo.reportStopped(source.itemId, position / 1000, duration / 1000) }
+                                }
                             }
                         }
                     }
                 }
+                runCatching { engine.close() }
+            } finally {
+                val waiters = synchronized(closeLock) {
+                    closeFinished = true
+                    closeWaiters.toList().also { closeWaiters.clear() }
+                }
+                waiters.forEach { runCatching { it() } }
             }
-            runCatching { engine.close() }
         }
         if (engine is Media3Player) {
             // ExoPlayer.release / state 同样要求主线程。
@@ -893,11 +1092,13 @@ class TvPlaybackSession(
                     // 起播信号锁存：直播 / 无时长流靠它结束起播加载层。
                     started = _state.value.started || s.started || duration > 0,
                     bufferedMs = maxOf(s.bufferedMs, position),
+                    videoAspect = s.videoAspect,
                 )
                 reportProgress(position, duration)
                 // 实际输出（HDR / DV 直出或降级、音频直通 / 解码）：起播后 gamma /
                 // 音轨参数就绪才会变，按 1s 节流补到界面状态。
                 refreshOutput(force = false)
+                maybeFallbackMpvRender()
             }
 
             is PlayerEvent.Tracks -> {
@@ -933,6 +1134,29 @@ class TvPlaybackSession(
                 // 服务端外挂字幕：不在内核 track-list 里，合成面板行（同手机端
                 // ExternalSubtitleRules 口径）；内核已报出 sub-add 进去的轨时由内核行
                 // 承担，合成行退出、挂起选中态清掉。
+                // 跨内核切换带来的字幕 / 音轨偏好：新内核轨道 id 与旧内核不同，
+                // 按「同类型下标 + 语言 / 标题」配对（同手机端 TrackPrefs 口径）。
+                lastTracks = audios + subs
+                pendingAudioIdentity?.let { identity ->
+                    val matched = matchedTrack(audios, identity)
+                    if (matched != null) {
+                        pendingAudioIdentity = null
+                        audioPreference = matched.id
+                        if (!matched.selected) engine.selectTrack(TrackKind.AUDIO, matched.id)
+                    } else if (audios.isNotEmpty()) {
+                        pendingAudioIdentity = null
+                    }
+                }
+                pendingSubtitleIdentity?.let { identity ->
+                    val matched = matchedTrack(subs, identity)
+                    if (matched != null) {
+                        pendingSubtitleIdentity = null
+                        subtitlePreference = matched.id
+                        if (!matched.selected) engine.selectTrack(TrackKind.SUB, matched.id)
+                    } else if (subs.isNotEmpty()) {
+                        pendingSubtitleIdentity = null
+                    }
+                }
                 val externalEligible = TvExternalSubtitles.eligible(
                     source.subtitleStreams,
                     kernelSubs.mapNotNull { it.externalFilename }.toSet(),
@@ -953,23 +1177,32 @@ class TvPlaybackSession(
                         ?: _state.value.videoCodec,
                 )
                 // 默认字幕（对齐手机 / 桌面端口径）：首次 Tracks 到达、用户没手动
-                // 选过（subtitlePreference == null）且内核没自选中文字幕时，自动挑
-                // 一条中文（简体 → 繁体 → 中文 → 服务器表，见 [resolveAutoSubtitle]）。
-                // embed VO 不渲染字幕，不自动选（选了也是白耗解码）。
+                // 选过（subtitlePreference == null）时，自动挑一条中文（简体 → 繁体 →
+                // 中文 → 服务器表，见 [resolveAutoSubtitle]）。Media3 会按容器默认
+                // 自选一条（可能是英文 / 双语），所以 Media3 下即使内核已选也按我们
+                // 的默认重选；embed VO 不渲染字幕，不自动选（选了也是白耗解码）。
                 if (!autoSubtitleApplied) {
-                    autoSubtitleApplied = true
-                    val kernelSelected = subs.any { it.selected }
-                    if (!embedMpv && subtitlePreference == null && !kernelSelected) {
-                        val target = resolveAutoSubtitle(subs, mediaInfo?.subtitles.orEmpty())
-                        if (target != null) {
-                            Log.i(TAG, "自动选默认字幕：${target.title}（${target.id}）")
-                            subtitlePreference = target.id
-                            postCommand { runCatching { engine.selectTrack(TrackKind.SUB, target.id) } }
+                    val media3 = engine is Media3Player
+                    // Media3 轨道表可能先到一帧空的：等字幕轨出现再判定。
+                    if (!media3 || subs.isNotEmpty()) {
+                        autoSubtitleApplied = true
+                        val kernelSelected = subs.any { it.selected }
+                        if (!embedMpv && subtitlePreference == null && (media3 || !kernelSelected)) {
+                            val target = resolveAutoSubtitle(subs, mediaInfo?.subtitles.orEmpty())
+                            if (target != null) {
+                                val already = media3 && subs.any { it.id == target.id && it.selected }
+                                subtitlePreference = target.id
+                                if (!already) {
+                                    Log.i(TAG, "自动选默认字幕：${target.title}（${target.id}）")
+                                    postCommand { runCatching { engine.selectTrack(TrackKind.SUB, target.id) } }
+                                }
+                            }
                         }
                     }
                 }
                 // 切音轨 / 轨道就绪后立即刷新音频输出标签（直通 / 解码）。
                 refreshOutput(force = true)
+                maybeFallbackMpvRender()
             }
 
             is PlayerEvent.Error -> {
@@ -1026,4 +1259,89 @@ internal fun resumeLanding(
 ): Long? {
     if (menuBlocked) return null
     return resumeSeekTarget(pendingMs, positionMs, durationMs)
+}
+
+/**
+ * 编码 profile 是否 >8-bit：HEVC `Main 10` / H.264 `High 10` / AV1 `Main 10` /
+ * VP9 `Profile 2|3` 等；文本里带 10 / 12（如 `High 4:2:2 10`）也算。
+ */
+internal fun isHighBitDepthProfile(profile: String?): Boolean {
+    val p = profile?.trim()?.lowercase().orEmpty()
+    if (p.isEmpty()) return false
+    if (p.contains("main 10") || p.contains("main10") ||
+        p.contains("high 10") || p.contains("high10")
+    ) {
+        return true
+    }
+    if (p.contains("profile 2") || p.contains("profile 3")) return true
+    return Regex("""(^|[^0-9])(10|12)([^0-9]|$)""").containsMatchIn(p)
+}
+
+/** 像素格式是否 >8-bit：`yuv420p10le` / `p010` / `nv12_10` 等。 */
+internal fun isHighBitDepthPixelFormat(pixelFormat: String?): Boolean {
+    val f = pixelFormat?.trim()?.lowercase().orEmpty()
+    if (f.isEmpty()) return false
+    return f.contains("p010") || f.contains("p016") ||
+        f.contains("p210") || f.contains("p410") ||
+        f.contains("10le") || f.contains("10be") ||
+        f.contains("12le") || f.contains("12be") ||
+        f.contains("_10") || f.contains("10bit")
+}
+
+/** 跨内核切换（会话重建）带过去的播放偏好；播放位置由调用方另行传 `startPositionMs`。 */
+data class TvPlaybackHandoff(
+    val speed: Float = 0f,
+    val aspect: String = "",
+    val subtitleOff: Boolean = false,
+    val subtitle: TrackPrefs.Identity? = null,
+    val audio: TrackPrefs.Identity? = null,
+    val externalSubtitleUrl: String? = null,
+)
+
+/**
+ * 按身份从新内核的同类轨道里找对应轨（手机端 `PlaybackSession.matchedTrack`
+ * 同口径，适配跨内核时轨道 id 不同）：语言 + 标题精确匹配 → 同下标同语言 →
+ * 同语言首条 → 原下标兜底。
+ */
+internal fun matchedTrack(tracks: List<TrackInfo>, identity: TrackPrefs.Identity?): TrackInfo? {
+    identity ?: return null
+    val language = identity.language?.takeIf { it.isNotEmpty() }
+    val title = identity.title.orEmpty()
+    val byIndex = tracks.getOrNull(identity.index)
+    if (language != null) {
+        tracks.firstOrNull { it.language == language && it.title == title }?.let { return it }
+        if (byIndex != null && byIndex.language == language) return byIndex
+        tracks.firstOrNull { it.language == language }?.let { return it }
+    }
+    if (byIndex != null) return byIndex
+    if (language == null && title.isNotEmpty()) {
+        tracks.firstOrNull { it.title == title }?.let { return it }
+    }
+    return null
+}
+
+/** 视频是否 >8-bit：位深、编码 profile 或像素格式任一命中。 */
+internal fun isHighBitDepthVideo(
+    bitDepth: Int?,
+    codecProfile: String?,
+    pixelFormat: String?,
+): Boolean = (bitDepth ?: 0) > 8 ||
+    isHighBitDepthProfile(codecProfile) ||
+    isHighBitDepthPixelFormat(pixelFormat)
+
+/**
+ * GL ES 2.x 设备上 mpv GL 硬解 >8-bit 视频不可渲染（Mali-450 把 RK3528 OMX 的
+ * AFBC 0x1b / nv12_10 输出映射成 dummy_mali_image，画面纯黑）。GL ES 3 设备、
+ * embed VO（MediaCodec 直出 Surface）或软解都不受此限制。
+ */
+internal fun mpvGlHighBitDepthUnrenderable(
+    glEs3: Boolean,
+    embed: Boolean,
+    hardwareDecode: Boolean,
+    codecProfile: String?,
+    bitDepth: Int?,
+    pixelFormat: String? = null,
+): Boolean {
+    if (glEs3 || embed || !hardwareDecode) return false
+    return isHighBitDepthVideo(bitDepth, codecProfile, pixelFormat)
 }

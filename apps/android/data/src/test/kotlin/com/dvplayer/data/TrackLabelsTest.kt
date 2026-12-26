@@ -101,6 +101,18 @@ class TrackLabelsTest {
     }
 
     @Test
+    fun `CHS CHT 短标记识别简繁且双语轨标明英语`() {
+        assertTrue(TrackLabels.isSimplified("chi", "CHS"))
+        assertTrue(TrackLabels.isSimplified("chi", "CHS&ENG"))
+        assertTrue(TrackLabels.isTraditional("chi", "CHT"))
+        assertTrue(TrackLabels.isTraditional("chi", "CHT&ENG"))
+        assertEquals("中文 · 简体", TrackLabels.subtitleLabel("chi", "CHS"))
+        assertEquals("中文 · 繁体", TrackLabels.subtitleLabel("chi", "CHT"))
+        assertEquals("中文 · 简体 + 英语", TrackLabels.subtitleLabel("chi", "CHS&ENG"))
+        assertEquals("中文 · 繁体 + 英语", TrackLabels.subtitleLabel("chi", "CHT&ENG"))
+    }
+
+    @Test
     fun `声道数转习惯叫法`() {
         // 音轨选项第二行说明：播放页两条映射路径共用这份格式。
         assertEquals("5.1", TrackLabels.channelsLabel(6))

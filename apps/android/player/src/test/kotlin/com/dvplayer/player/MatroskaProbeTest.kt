@@ -1,7 +1,9 @@
 package com.dvplayer.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MatroskaProbeTest {
@@ -37,6 +39,27 @@ class MatroskaProbeTest {
         val size = bytes(0x20 or ((n shr 16) and 0x1F), (n shr 8) and 0xFF, n and 0xFF)
         return concat(ebml, bytes(0x18, 0x53, 0x80, 0x67), size, body)
     }
+
+    private fun elem(id: Int, body: ByteArray): ByteArray {
+        val idBytes = when {
+            id > 0xFFFFFF -> bytes(
+                (id shr 24) and 0xFF, (id shr 16) and 0xFF,
+                (id shr 8) and 0xFF, id and 0xFF,
+            )
+            id > 0xFFFF -> bytes((id shr 16) and 0xFF, (id shr 8) and 0xFF, id and 0xFF)
+            id > 0xFF -> bytes((id shr 8) and 0xFF, id and 0xFF)
+            else -> bytes(id)
+        }
+        require(body.size < 127)
+        return concat(idBytes, bytes(0x80 or body.size), body)
+    }
+
+    private fun uintElem(id: Int, value: Int) = elem(id, bytes(value))
+
+    private fun asciiElem(id: Int, value: String) = elem(id, value.toByteArray(Charsets.US_ASCII))
+
+    private fun trackEntry(type: Int, codecId: String) =
+        elem(0xAE, concat(uintElem(0x83, type), asciiElem(0x86, codecId)))
 
     /** Segment size 用未知长度（全 1）：视作头部被截断、不能判断结尾。 */
     private fun openSegment(body: ByteArray): ByteArray =
@@ -128,6 +151,40 @@ class MatroskaProbeTest {
         val info = MatroskaProbe.probeInfo("__dvplayer_no_such_file__.mkv")
         assertNull(info.isMatroska)
         assertNull(info.hasCues)
+    }
+
+    @Test
+    fun `Tracks 解析视频编码与字幕轨`() {
+        val tracks = elem(
+            0x1654AE6B,
+            concat(
+                trackEntry(1, "V_MPEGH/ISO/HEVC"),
+                trackEntry(2, "A_AAC"),
+                trackEntry(17, "S_TEXT/UTF8"),
+            ),
+        )
+        val data = segment(
+            concat(seekHead(0x1C53BB6B), tracks, bytes(0x1F, 0x43, 0xB6, 0x75, 0x80)),
+        )
+        val info = MatroskaProbe.probeHeader(data, data.size)
+        assertEquals(true, info.hasCues)
+        assertEquals("hevc", info.videoCodec)
+        assertTrue(info.hasSubtitleTracks)
+    }
+
+    @Test
+    fun `Tracks 无字幕轨时 hasSubtitleTracks 为 false`() {
+        val tracks = elem(
+            0x1654AE6B,
+            concat(
+                trackEntry(1, "V_MPEG4/ISO/AVC"),
+                trackEntry(2, "A_AAC"),
+            ),
+        )
+        val data = segment(concat(seekHead(0x1C53BB6B), tracks))
+        val info = MatroskaProbe.probeHeader(data, data.size)
+        assertEquals("h264", info.videoCodec)
+        assertFalse(info.hasSubtitleTracks)
     }
 
     @Test

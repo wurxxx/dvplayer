@@ -17,8 +17,9 @@ import androidx.compose.ui.focus.FocusRequester
  *   焦点落在标签上即自动展开对应内容（[focusTag]，选集 = 剧集抽屉，其它 = 面板
  *   [panelOpen]）；←→ 移焦切标签，内容随之切换；↓ / OK 进内容区；信息标签聚焦
  *   即显示信息层（[infoOpen]）。
- * - 面板内容（[panelFocused] / [panelContentFocused]）：↑ 逐层回标签行（多季抽屉
- *   剧集行 ↑ 先回季胶囊行）；OK 确认 / 选项操作；BACK 隐藏控制条。
+ * - 面板内容（[panelFocused] / [panelContentFocused]）：↑ 逐项上移，首项再 ↑
+ *   回标签行（多季抽屉剧集行 ↑ 先回季胶囊行）；OK 确认 / 选项操作；BACK 隐藏
+ *   控制条。
  * - [drawerOpen] 选集抽屉（选集标签聚焦即展开：标签行下方剧集横滑卡 + 季胶囊行；
  *   进内容焦点落剧集行，[drawerOnSeasons] 标记胶囊行聚焦）。
  */
@@ -38,14 +39,32 @@ class TvPlaybackUi {
     /** ←→ seek 的浮动提示，如「快进 10s」。 */
     var seekHint by mutableStateOf<String?>(null)
 
+    /** 一次性操作提示（如切内核被阻止的原因）：屏幕居中浮层，2.6s 自动消失。 */
+    var noticeHint by mutableStateOf<String?>(null)
+
+    /** 每次调用 [showNotice] 自增：重复同一文案也能重新计时并再次弹出。 */
+    var noticeTick by mutableIntStateOf(0)
+
+    /** 显示一条 2.6s 自动消失的操作提示（屏幕层负责渲染 / 清除）。 */
+    fun showNotice(text: String) {
+        noticeHint = text
+        noticeTick++
+    }
+
     /** 标签对应的内容面板是否展开（焦点落在标签上自动展开；滑入动画见屏幕层）。 */
     var panelOpen by mutableStateOf(false)
 
     /** 面板当前标签页（[panelOpen] 为真时有效）。默认第一个标签页「原画」。 */
     var activeTab by mutableStateOf(TvPlaybackTab.ORIGINAL)
 
-    /** 焦点在面板内容里（标签行下方的选项区）：↑ 回标签行由 Activity 键路由处理。 */
+    /** 焦点在面板内容里（标签行下方的选项区）：↑ 首项回标签行由 Activity 键路由处理。 */
     var panelFocused by mutableStateOf(false)
+
+    /**
+     * 面板内容焦点是否在第一项（各面板首行 onFocusChanged 维护；其它行聚焦置假）。
+     * 键路由靠它分 ↑ 的落点：非首项放行给焦点系统逐项上移，首项才请求回标签行。
+     */
+    var panelFirstItemFocused by mutableStateOf(false)
 
     /** 每次请求把焦点落进面板内容第一项 / 回标签行时自增。 */
     var panelFocusTick by mutableIntStateOf(0)
@@ -154,6 +173,7 @@ class TvPlaybackUi {
         tagRowFocused = true
         panelFocused = false
         panelContentFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -172,6 +192,7 @@ class TvPlaybackUi {
         tagRowFocused = true
         panelFocused = false
         panelContentFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -194,6 +215,7 @@ class TvPlaybackUi {
         tagRowFocused = true
         panelContentFocused = false
         panelFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -211,6 +233,8 @@ class TvPlaybackUi {
         tagRowFocused = false
         panelFocused = true
         panelContentFocused = true
+        // 非抽屉面板进入内容即落第一项（首行 onFocusChanged 会再确认）；抽屉不适用。
+        panelFirstItemFocused = activeTab != TvPlaybackTab.EPISODES
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -223,6 +247,7 @@ class TvPlaybackUi {
         tagRowFocused = true
         panelFocused = false
         panelContentFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = true
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -239,6 +264,7 @@ class TvPlaybackUi {
         tagRowFocused = false
         panelFocused = true
         panelContentFocused = true
+        panelFirstItemFocused = false
         panelFocusTick++
     }
 
@@ -248,6 +274,7 @@ class TvPlaybackUi {
         panelFocused = false
         tagRowFocused = false
         panelContentFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -266,6 +293,7 @@ class TvPlaybackUi {
         panelFocused = false
         tagRowFocused = false
         panelContentFocused = false
+        panelFirstItemFocused = false
         panelOnTabRowRequest = false
         panelOnSeasonsRequest = false
         drawerOnSeasons = false
@@ -364,6 +392,20 @@ data class TvPlaybackSettings(
     val hardwareDecode: Boolean = true,
     /** 是否允许切换解码方式（拿不到内核能力时禁用）。 */
     val decodeSwitchable: Boolean = true,
+    /**
+     * 播放中可切换的内核（仅 MPV ↔ Media3；原盘 / 直播不提供）。
+     * null = 不显示内核切换行；非空 = 显示「内核」行，点击回调
+     * [TvPlaybackScreen] 的 onSwitchKernel(kernel)。
+     */
+    val kernelSwitchable: List<String> = emptyList(),
+    /** 当前生效的内核（[kernelSwitchable] 里的一项）。 */
+    val currentKernel: String? = null,
+    /**
+     * 当前内核无法切到另一个内核的原因（如 GL ES 2.x 上 10-bit 无法用 MPV GL
+     * 渲染）：非空时设置面板「内核」行直接显示该说明，点击仍回调 onSwitchKernel
+     * 以弹一次操作提示说明原因。
+     */
+    val kernelBlockedNote: String? = null,
 ) {
     companion object {
         val Default = TvPlaybackSettings()
@@ -408,6 +450,8 @@ data class TvPlaybackState(
     val outputVideo: String? = null,
     /** 内核回报的实际音频输出（直通 / 解码），见 PlayerEngine.outputInfo。 */
     val outputAudio: String? = null,
+    /** 片源显示宽高比（已含 PAR / 旋转）；未知为 null。embed 直出按它定 Surface 尺寸。 */
+    val videoAspect: Float? = null,
     /** 起播 8s 后内核仍没有真实出视频（黑屏看门狗），界面要解释原因；画面后到会撤回。 */
     val noVideo: Boolean = false,
 )

@@ -165,6 +165,11 @@ data class PlaybackState(
     val bufferedMs: Long = 0,
     /** 网络缓存 / 下载速度（字节每秒）；0 = 没在缓冲（本地文件或已缓存完）。 */
     val cacheSpeedBps: Long = 0,
+    /**
+     * 视频显示宽高比（已按 PAR / 旋转换算成显示形状，如 2.39 宽银幕）；
+     * 还没有视频参数时为 null。mpv 读 `video-params/aspect`。
+     */
+    val videoAspect: Float? = null,
 ) {
     val hasMedia: Boolean get() = durationMs > 0
 }

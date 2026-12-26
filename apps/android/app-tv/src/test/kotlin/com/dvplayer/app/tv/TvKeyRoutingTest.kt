@@ -15,7 +15,7 @@ import org.junit.Test
  * 播放页键路由判定的单测：逐条钉住遥控器键语义——OK 让位 / 重试 / 暂停、
  * 标签行聚焦时 OK 与 ↓ 同向进内容第一项（内容在标签行下方展开）、
  * ↓ / MENU 唤出底部标签行、↑ 不唤出，标签聚焦即展开内容后再按 ↓ 进内容
- * 第一项、内容区 ↑ 逐层回标签行（多季抽屉剧集行先回季胶囊行）、
+ * 第一项、内容区 ↑ 逐项上移、首项再回标签行（多季抽屉剧集行先回季胶囊行）、
  * BACK 由 Activity 处理、←→ seek ±10s 与长按阶梯加速、物理媒体键
  * （播放暂停 / 快进快退 / 停止 / 上下集）、会话缺失时的让位、非 ACTION_DOWN 放行。
  * 键语义或判定顺序的任何变化都先在这里红。
@@ -301,7 +301,51 @@ class TvKeyRoutingTest {
     }
 
     @Test
-    fun `UP 在面板里先回标签行不动面板`() {
+    fun `UP 在面板首项回标签行不动面板`() {
+        val ui = TvPlaybackUi().apply {
+            controlsVisible = true
+            focusTag(TvPlaybackTab.ORIGINAL)
+            focusPanelContent()
+        }
+        assertTrue("进入面板内容默认落第一项", ui.panelFirstItemFocused)
+        val tickBefore = ui.panelFocusTick
+        val controls = FakeControls()
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_UP, ui, controls))
+        assertTrue(ui.panelOpen)
+        assertTrue(ui.tagRowFocused)
+        assertTrue(ui.panelOnTabRowRequest)
+        assertFalse(ui.panelContentFocused)
+        assertFalse(ui.panelFirstItemFocused)
+        assertEquals(tickBefore + 1, ui.panelFocusTick)
+        assertFalse(ui.focusBarRequested)
+        assertTrue(ui.controlsVisible)
+        assertTrue(controls.calls.isEmpty())
+    }
+
+    @Test
+    fun `UP 在面板非首项放行给焦点系统逐项上移`() {
+        // 焦点在「拉伸填满」等非首项：↑ 不抢回标签行，放行让焦点系统移到上一项。
+        val ui = TvPlaybackUi().apply {
+            controlsVisible = true
+            focusTag(TvPlaybackTab.ORIGINAL)
+            focusPanelContent()
+            panelFirstItemFocused = false
+        }
+        val tickBefore = ui.panelFocusTick
+        val controls = FakeControls()
+        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_UP, ui, controls))
+        assertTrue(ui.panelOpen)
+        assertTrue(ui.panelContentFocused)
+        assertFalse(ui.barFocused)
+        assertFalse(ui.tagRowFocused)
+        assertFalse(ui.panelOnTabRowRequest)
+        assertEquals(tickBefore, ui.panelFocusTick)
+        assertTrue(controls.calls.isEmpty())
+    }
+
+    @Test
+    fun `UP 在面板过渡帧仍回标签行兜底`() {
+        // 面板开着但焦点标志未落稳（panelContentFocused=false）：沿用旧兜底回标签行。
         val ui = TvPlaybackUi().apply {
             controlsVisible = true
             panelOpen = true
@@ -318,6 +362,22 @@ class TvKeyRoutingTest {
         assertFalse(ui.focusBarRequested)
         assertTrue(ui.controlsVisible)
         assertTrue(controls.calls.isEmpty())
+    }
+
+    @Test
+    fun `UP 在抽屉剧集行不受面板首项标志影响`() {
+        // 抽屉（选集）保持原语义：剧集行 ↑ 先请求回季胶囊（单季屏幕层回退标签行）。
+        val ui = TvPlaybackUi().apply {
+            controlsVisible = true
+            episodesAvailable = true
+            focusTag(TvPlaybackTab.EPISODES)
+            focusPanelContent()
+        }
+        assertFalse("抽屉不适用面板首项标志", ui.panelFirstItemFocused)
+        val controls = FakeControls()
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_UP, ui, controls))
+        assertTrue(ui.panelOnSeasonsRequest)
+        assertFalse(ui.panelOnTabRowRequest)
     }
 
     @Test

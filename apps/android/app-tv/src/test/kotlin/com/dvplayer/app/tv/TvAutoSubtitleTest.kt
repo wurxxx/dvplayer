@@ -61,6 +61,19 @@ class TvAutoSubtitleTest {
     }
 
     @Test
+    fun `Dune 双语轨默认选中时优先纯简体 CHS`() {
+        // 沙丘2：CHS&ENG 是容器默认轨，但默认字幕应落到纯简体 CHS，别选中英双语。
+        val tracks = listOf(
+            sub("1", lang = "chi", title = "CHS&ENG"),
+            sub("2", lang = "chi", title = "CHT&ENG"),
+            sub("3", lang = "chi", title = "CHS"),
+            sub("4", lang = "chi", title = "CHT"),
+            sub("5", lang = "eng", title = "ENG"),
+        )
+        assertEquals("3", resolveAutoSubtitle(tracks)?.id)
+    }
+
+    @Test
     fun `轨上认不出时借服务器表按下标取`() {
         // 原盘 remux：轨只有占位标题、lang 为空，按轨认不出中文；服务器表
         // 下标 1 是中文 → 取内核同下标的轨。

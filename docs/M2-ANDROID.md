@@ -16,10 +16,10 @@
 
 | 项 | 边界 |
 | --- | --- |
-| 解码 | 平台 `MediaCodec`；DV（P5 / P7 / P8）一律软解 |
-| DV P7 | 公共 API 拿不到增强层，只播 BL |
-| DV | libplacebo + libdovi 做 DV 整形（P5 IPTPQc2、P7 FEL 的 EL、P8 的 RPU），必须软解 |
-| DV P8 | BL 本身就是 HDR10，硬解即可 |
+| 解码 | 平台 `MediaCodec`；DV P5 走 mpv 软解（IPTPQc2 需 libplacebo 整形）；DV P7 / P8 硬解优先（硬解帧按 PTS 注入 RPU，libplacebo 整形后 SDR tone-map） |
+| DV P7 | 公共 API 拿不到增强层，只播 BL（BL + RPU 注入整形） |
+| DV | libplacebo + libdovi 做 DV 整形；P5 软解，P7 / P8 硬解 + RPU 注入（2026-12-25 起 in-band RPU 按 PTS 注入硬解帧） |
+| DV P8 | BL 本身就是 HDR10，硬解即可（+ RPU 注入）；真 DV 显示 + HDR 直出开启时交 Media3 直出 |
 | 原盘 | 只支持未加密 ISO / BDMV；AACS / AACS2 明确拒绝 |
 | 直通 | 按 `AudioDeviceInfo.getEncodings()`，手机基本没有 |
 | 蓝光菜单 | 不跑 BD-J，用标题列表代替 |
@@ -94,7 +94,7 @@ interface PlaybackEngine {
 | --- | --- | --- | --- |
 | 1 | 非本地（含 `://`） | mpv | 跳过探测；桥接 / HTTP 都能喂 |
 | 2 | 原盘（ISO / BDMV） | mpv | 只有它链了 libbluray，Media3 不认识盘结构 |
-| 3 | DV（P5 / P7 / P8） | mpv | 平台解码器丢 DV 元数据；libplacebo 整形，一律软解 |
+| 3 | DV（P5 / P7 / P8） | mpv | 平台解码器丢 DV 元数据；libplacebo 整形（P5 软解；P7 / P8 硬解优先 + RPU 注入；TV 真 DV 设备见下） |
 | 4 | 设备不支持 HDR10+ | mpv | 不必解 SEI |
 | 5 | 片源带 ST2094-40（HDR10+） | Media3 | 只有平台 MediaCodec 能把动态元数据交给显示端 |
 | 6 | 其余 | mpv | 默认内核，负责 ASS / 原盘 / 软解 |
@@ -104,7 +104,8 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
 `hdr10-plus-info`。
 
 **TV 端覆盖（`TvRoutePolicy`，2026-12-19）**：非 DV 与手机同规则；DV 按设备能力、
-片源与「HDR 直出」开关再分（`TvPlaybackActivity` 在 `EngineRouter` 之后调用）：
+片源与「HDR 直出」开关再分（`TvPlaybackActivity` 不再调用 `EngineRouter`，只调
+`TvRoutePolicy`）：
 
 - 原盘（`disc=true`）留 mpv（`DV 原盘 → mpv 整形`）。
 - 设备真能输出 DV（显示端声明 `DOLBY_VISION` 且平台有 `video/dolby-vision` 解码器）、
@@ -113,21 +114,26 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
   标签 `DV P5/P8 直出`，由 Media3 `outputInfo` 回报）。mpv 的 EGL 路径写不了 DV
   元数据；P7 双轨始终留 mpv。
 - 解码器明确不覆盖该片源 profile（如设备只有 P5 解码器、片源是 P8）：不算该
-  profile 的真 DV 设备——P8 留 mpv（RPU 注入 + SDR tone-map 呈现），P5 不再按「无 DV 能力」
-  交 Media3 只播 BL，同样留 mpv SDR 呈现（`Media3Player.outputInfo` 按同一份
-  解码器 profile 能力回报，不会误报 `DV Px 直出`）。
+  profile 的真 DV 设备——P8 留 mpv 硬解优先（GL 路径注入 RPU + SDR tone-map，
+  见下），P5 不再按「无 DV 能力」交 Media3 只播 BL，同样留 mpv SDR 呈现
+  （`Media3Player.outputInfo` 按同一份解码器 profile 能力回报，不会误报 `DV Px 直出`）。
 - 关闭「HDR 直出」时：真 DV 设备的 P5 / P8 不再切 Media3，P5 / P8 留 mpv 走 SDR；
   同时 HDR10+ 源也不再切 Media3（`hdr10PlusToMedia3 && hdrPassthrough`），避免
   Media3 侧没有强制 SDR 手段。
-- 没有 DV 能力（显示端不支持 DV 或平台无任何 DV 解码器）、无代理、P5：仍交 Media3
-  只播 BL（`DV P5 → 只播 BL`，老设备 mpv P5 链路黑屏的既有兜底）；实际输出由
-  Media3 `outputInfo` 回报，路由不再重复写同文案 note。
-- P7 / P8 留 mpv：硬解帧已注入 RPU（dovi_rpu 侧通道），libplacebo reshape，
-  呈现一律 SDR tone-map，无 HDR10 直出分支（实际输出由播放页动态范围标签回报，
-  不再重复写 note）。
+- 没有 DV 能力（显示端不支持 DV 或平台无任何 DV 解码器）一律留 mpv 整形：P5 走
+  mpv 软解（IPTPQc2 少了 RPU / 平台解码器直出发绿紫，不再交 Media3 只播 BL）；
+  P7 / P8 硬解优先（旧「无 DV 能力且 HDR 直出开启时 P5 交 Media3 只播 BL」的兜底
+  口径已废除）。
+- P7 / P8 始终留 mpv：不支持 GL ES 3.0 且 `mpvEmbed` 可用、「HDR 直出」开启时
+  自动路由走 `MPV_EMBED` 硬解直出（embed 不做 tone-map，只出 BL，实际输出由
+  `HdrOutputPolicy` 标签回报）；其余情况（GL ES 3.0 设备 / 关闭 HDR 直出 / 无
+  embed 能力）走 mpv GL，硬解帧已注入 RPU（dovi_rpu 侧通道），libplacebo reshape
+  后 SDR tone-map，无 HDR10 直出分支（实际输出由播放页动态范围标签回报，不再
+  重复写 note）。
 - 带代理的源不切 Media3（默认 HttpDataSource 不走代理）：P5 留 mpv SDR
   （`DV P5 → SDR（需代理）`）。
-- 有平台硬解的片源交 Media3（2026-12-20 定，替代先前只针对 HEVC 的路由）：非 DV、
+- 有平台硬解的片源交 Media3（2026-12-20 定；2026-12-21 起已被下面 AUTO 重建规则
+  取代，此处只留背景）：非 DV、
   非原盘、无代理、且片源编码有平台对应 MIME 的硬件解码器（`VideoDecoderProbe.hardwareCodecs()`
   探测 H.264 / HEVC / VP8 / VP9 / AV1 / MPEG2 / MPEG4 / VC1 / WMV3）时，从 mpv 改交
   Media3 走 MediaCodec 直出（note `H.264 → Media3 硬解` / `HEVC → Media3 硬解` 等）。
@@ -153,7 +159,8 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
   （本地没编 ffmpeg）行为不变。
 
 - **TV 解码器路由重建（2026-12-21，`TvRoutePolicy.DecodePreference`，默认 `AUTO`）**：
-  自动按设备能力 + 片源探测（`MatroskaProbe.probeInfo` 读 EBML / SeekHead / Cues，
+  自动按设备能力 + 片源探测（`MatroskaProbe.probeInfo` 读 EBML / SeekHead / Cues /
+  Tracks 的视频编码与字幕轨，补本地源缺的轨道元数据，
   `VideoDecoderProbe.hardwareCodecs()` 探平台硬解，`mpvEmbed` 由设备能力决定）
   决定「引擎 + 解码方式 + mpv 是否 embed + 是否强制软解」：
   1. 原盘 / 带代理 → mpv（`hdrEnabled` 且 `mpvEmbed` 可用且该编码有硬解 →
@@ -162,13 +169,14 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
      编码未知（如本地源 `media_info` 无编码元数据）或平台硬解集合为空（探测失败）
      算能力未知，不武断软解，按硬解起播。
   2. DV：真 DV 设备（`dvDisplay && dvDecoder` 且 `dvProfiles` 覆盖该 profile，
-     空集 = 未知按旧口径）且「HDR 直出」开启 → P5 / P8 交 Media3；无 DV 能力且
-     「HDR 直出」开启、P5 → Media3 只播 BL；「HDR 直出」关闭时一律不交 Media3
-     （Media3 没有强制 SDR 手段），P5 / P7 / P8 留 mpv 走 SDR（embed 不能做
-     tone mapping，故不用 embed），P5 走 mpv 软解，P7 / P8 硬解优先。
-  3. 非 DV：MKV（`matroska=true`）、容器探测失败 / 未知（`matroska=null`，保守留
-     mpv）、`media3Seekable=false`（确认缺 Cues 的 MKV）、关闭「HDR 直出」、或
-     关闭「HDR10+ 切 Media3」→ mpv（embed 能力可用且「HDR 直出」开启则
+     空集 = 未知按旧口径）且「HDR 直出」开启 → P5 / P8 交 Media3；其余情况
+     （无 DV 能力 / 解码器不覆盖 profile / 「HDR 直出」关闭）一律留 mpv 整形：
+     P5 走 mpv 软解，P7 / P8 硬解优先；非 GL3 且 `mpvEmbed` 可用、「HDR 直出」开启
+     时走 `MPV_EMBED`（embed 不做 tone-map，只出 BL），否则走 mpv GL（RPU 注入 +
+     libplacebo reshape 后 SDR tone-map）。关闭「HDR 直出」时一律不用 embed。
+  3. 非 DV：MKV（`matroska=true`，例外见下）、容器探测失败 / 未知（`matroska=null`，
+     保守留 mpv）、`media3Seekable=false`（确认缺 Cues 的 MKV）、关闭「HDR 直出」、
+     或关闭「HDR10+ 切 Media3」→ mpv（embed 能力可用且「HDR 直出」开启则
      `MPV_EMBED`，否则 `MPV_HW`；有硬解集合但缺该编码 → `MPV_SOFT` + 降级
      `<编码> 无平台硬解 → mpv 软解`）；note 与实际模式一致，如
      `MKV → mpv 硬解（embed 直出）` / `MKV → mpv 硬解（seek 可靠）` /
@@ -176,9 +184,25 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
      `HDR 直出关闭 → mpv SDR` / `已关闭 HDR10+ 切 Media3 → mpv`（与容器说明用
      ` · ` 合并）。TV 侧暂无 HDR10+ 探测，关闭开关时所有非 DV 非 MKV 片源也留
      mpv（范围比「只拦 HDR10+ 片源」宽，保守口径）。
+     **例外（2026-12-26）**：MKV 带字幕（内嵌 / 本地 Tracks 探测 / 服务端外挂，
+     `Device.hasSubtitles`）且确认有 Cues（`media3Seekable=true`）且有平台硬解 →
+     交 Media3（note `MKV 字幕 → Media3 硬解`）。原因：mpv embed（`vo=mediacodec_embed`）
+     不渲染字幕 / OSD，MTK 等设备上 AUTO 的 MKV 全走 embed 导致字幕完全不可用；无字幕
+     或无索引 MKV 仍留 mpv。
   4. 其余有平台硬解 → Media3（note `<编码> → Media3 硬解`，如 `HEVC → Media3 硬解`）。
   5. 平台探测到（硬解集合非空且编码已知）没有该编码硬解 → mpv 软解兜底
      （`forceSoftDecode=true`，降级 `<编码> 无平台硬解 → mpv 软解`）。
+  - **10-bit 视频在 GL ES 2.x 设备上的强制策略（2026-12-26，`TvPlaybackActivity` /
+    `TvPlaybackSession`）**：`!glEs3Device && (sourceHighBitDepth || runtimeHighBitDepth)`
+    时不允许 MPV GL 起播 10-bit（RK3528 / Mali-450 上 MPV GL 硬解 10-bit 帧导入黑屏，
+    mpv 软解约 0.58x 实时不可用）。预判命中且 `media3FallbackUsable`（非原盘 / 无解密 /
+    无音频直链 / 无代理 / 非 DV）→ 改走 Media3 硬解（说明「10-bit 视频在此设备无法用
+    MPV GL 渲染，已改用 Media3 硬解」）；Media3 不可用 → 改走 `MPV_EMBED` 硬解直出
+    （不渲染字幕 / OSD，并提示）。运行期才发现位深 > 8-bit（片源元数据缺位深 / 直链）
+    由 `TvPlaybackSession.maybeFallbackMpvRender()` 回调走同一路径（优先 Media3 续播，
+    否则重建 embed）。用户从 Media3 手动切 MPV：只有目标是 MPV GL 时被拦截并弹提示，目标
+    本身是合法 embed / 软解 / 运行期或失败回退 embed 时放行（见 §3.3）。
+    该策略只限制 **10-bit 视频的 MPV GL 渲染**，与字幕格式 / 字幕能力无关（见 §10.9.3）。
   - 手动「解码方式」（设置页，`PlaybackPrefs.decodePreference`，存
     `dv_playback.xml` 的 `decode_preference`，只存枚举名字符串，白名单
     `DecodePreferences`）优先于自动：
@@ -259,8 +283,29 @@ HDR10 / HLG 在开关关闭或显示端不支持时标 `HDR10 → SDR` / `HLG �
 
 ### 3.3 切换
 
-不是无缝，是「停一个、按当前位置重开」，约 1 秒空档；seek 用精确模式，从最近
-关键帧起。UI 显示「正在切换内核…」。
+不是无缝，是「停一个、按当前位置重开」：先让旧会话完全关闭
+（`TvPlaybackSession.closeAndThen`：`engine.close()`，mpv 还要等渲染线程退出），
+关闭期间旧 `SurfaceView` 保持挂载；关闭完成后回主线程再改状态重建新会话
+（实测约 145–330ms，无 Surface 销毁 / 复用竞态，见 §10.9.3）。
+
+- **偏好 handoff**：旧会话 `handoffSnapshot()` 带出 `TvPlaybackHandoff(speed, aspect,
+  subtitleOff, subtitle identity, audio identity, externalSubtitleUrl)`；新会话构造时恢复
+  倍速 / 画面比例 / 字幕开关，服务端外挂字幕（含内核已报出的外挂轨，靠 mpv
+  `external-filename` / Media3 `SubtitleConfiguration.id` 认出）重新 `addSubtitle`，
+  首次 Tracks 到达后用 `matchedTrack` 按 index / language / title 在新引擎轨道里匹配字幕
+  与音轨 id；显式 handoff 存在时抑制自动默认字幕。Media3 只能在主线程操作。
+- **TV 内核行 UI**（设置面板「播放」区顶部，`TvPlaybackSettings.kernelSwitchable` /
+  `currentKernel`）：右侧显示当前内核名称徽标（`Media3` / `MPV`，不是「开 / 关」开关），
+  副标题提示下一个内核（`当前：Media3（OK 切到 MPV）`）；原盘 / 加密 / 音频直链 / 代理源
+  不提供内核切换。10-bit 在本机被策略锁定（`kernelBlockedNote`）时行内直接显示
+  `10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解`，OK 仍回调并弹 2.6s 居中操作
+  提示（`TvPlaybackUi.showNotice` / `noticeHint`），不再静默；原路由是合法 `MPV_EMBED` /
+  `MPV_SOFT`、运行期已回退 embed、或 Media3 失败后目标转 embed 兜底（`engineFallback>0`）
+  时切回 MPV 仍放行。
+- **实际重建**：普通片源手动切到 MPV 时，原路由不是 embed 的统一走 GL（`embed=false`，
+  保留 mpv 自己的字幕渲染：文本 libass / PGS pgssub + OSD）；仅原路由本来就是
+  `mpv embed` 时才走 embed。运行期自动回退仍只有 Media3 失败 → mpv 一次（用户手动切到
+  Media3 后失败不回踢）；10-bit 运行期发现属另一条回退（见 §3.2、§10.9.3）。
 
 ### 3.4 设备能力
 
@@ -281,10 +326,15 @@ HDR10 / HLG 在开关关闭或显示端不支持时标 `HDR10 → SDR` / `HLG �
 
 逐格结果在 [DECODE.md](DECODE.md) §8。摘要：
 
-- **mpv**：原盘、ASS（libass，含内嵌字体）、DV 整形（P5/P7/P8，软解）、DTS / TrueHD 软解、
-  HDR10 / HLG 直出（已验）。
+- **mpv**：原盘、ASS / SRT 文本字幕（libass，含内嵌字体）、PGS 位图字幕（内置 `pgssub`
+  解码 + OSD，GL 路径可加载并生成 OSD 纹理；`vo=mediacodec_embed` 不渲染任何字幕 / OSD）、
+  DV 整形（P5 软解；P7 / P8 硬解优先 + RPU 注入，SDR tone-map）、DTS / TrueHD 软解、
+  HDR10 / HLG 直出（已验）。RK3528 /
+  Mali-450 / GL ES 2.0 上 **10-bit HEVC（Main10）MPV GL 硬解黑屏、软解约 0.58x 实时
+  不可用**，TV 端改走 Media3 硬解（或直链回退 embed，见 §3.2、§10.9.3）。
 - **Media3**：HDR10 / HDR10+ 直通（含动态元数据）、tunneling（设备支持时）、
-  平台直通；ASS 只有基础文本。
+  平台直通；ASS 只有基础文本；PGS / Sup 位图字幕由 `PgsParser` / `SupSubtitleParser`
+  出位图 cue，`SubtitleView` 显示（《沙丘2》已验证 `onCues cue 1 位图 1 文本 0`）。
 - **两套都没有**：DV P7 增强层、AACS / AACS2、3D MVC、BD-J 菜单。
 
 ## 5. 原盘
@@ -702,12 +752,16 @@ mpv 与 Media3 两条路径 `screencap` 的六条彩条中心色几乎相同。
 4K P5 软解在骁龙 8 Gen 1 上能跑满 24p，不需要「只降级不软解」的兜底；低端机以后
 按 `dumpsys media.codec` 的 DV 解码器能力再分流。
 
-**TV 端 DV 输出（2026-12-19）**：路由见 §3.2 `TvRoutePolicy`；显示端判定与
-`HdrOutputPolicy` 见 §7.3。TV 上真 DV 设备（显示端 DV + 平台解码器、无代理）的
-P5 / P8 改走 Media3 平台解码器直出；P5 无 DV 能力时 Media3 只播 BL（`DV P5 → 只播
-BL`）；P7 / P8 留 mpv，in-band RPU 已注入硬解帧，libplacebo reshape 后一律
-SDR tone-map（`DV P8 → SDR`，无 HDR10 直出分支）；带代理的 P5 留 mpv SDR
-（需代理）。手机端保持 `RoutingPolicy` 原规则与既有峰值口径。
+**TV 端 DV 输出（2026-12-19，2026-12-26 按当前实现修正）**：路由见 §3.2
+`TvRoutePolicy`；显示端判定与 `HdrOutputPolicy` 见 §7.3。TV 上真 DV 设备（显示端
+DV + 平台解码器、profile 覆盖片源、无代理）且「HDR 直出」开启时 P5 / P8 改走 Media3
+平台解码器直出；无 DV 能力 / 解码器不覆盖 profile 时一律留 mpv 整形（P5 软解，
+P7 / P8 硬解优先；`HdrOutputPolicy` 对 mpv 输出标签报 `DV P5 → SDR` /
+`DV P7/P8 → SDR`，不再有旧「P5 无 DV 能力时 Media3 只播 BL」的兜底）；P7 / P8
+始终留 mpv（非 GL3 老盒子自动路由走 `MPV_EMBED` 硬解直出，其余走 GL + in-band
+RPU 注入 + libplacebo reshape 后 SDR tone-map，无 HDR10 直出分支）；带代理的 P5
+留 mpv SDR（`DV P5 → SDR（需代理）`）。手机端保持 `RoutingPolicy` 原规则与既有峰值
+口径。
 
 ### 7.4.1 HDR 直出的设备前提（模拟器上暴露的真 bug）
 
@@ -1941,6 +1995,9 @@ UPnP 错误、SSDP 头）、`DlnaClientTest`（SOAPAction、状态 / 进度、�
 
 ### 9.1 未完成项（2026-11-28 盘点）
 
+> 本节是 2026-11-28 的盘点快照；TV 大屏（B1 / B2）、Media3 真机、PGS 等随后已完成，
+> 见 §10 与 §10.9.x。下表过时项已就地更新，未逐项重写历史记录。
+
 手机侧的 A0–A10 底层能力已闭环（§7），数据层 JNI 与手机界面也已接通
 （§7.1.1、§7.9.3），剩下 TV 大屏、几处边角与需要外部条件的验证。下面按
 「为什么还没完」分三类。
@@ -1953,15 +2010,15 @@ UPnP 错误、SSDP 头）、`DlnaClientTest`（SOAPAction、状态 / 进度、�
 | DV 电视 / 支持 DV 的盒子 | P5 / P8 在真实 HDR 屏上的观感（直出 vs tone mapping）、DV 分级与徽标；模拟器只有 SDR + SwiftShader |
 | TV / 盒子 + AVR | A11 冒烟、tunneling、HDMI → AVR 直通、遥控器键位都没验 |
 | 未加密的蓝光原盘（ISO / BDMV） | A8 只验了合成结构的路由；真实播放列表、章节、无缝分支、多角度未验（§7.7） |
-| PGS / AV1 / VP9 样片 | 缺片源；mpv 侧 PGS、AV1 软解性能未测（PLAN §5.1） |
+| PGS / AV1 / VP9 样片 | PGS 已用《沙丘2》MKV 验证（5 条 `S_HDMV/PGS`）：Media3 的 `PgsParser` 正常出位图 cue（`onCues cue 1 位图 1 文本 0`）；mpv 能加载 `pgssub` 并建 OSD 纹理，但该片 10-bit HEVC 在 Mali-450 GL 下视频黑屏，整片改走 Media3（§10.9.3）。AV1 / VP9 仍缺样片，AV1 软解性能未测 |
 
 **代码待实现**：
 
 | 项 | 现状 |
 | --- | --- |
 | 手机 UI（`ui-phone`） | 库 / 源首页 / 分类 / 搜索 / 详情 / 观看 / 设置 / 添加源都已接通真实数据，按窗口宽度分档做平板适配（§7.9.3）；播放页接内核、选集可切集（§7.9.2）。还缺后台播放（引擎搬进前台服务） |
-| TV 大屏 UI（B1 / B2） | `:ui-tv` 只有 `TvApp()` 50 行、`:app-tv` 只有 `MainActivity`，而且 `app-tv` 连 `:player` / `:core` 依赖都没有；TV 上现在跑不了播放回归 |
-| TV 兼容矩阵（B3） | TV 默认内核、tunneling 取舍、HDMI 直通策略未定（§10） |
+| TV 大屏 UI（B1 / B2） | 已落地（§10.1）：首页 / 详情 / 观看 / 发现 / 搜索 / 设置、播放页遥控器键位与标签行 / 面板 / 抽屉、内核切换与偏好 handoff（§3.3、§10.9.3） |
+| TV 兼容矩阵（B3） | TV 默认 `AUTO` 路由与内核策略已定（§3.2）；tunneling / HDMI 直通策略仍待更多设备验证（§10.2、§10.3） |
 | 原盘边读边播（B5，可选） | SMB / NFS 上的 BDMV 不能直接播：桥接只服务单文件，libbluray 要本地路径或可列目录的流（§7.8） |
 | SMB 共享名枚举 | App 内没有，得用户知道共享名（桌面用 `tests/android/smb-enum.py` 代查） |
 | `VfsEntry` 接核心虚拟源 | `dv_hub_replace` 未接（§7.8） |
@@ -1975,7 +2032,7 @@ UPnP 错误、SSDP 头）、`DlnaClientTest`（SOAPAction、状态 / 进度、�
 | 项 | 为什么现在验不了 |
 | --- | --- |
 | 网络源（fnos / Emby / Jellyfin）数据层 | JNI 链路只在 `local` 源上跑过 19 步；三家的登录、分页、搜索合并还需要可用的服务器（NAS 上没跑这些服务） |
-| Media3 全链路 | 模拟器 `h264_mediacodec` 没有 JVM、10-bit HEVC 报 `ERROR_CODE_DECODING_FAILED`，只能在真机回归 |
+| Media3 全链路 | 模拟器 `h264_mediacodec` 没有 JVM、10-bit HEVC 报 `ERROR_CODE_DECODING_FAILED`；已在 TV 真机（《沙丘2》10-bit HEVC / 《大河恋》8-bit H.264）回归，见 §10.9.3 |
 | HDR10+ 自动切 Media3 | 路由单测过了，真机端到端（含切内核后续播）待验 |
 | TLS 源级开关 | 关掉后 `DvMpv: TLS 校验=开 CA=...` 已在 NE2210 上确认，公网源可播；自签名被拦的实测来自验证页的 `--es tls_verify 1`，源级开关还没有自签服务器做端到端 |
 | 投屏（真电视 / 盒子） | DLNA 全链路只在仓库的模拟渲染器（`scripts/android/dlna-mock.py`）上验过；各家电视对 DIDL 元数据、`Seek`、连接关闭处理不同，需要逐台回归（§7.12） |
@@ -2048,24 +2105,29 @@ UPnP 错误、SSDP 头）、`DlnaClientTest`（SOAPAction、状态 / 进度、�
   `/var/folders/.../opencode/tv36-{home,focus-ok,play3}.png`。底线 23 的静态门：
   merger 过 + `:app-tv:lintDebug` NewApi 0；23 运行时冒烟留给 Amlogic v7a 真盒子
   （emulator 37 的 QEMU2 起不了 32 位 ARM 镜像）。
-- **TV 播放器键位 / 面板（2026-12-19，飞牛播放器口径）**：控制层初始隐藏，按上或任意键
-  都不唤出（只刷新淡出计时）；↓ 唤出控制条并聚焦第一颗胶囊「播放」，再按 ↓ 进控制条
-  面板（标签行「选集 / 原画 / 字幕 / 音轨 / 倍速 / 设置」，默认选中第一个：有选集且非直播
-  =「选集」，否则「原画」）；控制条胶囊 = 后退 10s / 播放·暂停 / 前进 10s / 选集 / 原画 /
-  字幕 / 音轨 / 倍速 / 设置 / 信息，←→ 移焦、OK 激活、↑ 不隐藏、BACK 隐藏；面板内标签行
-  ←→ 切标签、内容区 ←→ 选值、OK 确认、↑ 回标签行（再 ↑ 回控制条）、BACK 隐藏控制条；
-  选集抽屉内 OK 换集、↑ 收起回标签行；非控制态 OK 播放/暂停（错误重试，无会话时先
-  retryLoad）、←/→ seek ±10s（长按阶梯加速 10→30→60s，直播直链禁用），控制层可见但
-  未聚焦时 ←/→ 仍 seek；物理媒体键始终有效（播放/暂停、快进/快退、停止退出、下一集/
-  上一集）；4.5s 淡出，焦点在控制条 / 面板 / 抽屉时不自淡出。面板内容：选集（季胶囊 +
-  剧集剧照横滑）、原画（画面比例 适应 / 16:9 / 4:3 / 拉伸填满 + 当前解码）、字幕（含
-  「关」行）、音轨、倍速（1.0× / 1.25× / 1.5× / 2.0× / 0.5× / 恢复原速）、设置（HDR 直出 /
-  音频直通 / 自动连播 / 解码方式，即时生效并落盘 `PlaybackPrefs`，解码方式仅 mpv 支持
-  热切）。原「OK 播放/暂停、←→ seek、↑ 音轨循环、↓ 选集面板、MENU 信息层」与
-  「↑↓ / MENU 唤出控制栏」口径作废。
+- **TV 播放器键位 / 面板（2026-12-19，2026-12-26 按当前实现更新）**：控制层初始隐藏；
+  按上 / 其它键只刷新淡出计时不唤出，仅 ↓ / MENU 唤出。底部标签行：`选集`（有剧集）/
+  `标题`（原盘）/ `原画` / `字幕` / `音轨` / `倍速 · x` / `设置` / `信息`；焦点落在标签上
+  即自动展开对应内容（选集 = 剧集抽屉，信息 = 信息层，其余 = 面板），←→ 移焦切标签并随切
+  内容，↓ / OK 进面板内容第一项；面板内 ↑ 逐项上移、首项 ↑ 回标签行，OK 确认 / 操作、
+  BACK 隐藏控制层；选集抽屉内 ↑ 从剧集行先回季胶囊行（多季），再回标签行；控制层（含焦点
+  在标签行 / 面板 / 抽屉）4.5s 无操作自动淡出，起播加载 / 出错期间不淡出；BACK 隐藏。
+  非控制态 OK 播放 / 暂停（错误重试，无会话时先 retryLoad）、←/→ seek ±10s（长按阶梯
+  加速 10→30→60s，直播直链禁用）；控制层可见但焦点不在标签 / 面板时 ←/→ 补送焦点进
+  标签行（`focusBarRequested`），不 seek（仅控制层隐藏态才 seek）；物理媒体键始终有效
+  （播放 / 暂停、快进 / 快退、停止退出、下一集 / 上一集）；直播隐藏倍速标签与 seek 提示。
+  面板内容：选集（季胶囊 + 剧集横滑）、标题（原盘直选 / 盘内菜单）、原画（画面比例 适应 /
+  16:9 / 4:3 / 拉伸填满 + 当前解码）、字幕（含「关」行；embed 下顶部提示不渲染字幕）、
+  音轨、倍速（1.0× / 1.25× / 1.5× / 2.0× / 0.5× / 恢复原速）、设置（播放区顶部「内核」行：
+  右侧当前内核名称徽标、可切时提示下一个内核、被 10-bit 策略锁定时显示原因并可点出 2.6s
+  居中提示；随后 HDR 直出 / 音频直通 / 自动连播，高级区解码方式，即时生效并落盘
+  `PlaybackPrefs`，解码方式仅 mpv 支持热切、embed 下禁用；底部显示内核 / 视频摘要、降级与
+  说明文案）、信息层（输出规格 + 说明）。原「OK 播放/暂停、←→ seek、↑ 音轨循环、↓ 选集
+  面板、MENU 信息层」与「↑↓ / MENU 唤出控制栏」口径作废。
 - **播放页**：`TvPlaybackActivity` + 精简会话 `TvPlaybackSession`（无弹幕 / 投屏 /
-  PiP），整屏 SurfaceView、续播点取本地与服务端较晚者、引擎走 `EngineRouter`（默认 mpv）。
-  键位见上条；控制层有按键出现、4.5s 淡出，进度条含缓冲段。首页卡片 OK 已接播放。
+  PiP），整屏 SurfaceView、续播点取本地与服务端较晚者、引擎走 `TvRoutePolicy`
+  （`AUTO` 默认，规则见 §3.2）。
+  键位见上条；控制层 4.5s 淡出，进度条含缓冲段。首页卡片 OK 已接播放。
 - **详情页与首页路由（2026-12-08）**：`TvDetailActivity` + `TvDetailScreen`
   （整屏剧照铺底 + 左海报右文字 + 播放按钮，数据一到初始焦点落播放按钮）；
   取数走手机侧同一条 `DvRepository.detail` 管线。路由约定：**只有「继续观看」
@@ -2717,9 +2779,10 @@ core/ 重编，版本串核验一致）。
   （`s-c9eeaa65:5d74b43297354262b7ec1a8f2de06c29`，`cues=false`）`AUTO` 路由到
   `MPV` / `MPV_EMBED`（日志 `pref=AUTO engine=MPV ... matroska=true，cues=false，embed=true，soft=false`
   / `MKV 无索引 → mpv 硬解`）：pos 正常推进、丢帧 0、快进 3 次（586s→618s）
-  不回片头；10-bit HEVC（Main10）也正常推进。手动 `MEDIA3` 时对该无索引 MKV
-  退回 mpv（实测 Media3 播 MKV 快进仍回片头 pos 0，故手动 MEDIA3 对
-  `media3Seekable=false` 也走 mpv 并写 `MKV 无索引 → mpv 硬解（seek 可靠）`）。
+  不回片头；10-bit HEVC（Main10）也正常推进（embed 直出不渲染字幕 / OSD，见 §10.9.3）。
+  手动 `MEDIA3` 时对该无索引 MKV 退回 mpv（实测 Media3 播 MKV 快进仍回片头 pos 0，
+  故手动 MEDIA3 对 `media3Seekable=false` 也走 mpv 并写 `MKV 无索引 → mpv 硬解
+  （seek 可靠）`）。
 - **embed 音频**：`TvPlaybackSession` 以 `deviceReportsPassthrough =
   audioEncodings.isNotEmpty()` 决定是否启用直通：设备只声明 PCM 时
   `engine.setAudioPassthrough(enabled = prefs.audioPassthrough && deviceReportsPassthrough)`
@@ -2772,6 +2835,136 @@ core/ 重编，版本串核验一致）。
     `:app-tv:testDebugUnitTest` / `:app-tv:lintDebug`（NewApi=0）/
     `:app-tv:assembleDebug` 通过，`:ui-tv:testDebugUnitTest` 仅上述两条既有
     Windows 路径用例失败。真机不可达，native 重编译与真机复测待设备恢复。
+
+#### 10.9.2 TV 画面比例 + 面板 ↑ + Media3 字幕 / 比例（2026-12-26）
+
+- **画面比例（`MPV_EMBED` 路由）**：`vo=mediacodec_embed`
+  的 MediaCodec 帧铺满 Surface，不做 VO 缩放；壳层在 `ReadyPlayback` 里按
+  `embedAspectRatio(ui.aspectMode, state.videoAspect)`（`""`=片源比例（含 PAR/旋转），
+  `"16:9"` / `"4:3"` 固定比例，`"fill"` 整屏）给 `SurfaceView` 定尺寸并居中，多出的区域
+  露出窗口黑底。`MpvPlayer.setAspect` 在 embed 下直接返回。真机（沙丘2 `1920x804`）：
+  适应 holder `0,138-1920,942`；4:3 `1440x1080`、16:9/fill `1920x1080`，SurfaceView
+  实例不变、丢帧 0。（2026-12-26 后带字幕且有 Cues 的 MKV 在 AUTO 下改交 Media3，见下条；
+  《沙丘2》现默认 Media3，embed 画面比例仍用于无字幕 / 无索引 MKV 与手动 `MPV_EMBED`。）
+- **Media3 画面比例（2026-12-26）**：`Media3Player` 不再用 `setVideoSurfaceView`
+  （它走 TextureView 缩放，SurfaceView 缩到 4:3 也只会把宽银幕画面裁切 / 加黑边，
+  不会拉伸）；`attach(surface, w, h)` 直接 `player.setVideoSurface(surface)`，默认
+  `SCALE_TO_FIT` 与 mpv VO 一样等比居中，壳层对 `embed || actualEngineId == MEDIA3`
+  统一按 `embedAspectRatio` 缩 `SurfaceView` 即可强制 16:9 / 4:3 / 拉伸填满。
+  `onVideoSizeChanged` 用 `media3VideoAspect`（含 PAR / 旋转）上报
+  `PlaybackState.videoAspect`；`load()` 重置缓存比例并强制下一轮轮询重报 State/Tracks。
+- **Media3 字幕（AUTO 路由）**：MKV 带字幕（内嵌 / 外挂）且 `cues=true` → Media3
+  （§3.2 例外），解决 embed 下选字幕无反应；无字幕 / 无索引 MKV 仍留 mpv embed。
+  首次 Tracks 到达时 Media3 按 `resolveAutoSubtitle` 强制选默认字幕（覆盖容器默认，
+  除非已手动设过 `subtitlePreference`）；轨道表为空时不提前消费 `autoSubtitleApplied`。
+  `selectTrack(SUB, "no")` → `setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)`，选具体轨
+  恢复启用并 `setOverrideForType`。`applyPlaybackPreferences` 支持 Media3（倍速 / 比例 /
+  轨恢复）。`TrackLabels` 识别标题 `CHS` / `CHT` token，`subtitleLabel` 显示
+  `中文 · 简体[ + 英语]` / `中文 · 繁体[ + 英语]`；`resolveAutoSubtitle` 优先纯简体
+  （非双语）轨，沙丘2 默认落到 `CHS`。
+- 单测：`Media3VideoAspectTest`、`TvRoutePolicyTest`（新增 MKV 字幕 → Media3 / 无索引
+  仍 mpv）、`TvAutoSubtitleTest`（Dune CHS 优先）、`TrackLabelsTest`（CHS/CHT）、
+  `TvPlaybackActivityTest`（`embedAspectRatio`）、`TvKeyRoutingTest` / 面板 ↑。
+- **Media3 无声（2026-12-26，本机 debug 打包）**：`app-tv-armeabi-v7a-debug.apk`
+  必须带上 `player-media3-ffmpeg/src/main/jniLibs/<abi>/libffmpegJNI.so`（该目录本机不
+  入库，打包前从 CI 产物拷进、打完删）。缺这库时 `FfmpegLibrary.isAvailable()` 为
+  false、`FfmpegAudioRenderer` 不注册，沙丘2 的 EAC3 在本机（无 EAC3/AC3 解码器、
+  EDID 只报 PCM）无声，日志 `LibraryLoader: Failed to load [ffmpegJNI]`。补齐后
+  启动日志 `DefaultRenderersFactory: Loaded FfmpegAudioRenderer.`，AudioFlinger
+  `Standby: no` 且信号功率约 -45dB，声音正常。`Media3Player` 构造时打一条
+  `音频渲染：ffmpegJNI=..` 便于排查。
+
+#### 10.9.3 MPV 10-bit 限制、内核切换 handoff 与 GL→embed 竞态修复（2026-12-26）
+
+- **设备口径**：RK3528 / Mali-450 / GL ES 2.0（Android 9，TV 端 1920x1080）。
+  8-bit H.264 MPV GL 硬解正常出画（`file loaded: vo=libmpv hwdec=mediacodec`）；
+  10-bit HEVC《沙丘2》MPV GL 硬解纯黑（`mpv_render_context_create(gpu-next)` 需
+  GL 3 → 回退旧 `gpu` / libmpv dumb mode，无法导入 10-bit 硬解帧），mpv 软解
+  约 0.58x 实时不可用。
+- **字幕能力与 8-bit / 10-bit 的关系（答疑口径）**：
+  - 《大河恋》内嵌英文字幕是文本字幕，MPV 走 libass 正常显示；《沙丘2》MKV 的 5 条
+    字幕全是 `S_HDMV/PGS`（`hdmv_pgs_subtitle`：`CHS&ENG` / `CHT&ENG` / `CHS` / `CHT` /
+    `ENG`），是蓝光位图字幕。libass 不解析 PGS，mpv 通过内置 `pgssub` 解码 + OSD 渲染
+    （实测日志有 `Using subtitle decoder pgssub`、`Reallocating OSD texture to 512x64`，
+    即能加载并解出位图）；Media3 用 `PgsParser` 出位图 cue，由 `SubtitleView` 显示
+    （实测 `onCues cue 1 位图 1 文本 0`）。
+  - 因此「《沙丘2》不能走 MPV」的根因是 **10-bit HEVC 视频在这台 Mali-450 / GL ES 2.0
+    设备上 MPV GL 黑屏、软解约 0.58x 实时不可用**，不是 10-bit 让字幕失效，也不是 MPV
+    不认 PGS；换到支持 10-bit / GL ES 3 的设备时 MPV 的 libass / OSD 字幕渲染本身不受
+    位深限制。
+  - `vo=mediacodec_embed`（直链或 Media3 不可用时的硬解直出回退）完全不渲染任何字幕 /
+    OSD（ASS / SRT / PGS 都不显示），与 8-bit / 10-bit 无关；播放页字幕面板顶部提示
+    「embed 直出不渲染字幕」。
+- **10-bit 产品策略**：`!glEs3Device && (sourceHighBitDepth || runtimeHighBitDepth)`
+  时不给 MPV GL 起播：
+  - 预判命中且 `media3FallbackUsable`（非原盘、无解密 / 音频直链 / 代理、非 DV）
+    → 自动改用 Media3 硬解（`autoRenderNote` 写设置页底部 / 信息页「说明」）；
+    Media3 不可用则自动改用 `mpv embed` 硬解直出（不渲染字幕）并提示。自动改过去的
+    Media3 若起播失败（`engineFallback>0`），不会又自动改回 Media3，而是落 `mpv embed`
+    兜底（不论是原路由 Media3 还是原路由 MPV 被 10-bit 策略改到 Media3）。
+  - 用户从 Media3 手动切 MPV：目标是 MPV GL 时直接拦截保持 Media3，说明
+    `10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解`；目标本身是合法 embed /
+    软解（原路由 `MPV_EMBED` / `MPV_SOFT`、`fallbackToEmbed` 或 `mpvEmbedFallback`）时
+    放行。
+  - 运行期兜底：`TvPlaybackSession.maybeFallbackMpvRender()` 在硬解建立后发现
+    `videoCodecProfile()` / 位深 / 像素格式 >8-bit，回调
+    `onMpvRenderIncompatible(positionMs, handoffSnapshot())`；`ReadyPlayback`
+    或自动改 Media3 续播（不回写 `kernelOverride`），或直接切 `mpv embed` 硬解直出，
+    `DirectPlayback` / live 仍重建 `mpv embed` 会话。
+- **内核切换与偏好 handoff**：设置页「播放」区顶部新增「内核」行
+  （`kernelSwitchable` / `currentKernel` / `kernelBlockedNote`）；右侧显示当前内核名称
+  徽标（`Media3` / `MPV`，不是开 / 关开关），副标题 `当前：X（OK 切到 Y）`；10-bit 被
+  策略锁定时行内直接显示原因，OK 仍回调 `onSwitchKernel` 由上层弹 2.6s 居中提示
+  （`TvPlaybackUi.showNotice` / `noticeHint`），不再静默。
+  `TvPlaybackHandoff(speed, aspect, subtitleOff, subtitle identity, audio identity,
+  externalSubtitleUrl)` 由旧会话 `handoffSnapshot()` 读取，新会话构造恢复 speed / aspect /
+  subtitleOff / 外挂字幕直链（重新 `addSubtitle`），并在首次 Tracks 用 `matchedTrack`
+  （index / language / title）匹配新引擎轨道 id；显式 handoff 存在时抑制自动默认字幕。
+  Media3 只能在主线程操作。切到 MPV 统一走 GL（`embed=false`，保留 mpv 自己的字幕渲染：
+  libass 文本 / PGS pgssub + OSD），仅原路由本就是 `mpv embed`（或 10-bit 失败 / 运行期
+  回退到 embed 的合法路径）才 embed；`glEs3` 不再阻止 MPV GL（`mpv_gl.cpp` 只保留
+  `gpu` 旧后端回退）。
+- **GL→embed / 内核切换崩溃修复**：上述直链运行期回退后约 4s 发生 native
+  SIGSEGV（tombstone：旧渲染线程 `draw_frame → eglSwapBuffers →
+  __egl_platform_color_conversion_needed`，fault addr `0x2c`）。根因是会话 key
+  变化时 `remember(session)` 立即移除旧 `SurfaceView`，旧 mpv GL 渲染线程卡在
+  `eglSwapBuffers`，`destroy` 等 3s 超时后打印
+  `destroy: 渲染线程 3s 未退出（内核活锁？），放弃 join，泄漏此播放器`，随后旧
+  Surface 被销毁 / 复用导致驱动崩溃。修复：`TvPlaybackSession.closeAndThen`
+  等旧内核（`engine.close()`、mpv 渲染线程退出）完成后再回主线程改状态重建会话，
+  期间旧 SurfaceView 保持挂载；手动切内核与运行期回退均走该路径。修复后日志为
+  `destroy: 等待渲染线程 → 渲染线程已退出 → 等待事件线程 → 释放 mpv → destroy: 完成`
+  （约 145–330ms，无 3s 超时泄漏）。
+- **真机验证（192.168.2.19:5555，debug 包带 ffmpegJNI 打包后已删 jniLibs）**：
+  - 8-bit H.264《大河恋》MKV（1920x1080 SDR，英文字幕 / 单音轨）：Media3 硬解
+    起播后设倍速 1.25×、16:9 → 4:3、英语字幕，手动切 MPV：`vo=libmpv
+    hwdec=mediacodec`，pos `445061 → 445612ms` 续播，5.3s 推进 6.6s（1.25×），
+    英文字幕正常显示；MPV 中设为 4:3 后切回 Media3：`destroy: 渲染线程已退出`，
+    `attach surface 1440x1080`、`OMX.rk.video_decoder.avc`、`first frame
+    rendered`，pos `742784 → 743410ms` 续播，4:3 黑边与英文字幕保持，全程同进程
+    无崩溃。
+  - 10-bit HEVC《沙丘2》原片默认 AUTO 走 Media3：`OMX.rk.video_decoder.hevc`、
+    `10bit Luma / 10bit Chroma`、`first frame rendered`、`drops 0`；手动切 MPV
+    被阻止，信息页「说明」显示 `MKV 字幕 → Media3 硬解 · 10-bit 视频在此设备
+    无法用 MPV GL 渲…`，保持 Media3 不黑屏。设置页「内核」行右侧显示 `Media3`
+    徽标、副标题直接显示 `10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解`，
+    点击该行弹出 2.6s 居中提示（真机截图核对）。
+  - 《沙丘2》直链（`live_url`，`DirectPlayback` MPV GL）运行期发现 10-bit 触发
+    回退：旧会话 `destroy` 正常完成后启动新 embed 会话
+    `embed VO 启用：wid=… vo=mediacodec_embed hwdec=mediacodec` →
+    `file loaded: vo=mediacodec_embed`、`OMX.rk.video_decoder.hevc` 出首帧，
+    pos `3795 → 8926 → 13972ms` 持续播放 ≥20s，同进程无崩溃 / 无 tombstone。
+  - 截图口径：`screencap` 对 Media3（HWC 合成）可能整屏黑，属截图限制，字幕
+    cue 与播放日志可证；MPV GL 画面可正常截到。播放中 `Media3/HWC` 与原片
+    10-bit 屏幕输出不影响硬件解码与音轨。
+- **单测 / 清理**：`:app-tv:testDebugUnitTest`（含 `TvPlaybackActivityTest` 36 例）、
+  `:player:testDebugUnitTest`、`:data:testDebugUnitTest`、
+  `:player-media3:testDebugUnitTest`、`:ui-tv:testDebugUnitTest --tests
+  *TvPlaybackScreenUiTest*` 全通过（含内核行当前内核徽标、阻止原因展示、点击仍回调、
+  操作提示 2.6s 自清新用例）；`:ui-tv:testDebugUnitTest` 仍有一条既有无关
+  失败（`TvSettingsUiTest.about group shows version core and the blocked update
+  check`）。设备临时 properties 为空、`dvplayer_playback.xml` 已从备份恢复
+  （哈希一致）；工作区改动未提交。
 
 ### 10.10 TV 详情页剧集列表：季切换 / 选集行 / OK 起播（2026-12-22）
 

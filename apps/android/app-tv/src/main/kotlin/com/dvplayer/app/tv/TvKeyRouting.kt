@@ -46,8 +46,10 @@ interface TvPlaybackControls {
  * - OK：标签行聚焦时进当前标签内容第一项（与 ↓ 同向）；面板 / 抽屉里交给焦点
  *   系统（选值 / 换集）；非控制态播放 / 暂停（有错重试）；媒体库加载失败时触发
  *   重新 load；
- * - ↑：不唤出控制条、不隐藏控制条。逐层回标签行（内容保持展开）：多季抽屉剧集行
- *   先回季胶囊行（[focusDrawerSeasons]）、胶囊行与其它面板内容直接回标签行；
+ * - ↑：不唤出控制条、不隐藏控制条。面板内容里逐项上移（放行给焦点系统），
+ *   焦点在第一项（[TvPlaybackUi.panelFirstItemFocused]）时才回标签行（内容保持
+ *   展开）；多季抽屉剧集行 ↑ 先回季胶囊行（[focusDrawerSeasons]）、胶囊行回
+ *   标签行；标签行聚焦时无操作（控制条继续显示）；
  *   标签行聚焦时无操作（控制条继续显示）；非控制态消费但不做任何事；
  * - BACK：不在这里消费（放行进默认链的 OnBackPressedDispatcher）；Activity 在
  *   控制条可见时先隐藏控制条，隐藏时双击 BACK 退出（第一下提示「再按一次退出」，
@@ -201,12 +203,18 @@ internal fun routeTvKey(
 
         KeyEvent.KEYCODE_DPAD_UP -> {
             // ↑ 不唤出控制条（非控制态什么都不做）；控制层开着时逐层收：
-            // 多季抽屉剧集行 → 季胶囊行 → 标签行（内容保持展开）；其它面板内容
-            // / 抽屉直接回标签行。标签行上无操作（不隐藏）。
+            // 多季抽屉剧集行 → 季胶囊行 → 标签行；普通面板内容逐项上移，
+            // 首项再 ↑ 才回标签行（内容保持展开）。标签行上按 ↑ 无操作（不隐藏）。
             if (!ui.controlsVisible) return true
             if (ui.drawerOpen && ui.panelContentFocused && !ui.drawerOnSeasons) {
                 ui.focusDrawerSeasons()
                 return true
+            }
+            // 面板内容非首项：放行进焦点系统，让它把焦点移到上一项（与 ↓ 对称）。
+            if (ui.drawerOpen.not() && ui.panelContentFocused && ui.panelFocused &&
+                !ui.panelFirstItemFocused
+            ) {
+                return false
             }
             if (ui.panelFocused || ui.panelContentFocused || (ui.panelOpen && !ui.barFocused)) {
                 ui.focusTabRow()

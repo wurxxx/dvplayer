@@ -27,14 +27,29 @@ internal fun resolveAutoSubtitle(
     }
     if (hasLanguage) {
         var simplified: TrackInfo? = null
+        var simplifiedBilingual: TrackInfo? = null
         var traditional: TrackInfo? = null
+        var traditionalBilingual: TrackInfo? = null
         var chinese: TrackInfo? = null
         for (track in subtitles) {
             if (chinese == null && TrackLabels.isChinese(track.language, track.title)) chinese = track
-            if (simplified == null && TrackLabels.isSimplified(track.language, track.title)) simplified = track
-            if (traditional == null && TrackLabels.isTraditional(track.language, track.title)) traditional = track
+            if (TrackLabels.isSimplified(track.language, track.title)) {
+                if (TrackLabels.isBilingual(track.title)) {
+                    if (simplifiedBilingual == null) simplifiedBilingual = track
+                } else if (simplified == null) {
+                    simplified = track
+                }
+            }
+            if (TrackLabels.isTraditional(track.language, track.title)) {
+                if (TrackLabels.isBilingual(track.title)) {
+                    if (traditionalBilingual == null) traditionalBilingual = track
+                } else if (traditional == null) {
+                    traditional = track
+                }
+            }
         }
-        val chosen = simplified ?: traditional ?: chinese
+        // 纯简体 → 简体双语 → 纯繁体 → 繁体双语 → 任意中文（双语默认不优先）。
+        val chosen = simplified ?: simplifiedBilingual ?: traditional ?: traditionalBilingual ?: chinese
         if (chosen != null) return chosen
     }
 

@@ -139,22 +139,35 @@ object TrackLabels {
         return chineseHints.any { text.contains(it) }
     }
 
-    /** 简体字幕：`Simplified Chinese` / `简` / `chs` / `zh-CN` 都算。 */
+    /** 简体字幕：`Simplified Chinese` / `简` / `chs` / `zh-CN` 都算（标题里也认 CHS 标记）。 */
     fun isSimplified(language: String?, title: String?): Boolean {
         val text = title?.lowercase().orEmpty()
         val lang = language?.trim()?.lowercase().orEmpty()
         return text.contains("simplified") || text.contains("简") || text.contains("簡") ||
             lang.contains("hans") ||
-            lang in setOf("chs", "cn", "zh-cn", "zh-hans")
+            lang in setOf("chs", "cn", "zh-cn", "zh-hans") ||
+            "chs" in titleTokens(title)
     }
 
-    /** 繁体字幕：`Traditional Chinese` / `繁` / `cht` / `zh-TW` 都算。 */
+    /** 繁体字幕：`Traditional Chinese` / `繁` / `cht` / `zh-TW` 都算（标题里也认 CHT 标记）。 */
     fun isTraditional(language: String?, title: String?): Boolean {
         val text = title?.lowercase().orEmpty()
         val lang = language?.trim()?.lowercase().orEmpty()
         return text.contains("traditional") || text.contains("繁") ||
             lang.contains("hant") ||
-            lang in setOf("cht", "zh-tw", "zh-hk", "zh-hant")
+            lang in setOf("cht", "zh-tw", "zh-hk", "zh-hant") ||
+            "cht" in titleTokens(title)
+    }
+
+    /** 标题里的英文单词片段（`CHS&ENG` → `[chs, eng]`），用于识别 `chs` / `cht` 等标记。 */
+    private fun titleTokens(title: String?): List<String> =
+        title?.lowercase()?.split(Regex("[^a-z0-9]+"))?.filter { it.isNotEmpty() }.orEmpty()
+
+    /** 标题是否明示中英双语（`CHS&ENG` / `简英` / `双语`）：默认字幕优先挑纯中文轨。 */
+    fun isBilingual(title: String?): Boolean {
+        val text = title?.lowercase().orEmpty()
+        return "eng" in titleTokens(title) || text.contains("英") || text.contains("双语") ||
+            text.contains("雙語") || text.contains("bilingual")
     }
 
     /**
@@ -199,13 +212,13 @@ object TrackLabels {
         var lang = languageName(language)
         var text = cleanTitle(title)
 
-        // 简繁信息从标题里提出来，显示成「中文 · 简体」。
+        // 简繁信息从标题里提出来，显示成「中文 · 简体」；双语轨保留英文标记。
         if (isSimplified(language, title)) {
             lang = "中文"
-            text = "简体"
+            text = if (isBilingual(title)) "简体 + 英语" else "简体"
         } else if (isTraditional(language, title)) {
             lang = "中文"
-            text = "繁体"
+            text = if (isBilingual(title)) "繁体 + 英语" else "繁体"
         } else if (lang == null && isChinese(language, title)) {
             lang = "中文"
         }

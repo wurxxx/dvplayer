@@ -359,6 +359,33 @@ class TvRoutePolicyTest {
     }
 
     @Test
+    fun `MKV 带字幕且确认有 Cues 时交 Media3 渲染字幕`() {
+        // 沙丘2 这类 10-bit HEVC MKV：有 Cues 且有 PGS 字幕，mpv embed 画不出字幕，
+        // 交 Media3 直出才能渲染 / 切换字幕（真机 seek 正常）。
+        val mkv = hevcDevice.copy(matroska = true, media3Seekable = true, hasSubtitles = true)
+        val d = decide(device = mkv, videoCodec = "HEVC")
+        assertEquals(EngineId.MEDIA3, d.engine)
+        assertFalse(d.mpvEmbed)
+        assertEquals(DecodeMode.MEDIA3, d.mode)
+        assertEquals("MKV 字幕 → Media3 硬解", d.note)
+        assertNull(d.degradation)
+    }
+
+    @Test
+    fun `MKV 带字幕但缺 Cues 仍留 mpv 保 seek`() {
+        val noCues = hevcDevice.copy(
+            matroska = true,
+            media3Seekable = false,
+            hasSubtitles = true,
+        )
+        val d = decide(device = noCues, videoCodec = "HEVC")
+        assertEquals(EngineId.MPV, d.engine)
+        assertTrue(d.mpvEmbed)
+        assertEquals(DecodeMode.MPV_EMBED, d.mode)
+        assertEquals("MKV 无索引 → mpv 硬解（seek 可靠）", d.note)
+    }
+
+    @Test
     fun `MKV 缺 Cues 索引时即使有平台硬解也留 mpv embed`() {
         val noCues = hevcDevice.copy(matroska = true, media3Seekable = false)
         val d = decide(device = noCues, videoCodec = "HEVC")
