@@ -1,5 +1,6 @@
 package com.dvplayer.data
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,6 +9,8 @@ import com.dvplayer.core.ListQuery
 import com.dvplayer.core.MediaDetail
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.PlayRecord
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -97,6 +100,27 @@ class HomeFeed(
     /** hero 补全的世代号：每轮 load +1，还在跑的旧一轮结果作废。 */
     private var heroGeneration = 0
 
+    companion object {
+        /** 「最近添加」行每源取前几条（首页一屏放得下的量）。 */
+        private const val RECENT_ROW_SIZE = 12
+
+        /** 首库首页一页取多少条：hero 候选池 + 最近添加行共享这一页。 */
+        private const val HERO_CANDIDATE_PAGE_SIZE = 24
+
+        /** 详情补全第一轮最多看多少条候选（手机 upgradeHeroes 同口径）。 */
+        private const val HERO_ENRICH_FIRST_MAX = 8
+
+        /** 详情补全每批并发条数：核心查询闸门 8 路，2 条一批够跑满不挤占。 */
+        private const val HERO_ENRICH_BATCH = 2
+
+        /** 详情补全总预算（毫秒），手机 upgradeHeroes 同口径：超时即收工，
+         *  慢源的详情不再拖住首屏。 */
+        private const val HERO_ENRICH_BUDGET_MS = 2_500L
+
+        /** 凑够几张横版图就算补全到位、提前收工（手机同口径）。 */
+        private const val HERO_BACKDROP_ENOUGH = 4
+    }
+
     suspend fun load() {
         loading = true
         try {
@@ -109,22 +133,37 @@ class HomeFeed(
             // bySource 被并发 launch 写、又被 publish 读：linkedMapOf 非线程安全，
             // 但交错合并依赖插入顺序，不能换 ConcurrentHashMap（会丢顺序）。当前调用方
             // 都在主线程（单线程调度器）下跑、没有真并发，这里用 synchronized 兜底，
-            // 防将来换调度器引入竞争。pages 同理。
+            // 防将来换调度器引入竞争。heroPages 同理。
             val bySource = linkedMapOf<String, List<HomeCard>>()
+            // 首库首页一次取数、两处共享：「最近添加」行取前 [RECENT_ROW_SIZE] 条，
+            // hero 轮播取整页当候选（见 [loadHeroes]）。之前两处各取一次
+            // （12 条默认序 + 24 条 added 降序），同一库被打两次列表请求；且
+            // 「最近添加」走默认序在 Emby 上是 SortName 升序、与行标题不符——
+            // 合并后统一 added 降序，一次请求服务两处。
+            val heroPages = linkedMapOf<String, List<MediaItem>>()
             coroutineScope {
                 sources.forEach { sid ->
                     launch {
                         val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" } ?: return@launch
-                        val page = runCatchingNoCancellation { repo.items(lib.id, 1, 12) }.getOrNull()
-                            ?: return@launch
-                        synchronized(bySource) { bySource[sid] = page.items.map(::recentCard) }
+                        val page = runCatchingNoCancellation {
+                            repo.items(
+                                lib.id,
+                                page = 1,
+                                pageSize = HERO_CANDIDATE_PAGE_SIZE,
+                                query = ListQuery(sort = "added", descending = true),
+                            )
+                        }.getOrNull() ?: return@launch
+                        synchronized(bySource) {
+                            bySource[sid] = page.items.take(RECENT_ROW_SIZE).map(::recentCard)
+                        }
+                        synchronized(heroPages) { heroPages[sid] = page.items }
                         publish(resume, bySource)
                     }
                 }
             }
             publish(resume, bySource)
             // 行不等 hero：hero 取数更重（含分批详情），放后面单独跑。
-            loadHeroes(sources)
+            loadHeroes(sources, heroPages)
         } finally {
             loading = false
         }
@@ -197,44 +236,28 @@ class HomeFeed(
 
     /**
      * Hero 轮播取数，照手机端 SourceHomeScreen 的管线：
-     * 每个已连接源取第一库一页（24 条、最新入库在前）当候选，有图过滤 + 去重 +
-     * 打散，先发布前 8 张基础卡；再分批拉详情补横版图 / 简介 / 评分，按组内
+     * 候选池由 [load] 的首库首页共享而来（不再二次取列表），有图过滤 + 去重 +
+     * 打散，先发布前 8 张基础卡；再分批并发拉详情补横版图 / 简介 / 评分，按组内
      * 随机化逐步重发布（按有无横版图分组、组内打散，见 [randomizeHeroOrder]）。
+     *
+     * 详情补全带总预算与提前收工（手机 [upgradeHeroes] 同口径）：凑够横版图、
+     * 前两条都没有横版图、详情全失败、超预算任一命中即停——慢源的详情不再
+     * 串行拖住首屏。
      *
      * 取数失败保留旧状态；候选池为空就保持空，界面回退续播卡。
      */
-    private suspend fun loadHeroes(sources: List<String>) {
+    private suspend fun loadHeroes(sources: List<String>, sharedPages: Map<String, List<MediaItem>>) {
         val generation = ++heroGeneration
-        // 候选池：各源第一库的一页。并发取，谁先回来谁先算。
-        val pages = linkedMapOf<String, List<MediaItem>>()
-        coroutineScope {
-            sources.forEach { sid ->
-                launch {
-                    val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" } ?: return@launch
-                    val page = runCatchingNoCancellation {
-                        repo.items(
-                            lib.id,
-                            page = 1,
-                            pageSize = 24,
-                            query = ListQuery(sort = "added", descending = true),
-                        )
-                    }.getOrNull() ?: return@launch
-                    // 并发 launch 写 pages，与 bySource 同理兜底；读取在 coroutineScope
-                    // 收拢之后（已 happens-before），无需再加锁。
-                    synchronized(pages) { pages[sid] = page.items }
-                }
-            }
-        }
-        if (generation != heroGeneration) return
-        // 和手机一样：候选打散，不再固定拿每个库「最新入库」的前几条。
+        // 候选池：[load] 首库首页共享而来（与「最近添加」行同一次取数）。
         // 目录类条目不进轮播：飞牛的 Directory 是未刮削目录，有竖版海报但
         // 没有横版图 / 简介，混进 hero 就是一张只有海报、meta 全空的卡；
         // 桌面 hero 同样排除 isFolder（LibrariesPage.buildHeroPool 口径）。
-        val pool = pages.values.flatten()
+        val pool = sharedPages.values.flatten()
             .filter { !it.kind.equals("folder", ignoreCase = true) }
             .filter { !it.backdropPath.isNullOrBlank() || !it.posterPath.isNullOrBlank() }
             .distinctBy { it.id }
             .shuffled()
+        if (generation != heroGeneration) return
         if (pool.isEmpty()) {
             // 当前源显式指定（手动切源）且没带图候选：清空轮播——保留旧状态会把
             // 上一个源的内容漏进当前源视图；界面回退续播卡 / 空态。
@@ -268,51 +291,85 @@ class HomeFeed(
                 .map { it.hero }
         }
 
-        suspend fun enrich(items: List<MediaItem>) {
-            for (item in items) {
-                if (generation != heroGeneration) return
-                val d = runCatchingNoCancellation { repo.detail(item.id) }.getOrNull() ?: continue
+        suspend fun enrich(items: List<MediaItem>): Int {
+            if (items.isEmpty()) return 0
+            // 批内并发取详情（手机 upgradeHeroes 同口径）：核心查询闸门 8 路，
+            // 每批 [HERO_ENRICH_BATCH] 条够跑满不挤占；串行时慢源单条详情几百毫秒，
+            // 二十来条就是数秒，首屏被拖成「一直在换内容」。
+            val results = coroutineScope {
+                items.map { item ->
+                    async {
+                        item to runCatchingNoCancellation { repo.detail(item.id) }.getOrNull()
+                    }
+                }.awaitAll()
+            }
+            if (generation != heroGeneration) return 0
+            var enrichedOk = 0
+            for ((item, d) in results) {
+                if (d == null) continue
                 enrichedAny = true
+                enrichedOk++
                 val entry = heroOf(item, d)
                 if (!entry.backdrop.isNullOrBlank() || !entry.hero.image.isNullOrBlank()) {
                     upgraded += entry
                 }
             }
             publish()
+            return enrichedOk
         }
 
         fun backdrops() = upgraded.count { !it.backdrop.isNullOrBlank() }
 
-        // 第一轮：候选池里分批取详情，凑够 8 张横版图就停，别把首屏拖太久。
+        // 预算与提前收工（手机 upgradeHeroes 同口径）：凑够 [HERO_BACKDROP_ENOUGH]
+        // 张横版图、前两条详情都没横版图（榜单源通常只给竖版海报，第二轮也拿不到）、
+        // 详情全失败、超总预算，任一命中即停。
+        val deadline = SystemClock.elapsedRealtime() + HERO_ENRICH_BUDGET_MS
+        // 第一轮：小批量并发取详情，别把首屏拖太久。
         var processed = 0
-        for (batch in pool.take(24).chunked(3)) {
+        var enrichedOk = 0
+        val firstCandidates = pool.take(HERO_ENRICH_FIRST_MAX)
+        var cursor = 0
+        while (cursor < firstCandidates.size && SystemClock.elapsedRealtime() < deadline) {
             if (generation != heroGeneration) return
+            val batch = firstCandidates.drop(cursor).take(HERO_ENRICH_BATCH)
+            cursor += batch.size
             processed += batch.size
-            enrich(batch)
-            if (processed >= 24) break
-            if (backdrops() >= 8) break
+            enrichedOk += enrich(batch)
+            if (generation != heroGeneration) return
+            if (backdrops() >= HERO_BACKDROP_ENOUGH) break
+            if (processed >= HERO_ENRICH_BATCH && backdrops() == 0) break
+            if (processed >= HERO_ENRICH_BATCH && enrichedOk == 0) break
         }
 
         // 兜底轮：第一页大多是目录（detail 拿不到横版图）时，照手机按电影 / 剧集
-        // 再查一批（打散），凑够 4 张横版图就停。
-        if (backdrops() < 4) {
+        // 再查一批（打散），凑够横版图就停。只有第一轮确实拿到过横版图才补
+        // （一条都没有的源第二轮也补不出图），且全程受预算约束。
+        if (backdrops() in 1 until HERO_BACKDROP_ENOUGH &&
+            SystemClock.elapsedRealtime() < deadline
+        ) {
             outer@ for (sid in sources) {
                 if (generation != heroGeneration) return
                 val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" } ?: continue
                 for (kind in listOf("movie", "tv")) {
+                    if (SystemClock.elapsedRealtime() >= deadline) break@outer
                     val page = runCatchingNoCancellation {
                         repo.items(
                             lib.id,
                             page = 1,
-                            pageSize = 24,
-                            query = ListQuery(kinds = listOf(kind), sort = "added", descending = true),
+                            pageSize = HERO_CANDIDATE_PAGE_SIZE,
+                            query = ListQuery(
+                                kinds = listOf(kind),
+                                sort = "added",
+                                descending = true,
+                            ),
                         )
                     }.getOrNull() ?: continue
                     if (page.items.isEmpty()) continue
-                    for (batch in page.items.shuffled().chunked(3)) {
+                    for (batch in page.items.shuffled().take(HERO_BACKDROP_ENOUGH).chunked(HERO_ENRICH_BATCH)) {
+                        if (SystemClock.elapsedRealtime() >= deadline) break@outer
                         enrich(batch)
                         if (generation != heroGeneration) return
-                        if (backdrops() >= 4) break@outer
+                        if (backdrops() >= HERO_BACKDROP_ENOUGH) break@outer
                     }
                 }
             }

@@ -155,9 +155,10 @@ class TvHomeUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `library row shows skeleton until catalog lands`() {
-        // feed 已发布（行区骨架退场）但 catalog 还挂着：封面卡行自身出骨架
-        // （与真卡行同版式）；数据到达整块换真卡片。
+    fun `library cover row stays hidden until catalog lands`() {
+        // feed 已发布但 catalog 还挂着（在途且一张卡都没有）：封面卡行整行
+        // 不组合——不抢闪「还没有媒体库。」空态、也无骨架占位；数据到达
+        // 整行原位淡入真卡片。
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "源一")
             makeReady()
@@ -175,11 +176,11 @@ class TvHomeUiTest : TvScreenTestBase() {
             }
         }
         render(repo, feed)
-        compose.onNodeWithTag("tvLibraryCoverRowSkeleton").assertExists()
+        compose.onNodeWithText("媒体库").assertDoesNotExist()
         compose.onNodeWithText("琅琊榜馆").assertDoesNotExist()
         gate.complete(Unit)
         awaitUi { hasNode("琅琊榜馆") }
-        compose.onNodeWithTag("tvLibraryCoverRowSkeleton").assertDoesNotExist()
+        compose.onNodeWithText("媒体库").assertExists()
         compose.onNodeWithText("42 个视频 · 剧集").assertExists()
     }
 
@@ -454,13 +455,12 @@ class TvHomeUiTest : TvScreenTestBase() {
     @Test
     fun `no source guide hides the library entry card`() {
         // 无源引导态不渲染行区，入口卡也不出现（引导占满视口）；
-        // 引导不是加载态，骨架也不出现。
+        // 引导不是加载态，加载胶囊也不出现。
         val repo = FakeDvRepo(context).apply { makeReady() }
         render(repo, HomeFeed(repo))
         compose.onNodeWithText("还没有源").assertExists()
         compose.onNodeWithText("媒体库").assertDoesNotExist()
-        compose.onNodeWithTag("tvHomeSkeleton").assertDoesNotExist()
-        compose.onNodeWithTag("tvHomeHeroSkeleton").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
     }
 
     @Test
@@ -628,26 +628,24 @@ class TvHomeUiTest : TvScreenTestBase() {
         render(repo, feed)
         awaitUi { feed.loading }
         compose.waitForIdle()
-        // 加载态：首页骨架占位（hero 大图区 + 行区），真卡还不在。
-        compose.onNodeWithTag("tvHomeHeroSkeleton").assertExists()
-        compose.onNodeWithTag("tvHomeSkeleton").assertExists()
+        // 加载态：Hero 区中央静默加载胶囊（无骨架块），真卡还不在。
+        compose.onNodeWithTag("tvHomeLoadingPill").assertExists()
         compose.onNodeWithText("追到一半").assertDoesNotExist()
-        // 放行：行填充、hero 基础卡上屏，骨架逐块退场。
+        // 放行：行填充、hero 基础卡上屏，胶囊原位淡出。
         repo.gate!!.complete(Unit)
         loader.join(8_000)
         compose.waitForIdle()
-        compose.onNodeWithTag("tvHomeSkeleton").assertDoesNotExist()
-        compose.onNodeWithTag("tvHomeHeroSkeleton").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
         compose.onNodeWithText("追到一半").assertExists()
     }
 
     @Test
-    fun `skeleton covers the pre-ready connect window`() {
-        // 仓库未就绪（connect 进行中）：首屏是骨架占位，不是无源引导也不是空版式。
+    fun `quiet pill covers the pre-ready connect window`() {
+        // 仓库未就绪（connect 进行中）：首屏只有静默加载胶囊，不是无源引导
+        // 也不是空版式（行区整块不组合，无占位块）。
         val repo = FakeDvRepo(context)
         render(repo, HomeFeed(repo))
-        compose.onNodeWithTag("tvHomeHeroSkeleton").assertExists()
-        compose.onNodeWithTag("tvHomeSkeleton").assertExists()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertExists()
         compose.onNodeWithText("还没有源").assertDoesNotExist()
         compose.onNodeWithText("媒体库").assertDoesNotExist()
     }
@@ -663,9 +661,8 @@ class TvHomeUiTest : TvScreenTestBase() {
         val feed = HomeFeed(repo)
         runBlocking { feed.load() }
         render(repo, feed)
-        // 加载结束（行已发布、hero 无数据）：骨架退场，两行各一条空文案。
-        compose.onNodeWithTag("tvHomeSkeleton").assertDoesNotExist()
-        compose.onNodeWithTag("tvHomeHeroSkeleton").assertDoesNotExist()
+        // 加载结束（行已发布、hero 无数据）：加载胶囊退场，两行各一条空文案。
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
         // 继续观看 / 最近添加两行各一条空文案。
         assertEquals(2, compose.onAllNodesWithText("暂无内容").fetchSemanticsNodes().size)
         // 有源（未连上）不显示无源引导。

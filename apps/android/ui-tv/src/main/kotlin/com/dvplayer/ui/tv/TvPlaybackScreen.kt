@@ -717,7 +717,7 @@ fun TvPlaybackLoadingScreen(
 
 /** 播放页的缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案。 */
 @Composable
-private fun TvBufferingPill(
+internal fun TvBufferingPill(
     text: String,
     large: Boolean = false,
     modifier: Modifier = Modifier,

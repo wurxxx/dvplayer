@@ -372,7 +372,7 @@ class TvRootUiTest : TvScreenTestBase() {
     }.getOrDefault(false)
 
     @Test
-    fun `tv app smoke renders the home skeleton`() {
+    fun `tv app smoke converges to the no-source guide`() {
         // 整包入口：自建真仓库（空配置），connect 与 feed 首拉都在后台线程，
         // 收敛到引导上屏为止；全程不应炸（hub 的 JNI 失败被兜底吞掉）。
         compose.setContent {

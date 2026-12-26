@@ -1,6 +1,7 @@
 package com.dvplayer.ui.tv
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,7 +68,6 @@ import com.dvplayer.data.HomeFeed
 import com.dvplayer.data.HomeHero
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
-import com.dvplayer.design.DvSkeleton
 import com.dvplayer.design.DvTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -139,18 +139,8 @@ fun HomeScreen(
             }
         }
     }
-    // 加载骨架态（占位块见 TvHomeHeroSkeleton / TvHomeRowSkeleton）：
-    // - 无源引导态（ready 且无源）不是加载态，不参与；
-    // - feed 加载中，或仓库未就绪且首轮数据未发布（connect 进行中）算加载中；
-    //   加载管线失败 / 数据到达时骨架随之退场（rows 一非空即退，不看 ready
-    // 标志），回退到既有空版式，不会卡占位；
-    // - 两块各自按数据退场：hero 块等轮播数据（含续播回退帧）到达，行区块等
-    //   feed 首轮发布（rows 非空）到达，节奏跟数据走、不整屏硬切。
-    val noSourceGuide = repo.ready && repo.configs.isEmpty()
-    val skeletonActive =
-        !noSourceGuide && (feed.loading || (!repo.ready && feed.rows.isEmpty()))
-    val heroSkeleton = skeletonActive && slides.isEmpty()
-    val rowsSkeleton = skeletonActive && feed.rows.isEmpty()
+    // 加载态（阶段二：不再用骨架块）：见下方 [homeLoading] / [coverRowVisible]
+    // 的计算处（依赖 catalog 管线状态，声明在后）。
     // 轮播状态放在这一层：下部 wash 要按当前帧的图取氛围色。
     // 不以 slides 为键：hero 会渐进替换（基础卡 → 补全卡），索引要留住，
     // 别每次数据更新都跳回第一屏；列表变短时 safeIndex 兜回有效位。
@@ -213,6 +203,26 @@ fun HomeScreen(
     val libraryCards = remember(catalogLibraries, hubLibraries, libraryPrefs.revision) {
         libraryPrefs.resolveMerged(catalogLibraries.orEmpty(), hubLibraries)
     }
+    // 加载态计算（无骨架块版）：
+    // - 无源引导态（ready 且无源）不是加载态，不参与；
+    // - homeLoading：feed 加载中或首轮数据未发布（connect 进行中 / ready 刚翻
+    //   true 但 load 还没被 effect 启动）。该窗口 Hero 区中央出静默加载胶囊
+    //  （与播放页加载胶囊同一视觉语言），数据到达原位淡入淡出——没有骨架
+    //   呼吸块、没有退场再亮起的空窗帧；
+    // - 封面卡行走自己的 catalog 管线：ready 前、或 catalog 在途且一张卡都还
+    //   没有时不组合（避免抢先闪「还没有媒体库。」空态）；卡 / 空态 / 错误态
+    //   落定后整行原位淡入。catalog 在途但已有卡（服务器库先回、网盘还在拉）
+    //   照常组合，卡到了自然补进 LazyRow；
+    // - 聚合行等 feed 首轮发布（rows 非空整块淡入），不拿 ready 当条件
+    //   （load 每轮都会发布，失败也发空行），不卡占位。
+    val noSourceGuide = repo.ready && repo.configs.isEmpty()
+    val homeLoading = !noSourceGuide && (feed.loading || feed.rows.isEmpty())
+    // catalog 管线已启动（在途）或已返回（库列表 / 错误任一非 null）：
+    // ready 翻 true 的那一帧 effect 还没跑，封面行此时不组合。
+    val catalogStarted = catalogLoading || catalogLibraries != null || catalogError != null
+    val coverRowVisible =
+        repo.ready && catalogStarted &&
+            !(catalogLoading && libraryCards.isEmpty() && catalogError == null)
     var manageLibraries by remember { mutableStateOf(false) }
     // 初始焦点：数据就绪后落播放按钮。TvRoot 的窗口焦点监听太早——那时 Hero
     // 还没组合，requestFocus 静默失败，TV 焦点系统把初始环给了当时唯一可聚焦
@@ -288,58 +298,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .verticalScroll(scrollState),
         ) {
-            if (slides.isNotEmpty()) {
-                // Hero + 胶囊同层 Box：胶囊悬浮盖在 Hero 图左上（与 Hero 信息区
-                // 同层、只是位在最顶上），随内容一起滚动；两者同属滚动子树，
-                // 焦点 traversal 自然上下往返（↑ 从播放钮回胶囊、↓ 进内容）。
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(heroHeight),
-                ) {
-                    TvHero(
-                        slides = slides,
-                        index = safeIndex,
-                        onControlsFocusChange = { hasFocus ->
-                            focused = hasFocus
-                            // 焦点回到 Hero 动作钮 = 回顶路径的终点之一：页面
-                            // 复位回顶，回顶即 Hero 完整可见。
-                            if (hasFocus) focusScope.launch { scrollState.scrollTo(0) }
-                        },
-                        onPlay = { hero -> onPlayItem(hero.itemId) },
-                        onDetail = { hero -> onOpenDetail(hero.detailId) },
-                        fadeEnd = washTop,
-                        playFocus = heroPlayFocus,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    TvHomeSourceChipRow(
-                        modifier = Modifier.align(Alignment.TopStart),
-                        label = sourceLabel,
-                        onClick = onAddSource,
-                        onOpenDrawer = onOpenDrawer,
-                        onFocusChange = { hasFocus ->
-                            // 焦点落胶囊 / 设置按钮 = 回顶路径终点：页面复位回顶，Hero 完整可见。
-                            if (hasFocus) focusScope.launch { scrollState.scrollTo(0) }
-                        },
-                    )
-                }
-            } else if (heroSkeleton) {
-                // 加载占位：Hero 大图区骨架，与真 Hero 同位同高（heroHeight）；
-                // 胶囊同真实态口径悬浮左上。轮播数据到达整块换真 Hero，版式不跳。
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(heroHeight),
-                ) {
-                    TvHomeHeroSkeleton(Modifier.fillMaxSize())
-                    TvHomeSourceChipRow(
-                        modifier = Modifier.align(Alignment.TopStart),
-                        label = sourceLabel,
-                        onClick = onAddSource,
-                        onOpenDrawer = onOpenDrawer,
-                    )
-                }
-            } else if (noSourceGuide) {
+            if (noSourceGuide) {
                 // 没有源：显示添加源引导（不留空白首页），
                 // 按钮跳设置页媒体源区块；连上源后 feed 重拉、引导自动退场。
                 // 引导占满视口高度、内容居中；胶囊同 Hero 态口径悬浮在顶部。
@@ -357,14 +316,73 @@ fun HomeScreen(
                     )
                 }
             } else {
-                // 有源但无 Hero（空库 / 加载结束仍无数据）：没有 Hero 图可悬浮，
-                // 胶囊单独占顶部一条（仍随内容滚动）。
-                TvHomeSourceChipRow(
-                    modifier = Modifier,
-                    label = sourceLabel,
-                    onClick = onAddSource,
-                    onOpenDrawer = onOpenDrawer,
-                )
+                // Hero 区：加载窗口（homeLoading）或已有轮播时占位盒恒为
+                // heroHeight——轮播到达时下方行区不上下跳；窗口内无内容只出
+                // 静默加载胶囊（居中），胶囊与 Hero 各自淡入淡出、原位切换，
+                // 无骨架块、无整屏硬切。加载结束仍无轮播（空库）时盒收到内容
+                // 高度、行区贴顶（与旧空版式同）。胶囊同真实态口径悬浮左上。
+                // 两层（Hero / 胶囊）互斥（胶囊只在无轮播时在场），同放一个
+                // 全尺寸 Column 里纵向排：AnimatedVisibility 是 ColumnScope
+                // 扩展，Box 直下不能调。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (homeLoading || slides.isNotEmpty()) {
+                                Modifier.height(heroHeight)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    Column(Modifier.fillMaxSize()) {
+                        AnimatedVisibility(
+                            visible = slides.isNotEmpty(),
+                            enter = fadeIn(tween(320)),
+                            exit = fadeOut(tween(200)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            TvHero(
+                                slides = slides,
+                                index = safeIndex,
+                                onControlsFocusChange = { hasFocus ->
+                                    focused = hasFocus
+                                    // 焦点回到 Hero 动作钮 = 回顶路径的终点之一：
+                                    // 页面复位回顶，Hero 完整可见。
+                                    if (hasFocus) focusScope.launch { scrollState.scrollTo(0) }
+                                },
+                                onPlay = { hero -> onPlayItem(hero.itemId) },
+                                onDetail = { hero -> onOpenDetail(hero.detailId) },
+                                fadeEnd = washTop,
+                                playFocus = heroPlayFocus,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = homeLoading && slides.isEmpty(),
+                            enter = fadeIn(tween(240)),
+                            exit = fadeOut(tween(200)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TvHomeLoadingPill(Modifier.testTag("tvHomeLoadingPill"))
+                            }
+                        }
+                    }
+                    TvHomeSourceChipRow(
+                        modifier = Modifier.align(Alignment.TopStart),
+                        label = sourceLabel,
+                        onClick = onAddSource,
+                        onOpenDrawer = onOpenDrawer,
+                        onFocusChange = { hasFocus ->
+                            // 焦点落胶囊 / 设置按钮 = 回顶路径终点：页面复位回顶，Hero 完整可见。
+                            if (hasFocus) focusScope.launch { scrollState.scrollTo(0) }
+                        },
+                    )
+                }
             }
             // 卡片行区域：背景由视口锚定的氛围 wash 层接管（见 washBrush，垫在
             // 内容底下）；无图回退页面纯色，不留整屏空白。无源引导态不渲染行
@@ -375,26 +393,30 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = TvSafeEdge, vertical = 14.dp),
                 ) {
-                if (rowsSkeleton) {
-                    // 加载占位：封面卡行 + 聚合行骨架（替代旧的「正在连接媒体源…」
-                    // 文字）；feed 首轮发布到达后整块换真实封面卡行与行卡。
-                    TvHomeRowSkeleton()
-                } else {
-                    // 媒体库封面卡行：行区第一行、首屏可见（行区本就留了露出带）；
-                    // 服务器库卡 OK 进内容页（TvHubLibrary）、网盘库卡直达宫格页，
-                    // 「管理」开排序 / 改名 / 隐藏弹层（两条管线的库都管，
-                    // 只改本机首页显示）。无源引导态不渲染行区，封面卡行随之一并不出现。
-                    TvLibraryHomeRow(
-                        cards = libraryCards,
-                        loading = catalogLoading,
-                        error = catalogError,
-                        onOpenLibrary = { item -> onOpenLibrary(item.lib.id, item.title) },
-                        onManage = { manageLibraries = true },
-                        onOpenHubLibrary = { item ->
-                            onOpenHubLibrary(item.lib.id, item.title)
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
+                // 媒体库封面卡行：行区第一行、首屏可见（行区本就留了露出带）；
+                // 服务器库卡 OK 进内容页（TvHubLibrary）、网盘库卡直达宫格页，
+                // 「管理」开排序 / 改名 / 隐藏弹层（两条管线的库都管，
+                // 只改本机首页显示）。无源引导态不渲染行区，封面卡行随之一并不出现。
+                // ready 前 / catalog 在途且一张卡都还没有时不组合（避免抢先闪
+                // 「还没有媒体库。」空态）；卡 / 空态 / 错误态落定后整行原位淡入
+                // （无骨架占位）。
+                AnimatedVisibility(
+                    visible = coverRowVisible,
+                    enter = fadeIn(tween(280)),
+                ) {
+                    Column {
+                        TvLibraryHomeRow(
+                            cards = libraryCards,
+                            loading = catalogLoading,
+                            error = catalogError,
+                            onOpenLibrary = { item -> onOpenLibrary(item.lib.id, item.title) },
+                            onManage = { manageLibraries = true },
+                            onOpenHubLibrary = { item ->
+                                onOpenHubLibrary(item.lib.id, item.title)
+                            },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
                 // 跨行焦点导航：navRows = 有卡片的行（空行不参与导航）；逐卡焦点
                 // 请求器按下标创建 / 复用——feed 流式填充、卡数会增长，按下标复用
@@ -423,50 +445,60 @@ fun HomeScreen(
                     }
                 }
                 var navRowIndex = 0
-                feed.rows.forEach { row ->
-                    val ri = if (row.cards.isEmpty()) -1 else navRowIndex.also { navRowIndex++ }
-                    // 路由约定：继续观看行直接进播放，其余行先落详情页。
-                    TvCardRow(
-                        title = row.title,
-                        cards = row.cards,
-                        emptyText = "暂无内容",
-                        onOpenItem = { card ->
-                            if (row.key == "resume") onPlayItem(card.itemId) else onOpenDetail(card.itemId)
-                        },
-                        cardFocusRequesters =
-                            if (ri >= 0) rowCardFocus.value.getOrElse(ri) { emptyList() }
-                            else emptyList(),
-                        listState = rowListStates.value.getOrNull(ri),
-                        onVerticalNav =
-                            if (ri >= 0) { ci, down ->
-                                val targetRi = if (down) ri + 1 else ri - 1
-                                val target = navRows.getOrNull(targetRi)
-                                if (target == null) {
-                                    // 无相邻行（首行 UP / 末行 DOWN）：放行进默认
-                                    // 焦点搜索，UP 回轮播、行末停住。
-                                    false
-                                } else {
-                                    // 目标行卡更少时列下标收口到末列。目标卡可能不
-                                    // 在 LazyRow 合成窗口内：先滚到该列、滚完再请
-                                    // 焦点，否则请求器未挂载会落空；吞键避免回落
-                                    // 到会误落的几何搜索（见 TvRowCard 注释）。
-                                    val index = ci.coerceAtMost(target.cards.size - 1)
-                                    val state = rowListStates.value.getOrNull(targetRi)
-                                    val requester =
-                                        rowCardFocus.value.getOrNull(targetRi)?.getOrNull(index)
-                                    if (state != null && requester != null) {
-                                        navScope.launch {
-                                            state.scrollToItem(index)
-                                            runCatching { requester.requestFocus() }
+                // 聚合行（继续观看 / 最近添加）：feed 首轮未发布时整块不组合
+                // （无占位块）；rows 非空后整块原位淡入，后续流式填充在同一
+                // 组合内追加、不重淡。
+                AnimatedVisibility(
+                    visible = feed.rows.isNotEmpty(),
+                    enter = fadeIn(tween(280)),
+                ) {
+                    Column {
+                        feed.rows.forEach { row ->
+                            val ri = if (row.cards.isEmpty()) -1 else navRowIndex.also { navRowIndex++ }
+                            // 路由约定：继续观看行直接进播放，其余行先落详情页。
+                            TvCardRow(
+                                title = row.title,
+                                cards = row.cards,
+                                emptyText = "暂无内容",
+                                onOpenItem = { card ->
+                                    if (row.key == "resume") onPlayItem(card.itemId) else onOpenDetail(card.itemId)
+                                },
+                                cardFocusRequesters =
+                                    if (ri >= 0) rowCardFocus.value.getOrElse(ri) { emptyList() }
+                                    else emptyList(),
+                                listState = rowListStates.value.getOrNull(ri),
+                                onVerticalNav =
+                                    if (ri >= 0) { ci, down ->
+                                        val targetRi = if (down) ri + 1 else ri - 1
+                                        val target = navRows.getOrNull(targetRi)
+                                        if (target == null) {
+                                            // 无相邻行（首行 UP / 末行 DOWN）：放行进默认
+                                            // 焦点搜索，UP 回轮播、行末停住。
+                                            false
+                                        } else {
+                                            // 目标行卡更少时列下标收口到末列。目标卡可能不
+                                            // 在 LazyRow 合成窗口内：先滚到该列、滚完再请
+                                            // 焦点，否则请求器未挂载会落空；吞键避免回落
+                                            // 到会误落的几何搜索（见 TvRowCard 注释）。
+                                            val index = ci.coerceAtMost(target.cards.size - 1)
+                                            val state = rowListStates.value.getOrNull(targetRi)
+                                            val requester =
+                                                rowCardFocus.value.getOrNull(ri)?.getOrNull(index)
+                                            if (state != null && requester != null) {
+                                                navScope.launch {
+                                                    state.scrollToItem(index)
+                                                    runCatching { requester.requestFocus() }
+                                                }
+                                            }
+                                            true
                                         }
-                                    }
-                                    true
-                                }
-                            } else null,
-                    )
-                    // 行间观感间距保持 18dp：两行 LazyRow 的 contentPadding 纵向
-                    // 各占 8dp（共 16dp），行间隔距收窄到 10dp 补齐。
-                    Spacer(Modifier.height(10.dp))
+                                    } else null,
+                            )
+                            // 行间观感间距保持 18dp：两行 LazyRow 的 contentPadding 纵向
+                            // 各占 8dp（共 16dp），行间隔距收窄到 10dp 补齐。
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
                 }
                 }
             }
@@ -489,77 +521,16 @@ fun HomeScreen(
 }
 
 /**
- * Hero 大图区加载骨架：与真 Hero 同位同高（heroHeight 由 [HomeScreen] 给）的
- * 大圆角矩形占位；轮播数据（含续播回退帧）到达后整块换真 Hero，版式不跳。
- * 纯视觉占位：不挂可聚焦 / 可点击节点，不参与 DPAD 焦点导航（同
- * [WatchSkeleton] 的 userScrollEnabled=false 纪律）。
+ * 首页静默加载胶囊：与播放页加载胶囊同一视觉语言（深色玻璃底 + 转圈 + 文案），
+ * 加载窗口居中在 Hero 区；数据到达原位淡出（无骨架块、无横扫高光）。
  */
 @Composable
-private fun TvHomeHeroSkeleton(modifier: Modifier = Modifier) {
-    DvSkeleton(
-        modifier.testTag("tvHomeHeroSkeleton"),
-        corner = 16.dp,
+private fun TvHomeLoadingPill(modifier: Modifier = Modifier) {
+    TvBufferingPill(
+        text = "正在加载…",
+        large = true,
+        modifier = modifier,
     )
-}
-
-/**
- * 行区加载骨架：媒体库封面卡行 + 两行聚合行占位（行标题条 + 16:9 卡 + 文字行），
- * 版式跟真实视图一致（[TvLibraryCoverRowSkeleton] 封面卡行 / [TvCardRow] 续播卡
- * 160×90 + 标题行，卡形参考 [WatchSkeleton]）；feed 首轮发布到达后整块换真实内容。
- * 两行是 [HomeFeed] 的固定行数（继续观看 / 最近添加，见 HomeFeed.publish）；
- * 占位行不滚动（真实行是 LazyRow），每行 5 张卡铺满首屏宽度即可。
- * 纯视觉占位：不挂可聚焦 / 可点击节点，不参与 DPAD 焦点导航。
- */
-@Composable
-private fun TvHomeRowSkeleton() {
-    Column(Modifier.testTag("tvHomeSkeleton")) {
-        // 封面卡行占位：与真实封面卡行同版式（标题条 + 2:1 封面块）。
-        TvLibraryCoverRowSkeleton()
-        Spacer(Modifier.height(12.dp))
-        repeat(2) { rowIndex ->
-            if (rowIndex > 0) Spacer(Modifier.height(10.dp))
-            // 行标题占位（真实行标题 16sp 单行）。
-            DvSkeleton(
-                Modifier
-                    .width(100.dp)
-                    .height(16.dp),
-                corner = 5.dp,
-            )
-            Spacer(Modifier.height(2.dp))
-            // 卡片占位行：16:9 卡 + 标题 / 副标题文字行，间距同 LazyRow 口径。
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                repeat(5) {
-                    Column(Modifier.width(160.dp)) {
-                        DvSkeleton(
-                            Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f),
-                            corner = 10.dp,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        DvSkeleton(
-                            Modifier
-                                .fillMaxWidth(0.82f)
-                                .height(12.dp),
-                            corner = 4.dp,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        DvSkeleton(
-                            Modifier
-                                .width(64.dp)
-                                .height(10.dp),
-                            corner = 4.dp,
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 /**
@@ -744,7 +715,9 @@ private fun TvHero(
     modifier: Modifier = Modifier,
 ) {
     val palette = DvTheme.palette
-    val hero = slides[index]
+    // 空池守卫：AnimatedVisibility 退场动画期间 slides 可能已翻空（如删源
+    // 重拉），此时不组合任何内容（旧版 TvHero 只在非空时组合，同口径）。
+    val hero = slides.getOrNull(index) ?: return
     // 详情钮自持焦点请求器（点击搬环 + DPAD 落点共用）。
     val detailFocus = remember { FocusRequester() }
     // 外层 Box 只是视觉容器（图 + 压暗 + 指示点），不挂焦点：指针点 Hero 图 /

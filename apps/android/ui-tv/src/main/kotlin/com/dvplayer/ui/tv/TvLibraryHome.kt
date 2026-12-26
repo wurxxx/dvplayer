@@ -63,7 +63,6 @@ import com.dvplayer.data.libraryFallbackArts
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvRadius
-import com.dvplayer.design.DvSkeleton
 import com.dvplayer.design.DvTheme
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -479,7 +478,6 @@ fun TvLibraryHomeRow(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
-            loading && rowEmpty -> TvLibraryCoverRowSkeleton()
             rowEmpty && hiddenCount > 0 ->
                 TvLibraryHiddenHint(hiddenCount, onManage)
             rowEmpty -> Column(Modifier.padding(vertical = 8.dp)) {
@@ -600,54 +598,6 @@ private fun TvLibraryHiddenHint(hidden: Int, onManage: () -> Unit) {
     }
 }
 
-/**
- * 封面卡行加载骨架：标题条 + 管理胶囊 + 2:1 封面占位块，与真卡行同版式
- * （[DvSkeleton] 呼吸明暗惯例）。两处用：feed 行区骨架（TvHomeRowSkeleton）
- * 与本行自身的首轮加载；数据到达整块换真卡片，版式不跳。
- * 纯视觉占位：不挂可聚焦 / 可点击节点，不参与 DPAD 焦点导航。
- */
-@Composable
-fun TvLibraryCoverRowSkeleton(modifier: Modifier = Modifier) {
-    Column(modifier.testTag("tvLibraryCoverRowSkeleton")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DvSkeleton(Modifier.width(100.dp).height(16.dp), corner = 5.dp)
-            Spacer(Modifier.width(10.dp))
-            DvSkeleton(Modifier.width(64.dp).height(27.dp), corner = 999.dp)
-        }
-        Spacer(Modifier.height(2.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            repeat(4) {
-                Column(Modifier.width(TvLibraryCoverWidth)) {
-                    DvSkeleton(
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(2f),
-                        corner = DvRadius.Poster,
-                    )
-                    Spacer(Modifier.height(7.dp))
-                    DvSkeleton(
-                        Modifier
-                            .fillMaxWidth(0.6f)
-                            .height(13.dp),
-                        corner = 4.dp,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    DvSkeleton(
-                        Modifier
-                            .width(96.dp)
-                            .height(11.dp),
-                        corner = 4.dp,
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * 媒体库拼贴封面卡：整卡可聚焦可点击，2:1 拼贴封面 + 下方 meta 行。
