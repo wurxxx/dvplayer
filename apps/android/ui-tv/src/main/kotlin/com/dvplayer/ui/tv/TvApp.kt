@@ -137,7 +137,8 @@ fun TvApp(
 }
 
 /**
- * 首页聚合 feed 的重拉接线：ready / 源修订 / 连接状态 / 当前源任一变化就重拉一轮。
+ * 首页聚合 feed 的重拉接线：ready / 源修订 / 连接状态 / 当前源 / 重试计数
+ * 任一变化就重拉一轮。
  *
  * `internal`：竞态回归测试直接组 fake 仓库 + feed 调它（与 [TvRoot] 同口径），
  * 不必经 [TvApp] 的整包装配。
@@ -148,6 +149,10 @@ fun TvApp(
  * sourcesRevision / activeSourceId 都不再变化、没有任何触发点再拉一轮——行卡死
  * 到下次启动。重连开始 / 结束各触发一次重拉后，结束的那次打在重建完成的 hub
  * 上，行自愈。添加源的单源重连（reconnecting）是同一断点、同一修法。
+ *
+ * [com.dvplayer.data.HomeFeed.retryTick] 是首页错误态「重试」的入口：按一次
+ * +1、这里重拉一轮——重试与首拉走同一条 load 路径（effect 单飞：重拉取消在
+ * 跑的一轮；heroGeneration 世代守卫作废旧一轮结果），不另起加载入口。
  */
 @Composable
 internal fun TvHomeFeedEffect(
@@ -164,6 +169,7 @@ internal fun TvHomeFeedEffect(
         repo.connecting,
         repo.reconnecting,
         sourcePrefs.activeSourceId,
+        feed.retryTick,
     ) {
         if (repo.ready) feed.load()
     }

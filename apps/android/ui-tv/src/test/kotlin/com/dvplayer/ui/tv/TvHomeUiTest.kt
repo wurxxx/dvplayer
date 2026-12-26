@@ -14,10 +14,12 @@ import com.dvplayer.core.MediaLibrary
 import com.dvplayer.core.Page
 import com.dvplayer.core.PlayRecord
 import com.dvplayer.data.HomeFeed
+import com.dvplayer.data.TvSourcePrefs
 import com.dvplayer.design.DvTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,7 +30,8 @@ import org.robolectric.annotation.GraphicsMode
 import kotlin.concurrent.thread
 
 /**
- * 首页的无源引导 / Hero 渲染与回调 / 续播回退帧 / 卡片行路由 / 加载态覆盖。
+ * 首页的无源引导 / Hero 渲染与回调 / 续播回退帧 / 卡片行路由 / 加载态与错误态
+ * （全源失败）覆盖。
  *
  * 取数走 [FakeDvRepo]：feed 是真实的 [HomeFeed]（行 / hero 只能经 load()
  * 写入），候选 / 库 / 记录都由 fake 喂；hero 详情补全走 fake 的 detail 口
@@ -667,6 +670,123 @@ class TvHomeUiTest : TvScreenTestBase() {
         assertEquals(2, compose.onAllNodesWithText("暂无内容").fetchSemanticsNodes().size)
         // 有源（未连上）不显示无源引导。
         compose.onNodeWithText("还没有源").assertDoesNotExist()
+        // 合法空态（源连上、库在、items 空）不算全源失败：错误态不出现。
+        assertFalse(feed.loadAllFailed)
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()
+    }
+
+    // ------------------------------------------------------------ 错误态（全源失败）
+
+    @Test
+    fun `all sources failed shows error state with retry`() {
+        // 全源失败（有源配置但没一个连上，等价冷启动建连全败）：一轮加载跑完
+        // 后加载胶囊停转退场，Hero 区原位出错误态 + 重试按钮；两行「暂无内容」
+        // 不组合（与错误文案矛盾），无源引导也不出现（有源）。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            makeReady()
+            // 不 markConnected：connections 里没有 s1 的可聚合条目。
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertTrue(feed.loadAllFailed)
+        render(repo, feed)
+        compose.onNodeWithTag("tvHomeErrorState").assertExists()
+        compose.onNodeWithText("内容加载失败").assertExists()
+        compose.onNodeWithText("重试").assertExists()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
+        assertEquals(0, compose.onAllNodesWithText("暂无内容").fetchSemanticsNodes().size)
+        compose.onNodeWithText("还没有源").assertDoesNotExist()
+    }
+
+    @Test
+    fun `connected sources with failed items fetch show the error state`() {
+        // 源连上了但 items 取数失败（服务器库条目读取全失败，等价加载全失败）：
+        // 同样出错误态。与「连上但没库 / items 为空」的合法空态相区分。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            libraryResult = listOf(library())
+            itemsError = java.io.IOException("connection reset")
+            makeReady()
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertTrue(feed.loadAllFailed)
+        render(repo, feed)
+        compose.onNodeWithTag("tvHomeErrorState").assertExists()
+        compose.onNodeWithText("内容加载失败").assertExists()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
+    }
+
+    @Test
+    fun `retry re-runs the load and recovers when the source connects`() {
+        // 错误态重试路径：按「重试」→ retryTick → 重拉接线再跑一轮 load（与首拉
+        // 同一条路：effect 单飞 + heroGeneration 世代守卫）。源恢复连接后重试，
+        // 错误态原位退场、内容淡入，加载胶囊不再回来。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            makeReady()
+        }
+        val sourcePrefs = TvSourcePrefs(context)
+        val feed = HomeFeed(repo) { sourcePrefs.activeSourceId.ifBlank { null } }
+        compose.setContent {
+            CompositionLocalProvider(LocalDvRepo provides repo) {
+                DvTheme(darkTheme = true) {
+                    TvHomeFeedEffect(repo, sourcePrefs, feed)
+                    HomeScreen(feed, {}, {}, {}, FocusRequester())
+                }
+            }
+        }
+        // 首拉仍全源失败：错误态上屏，胶囊不在。
+        awaitUi { hasNode("内容加载失败") }
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
+        val recordsBefore = repo.recordsCalls.get()
+        // 源恢复：连上 + 有库有 items；按重试。
+        repo.markConnected("s1")
+        repo.libraryResult = listOf(library())
+        repo.itemsResult = Page(items = listOf(mediaItem("s1:m1", "沙丘")))
+        compose.onNodeWithText("重试").performClick()
+        // 重试确实重跑了 load（records 又被拉了一次）。
+        awaitUi { repo.recordsCalls.get() > recordsBefore }
+        // 错误态退场、内容上屏；退场动画走完再断言节点移除。
+        awaitUi { hasNode("沙丘") }
+        advanceFrames()
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()
+        assertFalse(feed.loadAllFailed)
+    }
+
+    @Test
+    fun `gap window keeps the pill and never shows the error state`() {
+        // 间隙窗回归钉：ready 已翻 true 但重拉 effect 还没启动（load 一轮都没跑），
+        // 仍显示加载胶囊、不出错误态——错误态只在「加载已跑完且全失败」时出现，
+        // 不回空白帧（772 去 !repo.ready 限定的语义保持）。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            makeReady()
+        }
+        render(repo, HomeFeed(repo))
+        compose.onNodeWithTag("tvHomeLoadingPill").assertExists()
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
+        compose.onNodeWithText("还没有源").assertDoesNotExist()
+    }
+
+    @Test
+    fun `empty source guide wins over the error state`() {
+        // 源列表为空：加载轮虽空手而归（loadAllFailed），无源引导优先——错误态
+        // 不出现，引导是空源态的出口（添加源后 sourcesRevision 变化自动重拉）。
+        val repo = FakeDvRepo(context).apply { makeReady() }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertTrue(feed.loadAllFailed)
+        render(repo, feed)
+        compose.onNodeWithText("还没有源").assertExists()
+        compose.onNodeWithText("先添加一个媒体源，首页才会展示内容。").assertExists()
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
     }
 
     /** awaitUi 的轮询条件用：文案节点在屏（组合还在跑时 fetch 可能抛，吞掉）。 */

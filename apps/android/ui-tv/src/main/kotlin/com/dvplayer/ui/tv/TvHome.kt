@@ -93,6 +93,12 @@ import kotlinx.coroutines.launch
  * 指示点居中（图下沿）。Hero 下方卡片行区域铺首页下部 wash——氛围取色
  * 同手机「媒体首页下部 wash」（色源 = 当前帧展示图，随换帧联动）；
  * 无 hero / 无图回退纯色，不留整屏空白。
+ *
+ * 首屏状态机（Hero 区同一槽位，原位淡入淡出）：加载窗口（feed 在途 / 首轮
+ * 数据未发布，含 ready 已翻但 effect 未启动的间隙窗）出居中静默加载胶囊；
+ * 一轮加载跑完且全源失败（无可聚合的源 / 全部取数失败）且屏上无内容时，
+ * 胶囊停转、原位换错误态（文案 + 重试，重试重跑加载）；源列表为空走添加源
+ * 引导；已连上的源没有库 / items 为空属合法空态（行区「暂无内容」占位）。
  */
 @Composable
 fun HomeScreen(
@@ -209,14 +215,24 @@ fun HomeScreen(
     //   true 但 load 还没被 effect 启动）。该窗口 Hero 区中央出静默加载胶囊
     //  （与播放页加载胶囊同一视觉语言），数据到达原位淡入淡出——没有骨架
     //   呼吸块、没有退场再亮起的空窗帧；
+    // - homeError：错误态（全源失败）。至少一轮 load 已跑完（loadAllFailed 只在
+    //   轮末写、轮首清——effect 未启动的间隙窗 rows 为空、走 homeLoading 的胶囊，
+    //   不回空白帧也不出错误态）、本轮空手而归（没有任何可聚合的源，或所有可
+    //   聚合的源取数都失败）且屏上无内容（hero / 续播回退帧都没有）。与
+    //   homeLoading 互斥（错误态要求不在加载）；重试经 feed.retry() → 重拉接线
+    //   再跑一轮 load，复用首拉的单飞与 heroGeneration 世代守卫。已连上的源
+    //   没有库 / items 为空属合法空态（loadAllFailed 为 false），照走「暂无内容」行；
     // - 封面卡行走自己的 catalog 管线：ready 前、或 catalog 在途且一张卡都还
     //   没有时不组合（避免抢先闪「还没有媒体库。」空态）；卡 / 空态 / 错误态
     //   落定后整行原位淡入。catalog 在途但已有卡（服务器库先回、网盘还在拉）
     //   照常组合，卡到了自然补进 LazyRow；
     // - 聚合行等 feed 首轮发布（rows 非空整块淡入），不拿 ready 当条件
-    //   （load 每轮都会发布，失败也发空行），不卡占位。
+    //   （load 每轮都会发布，失败也发空行），不卡占位；错误态期间不组合
+    //   （两行「暂无内容」占位与错误文案矛盾）。
     val noSourceGuide = repo.ready && repo.configs.isEmpty()
     val homeLoading = !noSourceGuide && (feed.loading || feed.rows.isEmpty())
+    val homeError = !noSourceGuide && !homeLoading &&
+        feed.loadAllFailed && slides.isEmpty()
     // catalog 管线已启动（在途）或已返回（库列表 / 错误任一非 null）：
     // ready 翻 true 的那一帧 effect 还没跑，封面行此时不组合。
     val catalogStarted = catalogLoading || catalogLibraries != null || catalogError != null
@@ -316,19 +332,20 @@ fun HomeScreen(
                     )
                 }
             } else {
-                // Hero 区：加载窗口（homeLoading）或已有轮播时占位盒恒为
-                // heroHeight——轮播到达时下方行区不上下跳；窗口内无内容只出
-                // 静默加载胶囊（居中），胶囊与 Hero 各自淡入淡出、原位切换，
-                // 无骨架块、无整屏硬切。加载结束仍无轮播（空库）时盒收到内容
-                // 高度、行区贴顶（与旧空版式同）。胶囊同真实态口径悬浮左上。
-                // 两层（Hero / 胶囊）互斥（胶囊只在无轮播时在场），同放一个
-                // 全尺寸 Column 里纵向排：AnimatedVisibility 是 ColumnScope
-                // 扩展，Box 直下不能调。
+                // Hero 区：加载窗口（homeLoading）、错误态（homeError）或已有轮播时
+                // 占位盒恒为 heroHeight——轮播到达时下方行区不上下跳；窗口内无内容
+                // 只出静默加载胶囊（居中），错误态出文案 + 重试（居中），胶囊、错误态
+                // 与 Hero 各自淡入淡出、原位切换，无骨架块、无整屏硬切。加载结束仍无
+                // 轮播（空库）时盒收到内容高度、行区贴顶（与旧空版式同）。胶囊同真实
+                // 态口径悬浮左上。
+                // 三层（Hero / 胶囊 / 错误态）互斥（胶囊与错误态只在无轮播时在场，
+                // 且 homeLoading 与 homeError 互斥），同放一个全尺寸 Column 里纵向排：
+                // AnimatedVisibility 是 ColumnScope 扩展，Box 直下不能调。
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .then(
-                            if (homeLoading || slides.isNotEmpty()) {
+                            if (homeLoading || homeError || slides.isNotEmpty()) {
                                 Modifier.height(heroHeight)
                             } else {
                                 Modifier
@@ -369,6 +386,22 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 TvHomeLoadingPill(Modifier.testTag("tvHomeLoadingPill"))
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = homeError && slides.isEmpty(),
+                            enter = fadeIn(tween(240)),
+                            exit = fadeOut(tween(200)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TvHomeErrorState(
+                                    Modifier.testTag("tvHomeErrorState"),
+                                    onRetry = { feed.retry() },
+                                )
                             }
                         }
                     }
@@ -447,9 +480,10 @@ fun HomeScreen(
                 var navRowIndex = 0
                 // 聚合行（继续观看 / 最近添加）：feed 首轮未发布时整块不组合
                 // （无占位块）；rows 非空后整块原位淡入，后续流式填充在同一
-                // 组合内追加、不重淡。
+                // 组合内追加、不重淡。错误态期间整块不组合（两行「暂无内容」
+                // 占位与错误文案矛盾；错误态退场后 rows 已非空，照常淡入）。
                 AnimatedVisibility(
-                    visible = feed.rows.isNotEmpty(),
+                    visible = feed.rows.isNotEmpty() && !homeError,
                     enter = fadeIn(tween(280)),
                 ) {
                     Column {
@@ -531,6 +565,61 @@ private fun TvHomeLoadingPill(modifier: Modifier = Modifier) {
         large = true,
         modifier = modifier,
     )
+}
+
+/**
+ * 首页加载错误态（全源失败）：一轮 load 跑完且空手而归（没有任何可聚合的源，
+ * 或所有可聚合的源取数都失败）且屏上无内容时，加载胶囊停转退场，Hero 区原位
+ * 淡入错误文案 + 重试按钮。版式语言与无源引导一致（图标 + 标题 + 一句话 +
+ * 玻璃胶囊按钮）；初始焦点落重试（主操作，同无源引导的添加源钮），单发
+ * 焦点请求在节点未挂上时会被吞，照 Hero 口径轮询补要；重入（重试再次
+ * 失败）环仍缺失、按一次方向键即回（已知次要项）。
+ *
+ * 重试走 [HomeFeed.retry] → 重拉接线再跑一轮 load（复用首拉的单飞与
+ * heroGeneration 世代守卫）；新一轮在途时 homeLoading 接管（胶囊回来），
+ * 成功则错误态原位淡出、内容淡入。effect 未启动的间隙窗不进本态——
+ * 那个窗口仍显示胶囊，不回空白帧。
+ */
+@Composable
+private fun TvHomeErrorState(
+    modifier: Modifier = Modifier,
+    onRetry: () -> Unit,
+) {
+    val palette = DvTheme.palette
+    val retryFocus = remember { FocusRequester() }
+    // 初始焦点落重试：单发 requestFocus 在节点未挂上时会被吞（冷启动实测
+    // 全树无聚焦，无源引导同），照 Hero 初始焦点的口径轮询补要几次；已聚焦
+    // 节点上的 requestFocus 是空操作。已知次要项：重入（重试再次失败）旧实例
+    // 退出后焦点归属被清，轮询仍接不上（实测重入后全树无聚焦节点），按一次
+    // 方向键焦点即回来，不阻断重试路径本身。
+    LaunchedEffect(Unit) {
+        repeat(5) {
+            runCatching { retryFocus.requestFocus() }
+            delay(150)
+        }
+    }
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        DvGlyph(DvGlyph.Refresh, tint = palette.faint, sizeDp = 30)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "内容加载失败",
+            color = palette.text,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "媒体源暂时无法访问，请检查网络或媒体源设置后重试。",
+            color = palette.muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(18.dp))
+        TvDialogButton("重试", focusRequester = retryFocus, onClick = onRetry)
+    }
 }
 
 /**

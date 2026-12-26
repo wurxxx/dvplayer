@@ -3,6 +3,7 @@ package com.dvplayer.data
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dvplayer.core.ListQuery
@@ -76,6 +77,10 @@ data class HomeHero(
  * 「最近添加」对每个已连接的源并发取它第一个库的第一页，按源轮流交错合并，
  * 谁先返回谁先填——UI 从骨架到部分填充再到全填，不用等最慢的源。
  *
+ * 加载状态对外三个口：[loading]（在途）、[loadAllFailed]（本轮是否空手而归：
+ * 没有任何可聚合的源、或所有可聚合的源取数都失败——错误态的判据之一）、
+ * [retry] / [retryTick]（错误态重试走重拉接线再跑一轮 [load]，与首拉同一条路）。
+ *
  * Hero 轮播走另一条管线（[heroes]）：照手机端「候选打散 + 详情补全」，
  * 不直接拿列表前几条。
  *
@@ -95,6 +100,24 @@ class HomeFeed(
         private set
 
     var loading by mutableStateOf(false)
+        private set
+
+    /**
+     * 最近一轮 load 是否空手而归：没有任何可聚合的源（全部源没连上 / 当前源
+     * 未连上），或所有可聚合的源 items 取数都失败。只在轮末写、轮首清回 false，
+     * UI 据此在「轮已跑完且屏上无内容」时出错误态；已连上的源没有库 / items
+     * 为空属合法空态，不算空手而归。
+     */
+    var loadAllFailed by mutableStateOf(false)
+        private set
+
+    /**
+     * 重试计数：错误态的「重试」每按一次 +1。首页 feed 的重拉接线
+     * （ui-tv 的 TvHomeFeedEffect）把它收进重拉 keys：重试与首拉走同一条
+     * load 路径——effect 的单飞语义（重拉取消在跑的一轮）与 [heroGeneration]
+     * 世代守卫同一套，不另起加载入口。
+     */
+    var retryTick by mutableIntStateOf(0)
         private set
 
     /** hero 补全的世代号：每轮 load +1，还在跑的旧一轮结果作废。 */
@@ -121,8 +144,16 @@ class HomeFeed(
         private const val HERO_BACKDROP_ENOUGH = 4
     }
 
+    /** 错误态「重试」：计数 +1 触发重拉接线再跑一轮 [load]（见 [retryTick]）。 */
+    fun retry() {
+        retryTick++
+    }
+
     suspend fun load() {
         loading = true
+        // 轮首清空手而归标记：重试在途时先收错误态（出加载胶囊），
+        // 新一轮跑完再按本轮结果重写，旧一轮的失败不短暂复现。
+        loadAllFailed = false
         try {
             val resume = loadResume()
             // 源顺序跟着 connections 的顺序，交错合并也按这个顺序。
@@ -141,6 +172,9 @@ class HomeFeed(
             // 「最近添加」走默认序在 Emby 上是 SortName 升序、与行标题不符——
             // 合并后统一 added 降序，一次请求服务两处。
             val heroPages = linkedMapOf<String, List<MediaItem>>()
+            // 逐源取数结果：items 取数失败的源 id 记进来，轮末据此判
+            // [loadAllFailed]。并发语义同 bySource：写在 launch 里，synchronized 兜底。
+            val failedSources = mutableSetOf<String>()
             coroutineScope {
                 sources.forEach { sid ->
                     launch {
@@ -152,7 +186,11 @@ class HomeFeed(
                                 pageSize = HERO_CANDIDATE_PAGE_SIZE,
                                 query = ListQuery(sort = "added", descending = true),
                             )
-                        }.getOrNull() ?: return@launch
+                        }.getOrNull()
+                        if (page == null) {
+                            synchronized(failedSources) { failedSources += sid }
+                            return@launch
+                        }
                         synchronized(bySource) {
                             bySource[sid] = page.items.take(RECENT_ROW_SIZE).map(::recentCard)
                         }
@@ -162,6 +200,11 @@ class HomeFeed(
                 }
             }
             publish(resume, bySource)
+            // 空手而归判定：没有任何可聚合的源（全部源没连上 / 当前源未连上），
+            // 或所有可聚合的源 items 取数都失败。源连上了但没有可见库不算失败
+            // （合法空态，行区照走「暂无内容」占位）。
+            loadAllFailed = sources.isEmpty() ||
+                synchronized(failedSources) { failedSources.size == sources.size }
             // 行不等 hero：hero 取数更重（含分批详情），放后面单独跑。
             loadHeroes(sources, heroPages)
         } finally {
