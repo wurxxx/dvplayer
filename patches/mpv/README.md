@@ -69,7 +69,9 @@ Mali-450）中补齐 Dolby Vision BL（典型为 Profile 5 IPT-PQ-C2）reshape +
 
 实现要点：
 - 按帧检测 `mpi->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION` 且非 `nlq_active`（跳过 FEL），
-  在 `pass_convert_yuv` 中跳过普通 YUV→RGB 矩阵，改调 `pass_dovi_reshape_bl`。
+  在 `pass_convert_yuv` 中跳过普通 YUV→RGB 矩阵，改调 `pass_dovi_reshape_bl`。状态检测放在
+  `pass_render_frame` 的 `dumb_mode` 早退之前，兼容 `libmpv_render` 在 GLES2 上自动开启的
+  dumb_mode（`pass_render_frame_dumb` 内部同样调用 `pass_convert_yuv` 并共用 `colormanage`）。
 - 数学顺序对齐 libplacebo `pl_shader_decode_color_ex`：还原 `code/2^depth`（`color.rgb * 255/256`）
   → RPU poly/MMR reshape → `dovi->nonlinear` 矩阵与 `nonlinear_offset` → PQ EOTF →
   `dovi_lms2rgb * dovi->linear`，直接输出线性 BT.2020 RGB（以 `MP_REF_WHITE` 归一化）。

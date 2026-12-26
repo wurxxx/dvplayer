@@ -328,15 +328,17 @@
      if (use_linear) {
          p->use_linear = true;
          pass_linearize(p->sc, p->image_params.color.transfer);
-@@ -3225,6 +3488,20 @@
+@@ -3222,6 +3485,32 @@
  
-     if (p->dumb_mode)
-         return true;
+     if (p->image_params.rotate % 180 == 90)
+         MPSWAP(int, p->texture_w, p->texture_h);
 +
 +    // Dolby Vision BL (e.g. profile 5 IPT-PQ-C2): needs RPU reshape before
 +    // display conversion. Legacy init_video stripped repr.sys via
 +    // restore_dovi_mapping(), so detect per-frame from mpi directly. Skip
-+    // FEL (nlq_active) which needs EL composition.
++    // FEL (nlq_active) which needs EL composition. Set this before the
++    // dumb_mode early return: pass_render_frame_dumb() also calls
++    // pass_convert_yuv(), and pass_draw_to_screen() shares colormanage.
 +    p->dovi_reshape = false;
 +    p->dovi_meta = NULL;
 +    if (mpi->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION &&
@@ -345,11 +347,21 @@
 +        p->dovi_reshape = true;
 +        p->dovi_meta = mpi->params.repr.dovi;
 +        p->dovi_src_color = mpi->params.color;
++        static bool logged_dovi_once = false;
++        if (!logged_dovi_once) {
++            logged_dovi_once = true;
++            MP_INFO(p, "Dolby Vision BL reshape active on legacy gpu "
++                    "renderer (dumb_mode=%d, pivots=%d/%d/%d).\n",
++                    (int)p->dumb_mode,
++                    mpi->params.repr.dovi->comp[0].num_pivots,
++                    mpi->params.repr.dovi->comp[1].num_pivots,
++                    mpi->params.repr.dovi->comp[2].num_pivots);
++        }
 +    }
  
-     pass_read_video(p);
-     pass_opt_hook_point(p, "NATIVE", &p->texture_offset);
-@@ -3301,8 +3578,29 @@
+     if (p->dumb_mode)
+         return true;
+@@ -3301,8 +3590,29 @@
          GLSL(color.rgb = pow(color.rgb, vec3(user_gamma));)
      }
  
@@ -381,7 +393,7 @@
  
      // Since finish_pass_fbo doesn't work with compute shaders, and neither
      // does the checkerboard/dither code, we may need an indirection via
-@@ -3361,7 +3659,7 @@
+@@ -3361,7 +3671,7 @@
      // Frame blending should always be done in linear light to preserve the
      // overall brightness, otherwise this will result in flashing dark frames
      // because mixing in compressed light artificially darkens the results
