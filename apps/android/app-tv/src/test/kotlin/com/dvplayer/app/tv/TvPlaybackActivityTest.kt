@@ -317,9 +317,9 @@ class TvPlaybackActivityTest {
 
     // ------------------------------------------------------------ episodeSwitchTopBarTitle
     //
-    // 回归背景：切集时旧会话即关、加载壳立即顶上来，壳顶栏原来空着
+    // 回归背景：切集时旧会话即关、准备态立即顶上来，顶栏原来空着
     // （集名要等新集 load 完成才随 Ready 页进来）。现在切集意图一确定就用
-    // 当前季的集列表现拼新标题，加载壳立刻显示新集名。
+    // 当前季的集列表现拼新标题，准备态立刻显示新集名。
 
     @Test
     fun `episodeSwitchTopBarTitle 用目标集拼新集标题`() {
@@ -336,7 +336,7 @@ class TvPlaybackActivityTest {
     @Test
     fun `episodeSwitchTopBarTitle 与新集load完成后的标题一致`() {
         // 时序断言：切集瞬间拼出的标题 == 新集 load 完成后 Ready 页的顶栏
-        // 标题（同一 episodeTopBarTitle 口径、同一份部件），加载壳 → 播放页
+        // 标题（同一 episodeTopBarTitle 口径、同一份部件），准备态 → 播放页
         // 交接处顶栏不二次跳变。
         val episodes = listOf(
             ep("e1", "第一集", episodeNumber = 1, seasonNumber = 1),
@@ -383,7 +383,7 @@ class TvPlaybackActivityTest {
 
     @Test
     fun `episodeSwitchTopBarTitle 目标集不在列表返回null`() {
-        // 跨季直选等：当前季列表里没有那一集，拼不出——加载壳维持无标题壳，
+        // 跨季直选等：当前季列表里没有那一集，拼不出——准备态维持无标题，
         // 集名随新集 Ready 页一起进来，不摆旧集名。
         val episodes = listOf(ep("e1", "第一集", episodeNumber = 1, seasonNumber = 1))
         assertNull(episodeSwitchTopBarTitle("泪雨王国", 1, episodes, "e9"))
@@ -392,7 +392,7 @@ class TvPlaybackActivityTest {
 
     @Test
     fun `episodeSwitchTopBarTitle 什么都拼不出返回null`() {
-        // 无剧名、无季 / 集号、无集名：宁可不摆（加载壳维持无标题壳），
+        // 无剧名、无季 / 集号、无集名：宁可不摆（准备态维持无标题），
         // 不摆错集名。
         val episodes = listOf(ep("e2", "   "))
         assertNull(episodeSwitchTopBarTitle(null, null, episodes, "e2"))

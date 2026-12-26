@@ -795,7 +795,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     @Test
     fun `loading layer shows until the duration is known`() {
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在起播…").assertExists()
+        compose.onNodeWithText("正在加载…").assertExists()
     }
 
     @Test
@@ -810,7 +810,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         // 控制层让位。
         advanceFrames()
         compose.onNodeWithText("原画").assertDoesNotExist()
-        compose.onNodeWithText("正在起播…").assertDoesNotExist()
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 
     @Test
@@ -998,7 +998,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
             .assertExists()
         compose.onNodeWithText("选集").assertDoesNotExist()
         // 已起播（started=true）后直播时长恒为 0 也不压起播加载层。
-        compose.onNodeWithText("正在起播…").assertDoesNotExist()
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 
     @Test
@@ -1009,7 +1009,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
             state = TvPlaybackState(positionMs = 0, durationMs = 0, paused = false, started = false),
         )
         // 起播连接期即使 buffering 初值被首条状态覆盖，也仍有起播加载提示。
-        compose.onNodeWithText("正在起播…").assertExists()
+        compose.onNodeWithText("正在加载…").assertExists()
     }
 
     @Test
@@ -1028,7 +1028,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         compose.mainClock.advanceTimeBy(300)
         advanceFrames()
         compose.onNodeWithText("正在缓冲…").assertExists()
-        compose.onNodeWithText("正在起播…").assertDoesNotExist()
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 
     @Test
@@ -1064,8 +1064,8 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
 
     @Test
     fun `non live keeps the startup overlay at zero duration`() {
-        // 对照组：普通条目时长未知时照旧压「正在起播…」。
+        // 对照组：普通条目时长未知时照旧压「正在加载…」。
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在起播…").assertExists()
+        compose.onNodeWithText("正在加载…").assertExists()
     }
 }

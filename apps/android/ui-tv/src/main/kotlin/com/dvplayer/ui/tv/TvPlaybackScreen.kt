@@ -101,6 +101,12 @@ private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
  * - 非控制态：OK 播放/暂停（出错重试）、←/→ seek ±10s 长按阶梯加速（直播禁用）、
  *   物理媒体键照旧；暂停时屏幕中央显示大播放钮（点按 / OK 继续）；
  * - 播放中 4.5s 无操作自动隐藏控制层（焦点在标签行 / 面板 / 抽屉里也隐藏）。
+ *
+ * 准备阶段（[preparing]）：媒体库数据还没回来、会话未建立时界面就是本屏——
+ * 视频区为空（窗口黑底），中间浮「正在加载…」大胶囊；顶栏只在已有标题时显示
+ * （切集时顶栏立即换新集名，首次打开无标题）。数据就绪后宿主交叉淡入真正的
+ * 播放层，加载胶囊全程同一文案「正在加载…」（与手机端口径一致），起播后
+ * 收掉，播放中缓冲另显「正在缓冲…」小胶囊。
  */
 @Composable
 fun TvPlaybackScreen(
@@ -121,6 +127,11 @@ fun TvPlaybackScreen(
     onPlayEpisode: (String) -> Unit,
     spec: TvSpec?,
     onSelectTrack: (TvTrackPanelKind, String?) -> Unit,
+    /**
+     * 准备阶段（会话未建立）：加载胶囊同样显「正在加载…」（与起播期同一
+     * 文案、跨阶段连续），顶栏有标题即显示。
+     */
+    preparing: Boolean = false,
     /** 光盘标题选择回调（「标题」标签页，只有原盘有）：参数是标题索引。 */
     onSelectDiscTitle: (Int) -> Unit = {},
     /** 倍速选择回调（1.0× / 1.25× / 1.5× / 2.0× / 0.5×）。 */
@@ -345,8 +356,11 @@ fun TvPlaybackScreen(
         }
 
         // 顶部标题层：和控制层一起显示、无操作淡出（全屏看片不挡画面）。
+        // 准备阶段例外：已有标题（切集现拼的新集名）就显示，不依赖控制层——
+        // 切集意图一确定顶栏立刻换新集名，不等新会话起播。
         AnimatedVisibility(
-            visible = ui.controlsVisible && error == null,
+            visible = (ui.controlsVisible || (preparing && title.isNotBlank())) &&
+                error == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
@@ -374,8 +388,11 @@ fun TvPlaybackScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Spacer(Modifier.width(10.dp))
-                    SourceBadge(sourceId)
+                    // 源未知（准备阶段 / 加载失败壳）不摆徽标，别显示「源」占位。
+                    if (sourceId.isNotBlank()) {
+                        Spacer(Modifier.width(10.dp))
+                        SourceBadge(sourceId)
+                    }
                 }
             }
         }
@@ -603,6 +620,8 @@ fun TvPlaybackScreen(
 
         // 起播加载层：等内核报 started（或时长已知）才收。直播 / 无时长流
         // 时长恒为 0，不能只看 durationMs（否则起播连接期没有任何加载提示）。
+        // 准备态（会话未建立）与起播连接期共用同一胶囊、同一文案「正在加载…」
+        // （与手机端口径一致），跨阶段连续无文案切换；「正在缓冲…」仅播放中。
         val startupLoading = loadingNow
         if (error == null) {
             AnimatedVisibility(
@@ -612,7 +631,7 @@ fun TvPlaybackScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    TvBufferingPill("正在起播…", large = true)
+                    TvBufferingPill("正在加载…", large = true)
                 }
             }
             // 播放中等缓存：只在已经起播后浮小胶囊，不盖画面 / 控制层。
@@ -662,58 +681,6 @@ fun TvPlaybackScreen(
 }
 
 private val TvSafeEdgePadding = 32.dp
-
-/**
- * 打开阶段的 TV 播放器壳：黑底 + 顶部 / 底部压暗（播放页骨架），中间是带
- * 转圈的加载胶囊。不再停在独立的一行「正在连接媒体源…」提示上；媒体源 /
- * 会话就绪后交叉淡入真正的 [TvPlaybackScreen]。
- * [title] 已知时放顶栏（例如直播直链）；媒体库条目要等 load 返回才知道片名，
- * 就先只留壳和加载状态，片名随 Ready 页一起进来。
- */
-@Composable
-fun TvPlaybackLoadingScreen(
-    title: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    Box(modifier.fillMaxSize().background(Color.Black)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(96.dp)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent))),
-        )
-        if (!title.isNullOrBlank()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = TvSafeEdgePadding, vertical = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    title,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-        }
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(140.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))),
-        )
-        TvBufferingPill(
-            text = "正在加载…",
-            large = true,
-            modifier = Modifier.align(Alignment.Center),
-        )
-    }
-}
 
 /** 播放页的缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案。 */
 @Composable

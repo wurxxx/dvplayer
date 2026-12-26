@@ -71,7 +71,6 @@ import com.dvplayer.ui.tv.TvDensityScale
 import com.dvplayer.ui.tv.TvDiscTitle
 import com.dvplayer.ui.tv.TvEpisode
 import com.dvplayer.ui.tv.TvExitHint
-import com.dvplayer.ui.tv.TvPlaybackLoadingScreen
 import com.dvplayer.ui.tv.TvPlaybackScreen
 import com.dvplayer.ui.tv.TvPlaybackSettings
 import com.dvplayer.ui.tv.TvPlaybackState
@@ -398,7 +397,7 @@ private sealed interface Load {
         val title: String,
         /**
          * 剧名 / 季号（当前标题里用的那份）：切集时 [episodeSwitchTopBarTitle]
-         * 拿它和目标集的集号现拼新标题，加载壳顶栏不必等新集 load 完成。
+         * 拿它和目标集的集号现拼新标题，准备态顶栏不必等新集 load 完成。
          * 电影 / 单集为 null。
          */
         val seriesTitle: String? = null,
@@ -494,7 +493,7 @@ private fun TvPlaybackRoute(
     // 重建，旧会话在 DisposableEffect 里 close 掉。
     var currentItemId by remember(itemId) { mutableStateOf(itemId) }
     // 切集期间显示的标题：切集意图一确定就用当前季的集列表现拼新集名（见
-    // [episodeSwitchTopBarTitle]），加载壳顶栏立刻换新——不等新集 load 完成，
+    // [episodeSwitchTopBarTitle]），准备态顶栏立刻换新——不等新集 load 完成，
     // 否则切换期间顶栏一直空着，集名要等新集起播才到。
     var switchingTitle by remember(itemId) { mutableStateOf<String?>(null) }
     // 软解兜底重建计数：起播 stall 回调递增，ReadyPlayback 的会话 remember 键
@@ -521,17 +520,39 @@ private fun TvPlaybackRoute(
         value = withContext(Dispatchers.IO) { load(repo, context, currentItemId) }
     }
 
-    // 打开阶段直接进播放器壳（顶栏 + 转圈胶囊），加载完交叉淡入真正的
-    // 播放层；换集同样是壳淡入，避免从「正在连接媒体源」文字页硬切。
+    // 打开 / 切集阶段界面就是播放屏本身（视频区空、界面内「正在加载…」胶囊，
+    // 切集时顶栏立即换新集名），加载完交叉淡入真正的播放层——点播放直接进
+    // 播放界面，不再有独立的加载过渡屏（同手机 PlayerPreparingShell 口径）。
     Crossfade(
         targetState = loaded,
         animationSpec = tween(240),
         label = "tvPlaybackLoad",
     ) { current ->
         when (current) {
-            // 切集期间带上现拼的新集标题（switchingTitle）；首次打开还没有
-            // 任何集信息，维持无标题壳。
-            null -> TvPlaybackLoadingScreen(title = switchingTitle)
+            // 准备阶段：媒体库数据还在取（源 / 标题 / 选集 / 路由决策），会话
+            // 未建立。占位状态让界面内加载胶囊常显；切集期间顶栏摆现拼的新集
+            // 标题（switchingTitle），首次打开还没有任何集信息，维持无标题。
+            null -> TvPlaybackScreen(
+                ui = ui,
+                title = switchingTitle.orEmpty(),
+                sourceId = "",
+                state = TvPlaybackState(),
+                error = null,
+                onRetry = {},
+                onSeek = onSeek,
+                onTogglePause = onTogglePause,
+                onCycleAudio = onCycleAudio,
+                onToggleSubtitle = onToggleSubtitle,
+                seasons = emptyList(),
+                activeSeason = 0,
+                episodes = emptyList(),
+                onSeasonSelect = {},
+                onPlayEpisode = {},
+                spec = null,
+                onSelectTrack = { _, _ -> },
+                preparing = true,
+                video = {},
+            )
 
             is Load.Failed -> {
                 // 媒体库加载失败时还没有会话，OK 键要能重新 load（而不是死路）。
@@ -585,8 +606,8 @@ private fun TvPlaybackRoute(
                     // 出声），再清回 null 重新 load（见 produceState 处）。
                     ui.closeControls()
                     if (id != currentItemId) {
-                        // 新集标题先拼好：切集意图一确定，加载壳顶栏立刻显示新集名，
-                        // 不等 load 完成（拼不出时保持 null，壳维持无标题，与修复前一致）。
+                        // 新集标题先拼好：切集意图一确定，准备态顶栏立刻显示新集名，
+                        // 不等 load 完成（拼不出时保持 null，准备态维持无标题）。
                         switchingTitle = episodeSwitchTopBarTitle(
                             seriesTitle = current.seriesTitle,
                             seasonNumber = current.seasonNumber,
@@ -1686,7 +1707,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             ?: itemId
         val curRaw = episodeBox.episodes.firstOrNull { it.id == itemId }
         // 剧名 / 季号单独记一份进 [Load.Ready]：切集时 [episodeSwitchTopBarTitle]
-        // 拿它和目标集的集号现拼新标题，加载壳顶栏不必等新集 load 完成。
+        // 拿它和目标集的集号现拼新标题，准备态顶栏不必等新集 load 完成。
         val resolvedSeriesTitle = episodeBox.seriesTitle
             ?: records.firstOrNull { it.itemId == itemId }?.seriesTitle
         val resolvedSeasonNumber = curRaw?.seasonNumber
@@ -1844,14 +1865,14 @@ internal fun episodeTopBarTitle(
 }
 
 /**
- * 切集时目标集的顶栏标题：切集意图一确定就用当前季的集列表现拼，加载壳顶栏
+ * 切集时目标集的顶栏标题：切集意图一确定就用当前季的集列表现拼，准备态顶栏
  * 立刻显示新集名，不必等新集 load 完成——否则切换期间顶栏一直空着，集名要
  * 等新集起播才到（与手机侧播放页的切集标题同一意图）。
  *
  * 拼装规则与 [episodeTopBarTitle] 完全一致：季 / 集号、集名缺失按它的降级原则
  * 省项；目标集自带季号优先，没有就退回当前集的季号（邻集键 / 自动连播 / 抽屉
- * 选集都在当前季内）。目标集不在列表里（如跨季直选）拼不出，返回 null，加载
- * 壳维持无标题壳，集名随新集 Ready 页一起进来。
+ * 选集都在当前季内）。目标集不在列表里（如跨季直选）拼不出，返回 null，准备
+ * 态维持无标题，集名随新集 Ready 页一起进来。
  */
 internal fun episodeSwitchTopBarTitle(
     seriesTitle: String?,
@@ -1868,7 +1889,7 @@ internal fun episodeSwitchTopBarTitle(
         episodeNumber = raw.episodeNumber,
         episodeName = card.name,
         numLabel = card.title,
-        // 拼不出有意义的内容就当没有：加载壳宁可不摆标题，不摆旧集名。
+        // 拼不出有意义的内容就当没有：准备态宁可不摆标题，不摆旧集名。
         fallback = "",
     )
     return title.takeIf { it.isNotBlank() }
