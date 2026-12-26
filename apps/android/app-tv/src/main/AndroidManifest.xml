@@ -33,7 +33,7 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
-            android:theme="@style/Theme.DvPlayer.Splash">
+            android:theme="@style/Theme.DvPlayer">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <!-- 真 TV 的 leanback 启动器认 LEANBACK_LAUNCHER；手机桌面只认 LAUNCHER，

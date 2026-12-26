@@ -21,23 +21,4 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
-
-    <!--
-      启动 splash 主题（手机 / TV 主入口共用，只挂主 Activity；播放页等其余
-      Activity 仍用原主题，不受影响）。覆盖进程启动到首帧：
-      - API < 31：系统 starting window / Activity 窗口背景用 windowBackground
-        的品牌图（暗底 + logo 居中），首帧一画即被内容盖住，splash 随首页
-        就绪消失，无人为等待时长；
-      - API 31+：系统 splash screen 接管，背景色同品牌暗底，图标缺省用应用
-        图标（自适应图标本身即品牌资产，系统负责裁形）。
-      windowSplashScreen* 为 API 31+ 属性，低版本运行时自动忽略；系统栏与
-      内容页口径一致（透明 + 深色状态栏图标）。
-    -->
-    <style name="Theme.DvPlayer.Splash" parent="Theme.DvPlayer">
-        <item name="android:windowBackground">@drawable/dv_splash</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowSplashScreenBackground">#141419</item>
-    </style>
 </resources>
