@@ -3,9 +3,11 @@ package com.dvplayer.ui.tv
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -720,6 +722,8 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         )
         ui.panelOpen = true
         ui.drawerOpen = true
+        ui.barFocused = true
+        ui.tagRowFocused = true
         settle()
         advanceFrames()
         // 抽屉（选集标签）开着时标签行仍在，旧的胶囊行不复存在。
@@ -727,9 +731,10 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         compose.onNodeWithText("原画").assertExists()
         compose.onNodeWithText("第 1 集").assertExists()
         compose.onNodeWithText("第 2 集").assertExists()
-        // 当前集角标；抽屉展开但焦点还在标签行：提示 ↓ 进剧集。
+        // 当前集角标；抽屉展开但焦点还在标签行：统一只留底部一条提示（不重复）。
         compose.onNodeWithText("正在播").assertExists()
-        compose.onNodeWithText("↓ 进剧集").assertExists()
+        compose.onAllNodesWithText("←→ 切标签 · ↓/OK 进内容 · BACK 隐藏控制条")
+            .assertCountEquals(1)
         // 点集卡换集（卡整体可点）。
         compose.onNodeWithText("第 1 集").performClick()
         assertEquals(listOf("e1"), playedEpisodeCalls)
@@ -790,12 +795,15 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         )
         ui.panelOpen = true
         ui.drawerOpen = true
+        ui.barFocused = true
+        ui.tagRowFocused = true
         settle()
         advanceFrames()
         compose.onNodeWithText("第一季").assertExists()
         compose.onNodeWithText("第二季").assertExists()
-        // 焦点还在标签行：提示 ↓ 进剧集（进内容后提示随焦点层走，见下一测试）。
-        compose.onNodeWithText("↓ 进剧集").assertExists()
+        // 焦点还在标签行：统一底部提示（进内容后提示随焦点层走，见下一测试）。
+        compose.onAllNodesWithText("←→ 切标签 · ↓/OK 进内容 · BACK 隐藏控制条")
+            .assertCountEquals(1)
         compose.onNodeWithText("第二季").performClick()
         assertEquals(listOf(1), seasonCalls)
     }
@@ -818,10 +826,12 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         )
         settle()
         advanceFrames()
-        compose.onNodeWithText("OK 换集 · ←→ 移焦 · ↑ 回季胶囊").assertExists()
+        compose.onAllNodesWithText("OK 换集 · ←→ 移焦 · ↑ 回季胶囊 · BACK 隐藏控制条")
+            .assertCountEquals(1)
         ui.drawerOnSeasons = true
         settle()
-        compose.onNodeWithText("OK 选季 · ↓ 进剧集 · ↑ 回标签行").assertExists()
+        compose.onAllNodesWithText("OK 选季 · ↓ 进剧集 · ↑ 回标签行 · BACK 隐藏控制条")
+            .assertCountEquals(1)
     }
 
     @Test
@@ -839,7 +849,8 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         )
         settle()
         advanceFrames()
-        compose.onNodeWithText("OK 换集 · ←→ 移焦 · ↑ 回标签行").assertExists()
+        compose.onAllNodesWithText("OK 换集 · ←→ 移焦 · ↑ 回标签行 · BACK 隐藏控制条")
+            .assertCountEquals(1)
     }
 
     @Test

@@ -1723,7 +1723,6 @@ private fun TvEpisodeDrawer(
     // 打开抽屉就把当前集滚到可见位置：正在播第 N 集时不该还从第 1 集开头摆起。
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     val requesters = remember(episodes) { episodes.map { FocusRequester() } }
-    val multiSeason = seasons.size > 1
     // 换季 / 集列表变化（按 id 判，观看进度刷新不算）：当前集在本季就滚到当前集，
     // 不在（看别的季）就回到本季开头。
     val episodeIds = remember(episodes) { episodes.map { it.id } }
@@ -1818,20 +1817,7 @@ private fun TvEpisodeDrawer(
             }
         }
         // 空态分支自带 8dp 间距；正常分支的 8dp 由 LazyRow contentPadding 底部承担。
-        Text(
-            // 抽屉内提示随焦点层走：抽屉展开但焦点还在标签行时 ↓ 进剧集行；
-            // 剧集行 ↑ 回季胶囊（多季）/标签行（单季）；胶囊行 ↓ 回剧集行、
-            // ↑ 回标签行。空抽屉没有剧集可进，不给提示。
-            when {
-                episodes.isEmpty() -> ""
-                !focusContent -> "↓ 进剧集"
-                multiSeason && !ui.drawerOnSeasons -> "OK 换集 · ←→ 移焦 · ↑ 回季胶囊"
-                multiSeason -> "OK 选季 · ↓ 进剧集 · ↑ 回标签行"
-                else -> "OK 换集 · ←→ 移焦 · ↑ 回标签行"
-            },
-            color = Color.White.copy(alpha = 0.55f),
-            fontSize = 11.sp,
-        )
+        // 按键提示统一由外层弹出面板底部的 TvKeyHintText 承担，抽屉内不再重复一条。
     }
 }
 
