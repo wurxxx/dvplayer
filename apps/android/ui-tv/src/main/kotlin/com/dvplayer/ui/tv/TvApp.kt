@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -54,6 +55,7 @@ import com.dvplayer.data.DiscoverPrefs
 import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.HomeFeed
+import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.TvKeyboardPrefs
 import com.dvplayer.data.SearchPrefs
@@ -165,6 +167,11 @@ internal fun TvHomeFeedEffect(
     sourcePrefs: TvSourcePrefs,
     feed: HomeFeed,
 ) {
+    // 播放结束（最后一次上报落地后 PlaybackEvents.revision +1）：回首页时重拉一轮，
+    // 「继续观看」的进度条 / 剩余时间跟上刚看的进度；watchedRevision 覆盖本地源
+    // 播放跨过 95% 或标记已看后的「已看」角标（与手机侧 SourceHomeScreen 同口径）。
+    val playbackRevision by PlaybackEvents.revision.collectAsState()
+    val watchedRevision = repo.watchedRevision
     // 连接就绪后拉一次聚合 feed；行内是流式填充，不等最慢的源。
     // 源被添加 / 删除后（sourcesRevision 变了）重拉一轮，首页不用等下次启动；
     // 手动切源（activeSourceId 变了）同样重拉，首页立刻换成新源的数据。
@@ -175,6 +182,8 @@ internal fun TvHomeFeedEffect(
         repo.reconnecting,
         sourcePrefs.activeSourceId,
         feed.retryTick,
+        playbackRevision,
+        watchedRevision,
     ) {
         if (repo.ready) feed.load()
     }

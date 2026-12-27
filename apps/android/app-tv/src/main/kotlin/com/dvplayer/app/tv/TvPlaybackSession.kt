@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import com.dvplayer.core.MediaInfo
 import com.dvplayer.core.PlaySource
 import com.dvplayer.data.DvRepository
+import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.TrackLabels
 import com.dvplayer.data.TrackPrefs
@@ -1101,6 +1102,7 @@ class TvPlaybackSession(
         // 绕过 postCommand 的 closed 守卫，直接入队。
         val finish = Runnable {
             try {
+                var reportLaunched = false
                 // 直播不写续播、不上报（itemId 是 "live:" 占位，进媒体库是脏数据）；
                 // 盘内菜单期间同理（菜单位置不是正片进度）。
                 if (!live && !_discMenuActive.value) {
@@ -1113,8 +1115,16 @@ class TvPlaybackSession(
                             // 与手机 / 桌面同一口径，不记没有播放的「最后播放」。
                             if (shouldReportPlayback(position, duration)) {
                                 // 退出时的最后一次上报用独立 scope：reportStopped 是 suspend。
+                                val itemId = source.itemId
+                                val posSec = position / 1000
+                                val durSec = duration / 1000
+                                Log.i(TAG, "上报停止 $itemId pos=$posSec dur=$durSec")
+                                reportLaunched = true
                                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                                    runCatchingNoCancellation { repo.reportStopped(source.itemId, position / 1000, duration / 1000) }
+                                    runCatchingNoCancellation { repo.reportStopped(itemId, posSec, durSec) }
+                                    // 与手机侧同口径：最后一次上报落地后再通知返回页刷新，
+                                    // 否则详情 / 首页重取会读到写回前的旧进度。
+                                    PlaybackEvents.notifyPlaybackClosed(itemId)
                                 }
                             }
                         }
@@ -1122,6 +1132,9 @@ class TvPlaybackSession(
                         // 状态机裁决（没起播过 = idle，不报）。
                         scrobbler?.stop(position, duration)
                     }
+                }
+                if (!reportLaunched && !live) {
+                    PlaybackEvents.notifyPlaybackClosed(source.itemId)
                 }
                 runCatching { engine.close() }
             } finally {
@@ -1157,6 +1170,8 @@ class TvPlaybackSession(
         lastReportAtMs = now
         lastReportedMs = positionMs
         writeDiscProgress(positionMs, durationMs)
+        // 与手机端同口径打点：成功路径也留痕，排障时不必只看服务端 ts。
+        Log.i(TAG, "上报进度 ${source.itemId} pos=${positionMs / 1000} dur=${durationMs / 1000}")
         reportScope.launch {
             runCatchingNoCancellation { repo.reportProgress(source.itemId, positionMs / 1000, durationMs / 1000) }
         }

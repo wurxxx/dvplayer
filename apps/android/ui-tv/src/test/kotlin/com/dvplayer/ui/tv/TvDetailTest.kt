@@ -230,4 +230,30 @@ class TvDetailTest {
             ),
         )
     }
+
+    @Test
+    fun `播放按钮副文案给集号与续播时间`() {
+        val seasons = listOf(
+            MediaItem(id = "sea-1", title = "S1", kind = "season", sourceId = "s1", seasonNumber = 1),
+        )
+        val ep = ep("e2", 2)
+        val rec = PlayRecord(
+            itemId = "e2", title = "", sourceId = "s1",
+            positionSeconds = 75, durationSeconds = 1200,
+        )
+        // 有季有集有记录：S1 E2 · 01:15。
+        assertEquals(
+            "S1 E2 · 01:15",
+            detailPlayMeta(ep, seasons, "sea-1", listOf(rec), "e2"),
+        )
+        // 单季无季行：E2 · 01:15。
+        assertEquals("E2 · 01:15", detailPlayMeta(ep, emptyList(), null, listOf(rec), "e2"))
+        // 电影 / 无集号：只给续播时间；记录门槛 5 秒，不足不显示。
+        assertEquals("01:15", detailPlayMeta(null, emptyList(), null, listOf(rec), "e2"))
+        // 剧集没进度（不足门槛）仍给集号，与手机 PlayPill 同口径。
+        val short = rec.copy(positionSeconds = 4)
+        assertEquals("S1 E2", detailPlayMeta(ep, seasons, "sea-1", listOf(short), "e2"))
+        assertNull(detailPlayMeta(null, emptyList(), null, listOf(short), "e2"))
+        assertNull(detailPlayMeta(null, emptyList(), null, emptyList(), "m1"))
+    }
 }

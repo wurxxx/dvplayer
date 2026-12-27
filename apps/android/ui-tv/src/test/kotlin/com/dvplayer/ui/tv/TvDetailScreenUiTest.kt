@@ -21,6 +21,7 @@ import com.dvplayer.core.MediaItem
 import com.dvplayer.core.Page
 import com.dvplayer.core.Person
 import com.dvplayer.core.PlayRecord
+import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToastDuration
 import com.dvplayer.design.DvToastHost
@@ -646,6 +647,58 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         // 播放按钮跟选中集走：续播的是第 2 集就播第 2 集。
         compose.onNodeWithText("播放").performClick()
         assertEquals("e2", played)
+    }
+
+    @Test
+    fun `play button time refreshes after playback closes`() {
+        val repo = repoWithDetail(
+            detail(id = "s-1", title = "泪雨王国", kind = "series"),
+        ).apply {
+            childrenByParent = mapOf(
+                "s-1" to Page(
+                    items = listOf(
+                        episode("e1", 1),
+                        episode("e2", 2, progress = 0.25),
+                        episode("e3", 3),
+                    ),
+                ),
+            )
+            recordsResult = listOf(
+                PlayRecord(
+                    itemId = "e2",
+                    title = "",
+                    sourceId = "s1",
+                    positionSeconds = 30,
+                    durationSeconds = 120,
+                ),
+            )
+        }
+        renderDetail(repo)
+        awaitText("E2 · 00:30")
+        val callsBefore = repo.recordsCalls.get()
+        // 模拟从播放页返回：最后一次上报已落地（服务端进度推进），PlaybackEvents +1。
+        repo.recordsResult = listOf(
+            PlayRecord(
+                itemId = "e2",
+                title = "",
+                sourceId = "s1",
+                positionSeconds = 75,
+                durationSeconds = 120,
+            ),
+        )
+        repo.childrenByParent = mapOf(
+            "s-1" to Page(
+                items = listOf(
+                    episode("e1", 1),
+                    episode("e2", 2, progress = 0.625),
+                    episode("e3", 3),
+                ),
+            ),
+        )
+        PlaybackEvents.notifyPlaybackClosed("e2")
+        awaitUi { repo.recordsCalls.get() > callsBefore }
+        awaitText("E2 · 01:15")
+        compose.onNodeWithText("E2 · 00:30").assertDoesNotExist()
     }
 
     @Test

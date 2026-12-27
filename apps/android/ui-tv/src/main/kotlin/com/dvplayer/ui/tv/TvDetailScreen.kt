@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,8 @@ import com.dvplayer.core.ItemSource
 import com.dvplayer.core.MediaDetail
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.Person
+import com.dvplayer.core.PlayRecord
+import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvPalette
 import com.dvplayer.design.DvTheme
@@ -132,6 +135,9 @@ fun TvDetailScreen(
     val palette = DvTheme.palette
     // 收藏 / 标记已看切换要发仓库请求、失败要应用内通知；演职人员作品异步取。
     val scope = rememberCoroutineScope()
+    // 播放页关闭且最后一次进度上报落地后 +1：重取详情 / 选集 / 播放源，
+    // 播放按钮上的续播时间与各集进度条、源卡百分比才会跟上刚看的进度。
+    val playbackRevision by PlaybackEvents.revision.collectAsState()
     var detail by remember(itemId) { mutableStateOf<MediaDetail?>(null) }
     var loading by remember(itemId) { mutableStateOf(true) }
     var failed by remember(itemId) { mutableStateOf(false) }
@@ -176,12 +182,14 @@ fun TvDetailScreen(
     var crossEpisodeBest by remember(itemId) { mutableStateOf<Double?>(null) }
     // Trakt 面板（评分 / 待看 / 收藏）弹层是否打开。
     var showTraktPanel by remember(itemId) { mutableStateOf(false) }
+    // 播放记录快照：播放按钮的续播时间（detailPlayMeta）取它。
+    var playRecords by remember(itemId) { mutableStateOf<List<PlayRecord>>(emptyList()) }
     // 选中集：高亮 / 播放按钮 / 播放源 / 版本解析都跟它走；初始 = 续播集。
     var selectedEpisodeId by remember(itemId) { mutableStateOf<String?>(null) }
     var didAutoJumpEpisode by remember(itemId) { mutableStateOf(false) }
     // 选集行滚动状态：进页定位到续播集、换季回零用（同手机侧）。
     val episodeListState = rememberLazyListState()
-    LaunchedEffect(itemId, seasonTick) {
+    LaunchedEffect(itemId, seasonTick, playbackRevision) {
         loading = true
         failed = false
         runCatchingNoCancellation {
@@ -219,6 +227,7 @@ fun TvDetailScreen(
             resumeEpisodeId = lists.resumeEpisodeId
             selectedEpisodeId = lists.selectedEpisodeId
             ownResumeSeconds = lists.ownResumeSeconds
+            playRecords = lists.records
         }.onFailure {
             failed = true
             loading = false
@@ -268,7 +277,15 @@ fun TvDetailScreen(
             episode = ep?.episodeNumber,
         )
     }
-    LaunchedEffect(versionTargetId, currentOnly, detail?.kind, detail?.tmdbId, versionTick, connectionsReady) {
+    LaunchedEffect(
+        versionTargetId,
+        currentOnly,
+        detail?.kind,
+        detail?.tmdbId,
+        versionTick,
+        connectionsReady,
+        playbackRevision,
+    ) {
         if (!connectionsReady || versionTargetId.isBlank()) return@LaunchedEffect
         val rows = runCatchingNoCancellation {
             repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
@@ -609,10 +626,19 @@ fun TvDetailScreen(
                                 widthPx = 480,
                             )
                             Spacer(Modifier.width(30.dp))
+                            val playDefaultId = selectedEpisodeId ?: d.playItemId ?: d.id
+                            val playMeta = detailPlayMeta(
+                                selectedEpisode = episodes.firstOrNull { it.id == playDefaultId },
+                                seasons = seasons,
+                                selectedSeasonId = selectedSeasonId,
+                                records = playRecords,
+                                targetId = playDefaultId,
+                            )
                             DetailInfo(
                                 Modifier.weight(1f),
                                 d,
-                                playDefaultId = selectedEpisodeId ?: d.playItemId ?: d.id,
+                                playDefaultId = playDefaultId,
+                                playMeta = playMeta,
                                 onOpenTrakt = { showTraktPanel = true },
                                 traktLoggedIn = traktLoggedIn,
                                 favorite = favorite,
@@ -844,6 +870,8 @@ internal fun DetailInfo(
     onToggleWatched: () -> Unit,
     /** 播放按钮起播的条目：剧集是当前选中集（续播集起步），电影是 playItemId / 自身。 */
     playDefaultId: String,
+    /** 播放按钮副文案（集号 · 续播时间，同手机 PlayPill meta）；null 不显示。 */
+    playMeta: String? = null,
     onPlay: (String) -> Unit,
     /** 打开 Trakt 面板（评分 / 待看 / 收藏）：控制行 Trakt 钮点击。 */
     onOpenTrakt: () -> Unit,
@@ -943,7 +971,19 @@ internal fun DetailInfo(
                     .tvFocusRing(focused, shape)
                     .padding(horizontal = 30.dp, vertical = 11.dp),
             ) {
-                Text("播放", color = palette.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("播放", color = palette.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    if (playMeta != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            playMeta,
+                            color = palette.text.copy(alpha = 0.62f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(12.dp))
             // 收藏钮：播放钮右侧，DPAD 右移即达，不打乱原有焦点序。

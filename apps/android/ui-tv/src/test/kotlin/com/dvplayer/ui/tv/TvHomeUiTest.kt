@@ -15,6 +15,7 @@ import com.dvplayer.core.MediaLibrary
 import com.dvplayer.core.Page
 import com.dvplayer.core.PlayRecord
 import com.dvplayer.data.HomeFeed
+import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TvSourcePrefs
 import com.dvplayer.design.DvTheme
 import kotlinx.coroutines.CompletableDeferred
@@ -880,6 +881,39 @@ class TvHomeUiTest : TvScreenTestBase() {
         compose.onNodeWithText("内容加载失败").assertDoesNotExist()
         compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()
         assertFalse(feed.loadAllFailed)
+    }
+
+    @Test
+    fun `playback close reloads continue watching progress`() {
+        // 播放页退出且最后一次上报落地后 PlaybackEvents +1：首页 effect 把
+        // revision 收进 key 重拉一轮，「继续观看」的剩余时间跟上刚看的进度。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            makeReady()
+            recordsResult = listOf(
+                playRecord("s1:r1", "追到一半", "s1", position = 300, duration = 1200),
+            )
+        }
+        val sourcePrefs = TvSourcePrefs(context)
+        val feed = HomeFeed(repo) { sourcePrefs.activeSourceId.ifBlank { null } }
+        compose.setContent {
+            CompositionLocalProvider(LocalDvRepo provides repo) {
+                DvTheme(darkTheme = true) {
+                    TvHomeFeedEffect(repo, sourcePrefs, feed)
+                    HomeScreen(feed, {}, {}, {}, FocusRequester())
+                }
+            }
+        }
+        awaitUi { hasNode(remainingLabel(900)) }
+        compose.onNodeWithText(remainingLabel(900)).assertExists()
+        // 播放进度推进后再关闭：记录更新，通知落地。
+        repo.recordsResult = listOf(
+            playRecord("s1:r1", "追到一半", "s1", position = 600, duration = 1200),
+        )
+        PlaybackEvents.notifyPlaybackClosed("s1:r1")
+        awaitUi { hasNode(remainingLabel(600)) }
+        compose.onNodeWithText(remainingLabel(600)).assertExists()
+        compose.onNodeWithText(remainingLabel(900)).assertDoesNotExist()
     }
 
     @Test

@@ -238,10 +238,38 @@ internal suspend fun loadDetailEpisodes(
             keptSelectionId = keptSelectionId,
         ),
         ownResumeSeconds = ownResumeSeconds,
+        records = records,
     )
 }
 
-/** [loadDetailEpisodes] 的一次产出：季 / 选中季 / 集 / 续播集 / 选中集 / 电影自有续播点。 */
+/**
+ * 播放按钮副文案（与手机详情页 PlayPill 的 meta 同口径）：
+ * 剧集给「S1 E2 · 00:22」，电影有续播进度给「00:22」，没进度时为空不占位。
+ * 秒数取 [records] 里目标条目的 positionSeconds，门槛 5 秒（手机同款）。
+ */
+internal fun detailPlayMeta(
+    selectedEpisode: MediaItem?,
+    seasons: List<MediaItem>,
+    selectedSeasonId: String?,
+    records: List<PlayRecord>,
+    targetId: String,
+): String? {
+    val seasonNo = seasons.firstOrNull { it.id == selectedSeasonId }?.seasonNumber
+    val episodeNo = selectedEpisode?.episodeNumber?.takeIf { it > 0 }
+    val positionSeconds = records.firstOrNull { it.itemId == targetId }
+        ?.positionSeconds
+        ?.takeIf { it >= 5 }
+        ?: 0L
+    return buildString {
+        if (episodeNo != null) append(if (seasonNo != null) "S$seasonNo E$episodeNo" else "E$episodeNo")
+        if (positionSeconds > 0) {
+            if (isNotEmpty()) append(" · ")
+            append(clockLabel(positionSeconds * 1000))
+        }
+    }.takeIf { it.isNotEmpty() }
+}
+
+/** [loadDetailEpisodes] 的一次产出：季 / 选中季 / 集 / 续播集 / 选中集 / 电影自有续播点 / 播放记录。 */
 internal data class EpisodeLists(
     val seasons: List<MediaItem>,
     val selectedSeasonId: String?,
@@ -250,6 +278,7 @@ internal data class EpisodeLists(
     val selectedEpisodeId: String?,
     /** 电影自己的续播点（秒）；剧集 / 无记录为 null。合并裁决的 own 值。 */
     val ownResumeSeconds: Long? = null,
+    val records: List<PlayRecord> = emptyList(),
 )
 
 /**
