@@ -178,6 +178,40 @@ public static class DailyService
             tagged.AddRange(dbAnime.Items.Select(item => (item, "anime")));
             tagged.AddRange(dbBgm.Items.Select(item => (item, "bangumi")));
 
+            // 豆瓣路失败（含风控冷却）：上一份豆瓣数据不清空，放回对应分栏；
+            // 抓取成功才整栏覆盖。否则当天缓存被空结果冲掉，同日再进命中缓存
+            // 不重试，豆瓣数据要等到次日才回来。
+            var keptStaleDouban = false;
+            var staleRoutes = new[]
+            {
+                (Route: dbMovie, Section: "hotMovie"),
+                (Route: dbTv, Section: "hotTv"),
+                (Route: dbAnime, Section: "anime"),
+                (Route: dbBgm, Section: "bangumi"),
+            };
+            foreach (var (route, section) in staleRoutes)
+            {
+                if (route.Error is null)
+                {
+                    continue;
+                }
+
+                var stale = (Feed?.Items ?? new List<DailyItem>())
+                    .Where(item => item.Id.StartsWith("douban:", StringComparison.Ordinal)
+                                   && item.Sections.Contains(section))
+                    .ToList();
+                if (stale.Count == 0)
+                {
+                    continue;
+                }
+
+                keptStaleDouban = true;
+                foreach (var item in stale)
+                {
+                    tagged.Add((item, section));
+                }
+            }
+
             // 重新抓取保留上次的匹配 / 订阅状态：同一条片不用再匹配一遍，
             // 已订阅的也不会因为刷新变回「可订阅」。
             var previous = new Dictionary<string, DailyItem>();
@@ -224,7 +258,14 @@ public static class DailyService
                 .Where(error => error is not null)
                 .Select(error => error!)
                 .ToList();
-            string? doubanError = doubanErrors.Count == 0 ? null : string.Join("；", doubanErrors);
+            // 豆瓣四路失败同理合并：风控一般整个封，同类错误只说一次，不连排四行。
+            string? doubanError = DailyDouban.CompactErrors(doubanErrors);
+            if (keptStaleDouban)
+            {
+                // 沿用了上一份豆瓣数据：标注一句，别让用户以为这就是最新榜单。
+                const string note = "豆瓣沿用上次数据，可能过期";
+                doubanError = doubanError is null ? note : doubanError + "；" + note;
+            }
 
             Feed = new DailyFeed
             {
@@ -365,17 +406,31 @@ public static class DailyService
         }
     }
 
-    /// <summary>豆瓣一路抓取：失败只记文案不抛异常。</summary>
+    /// <summary>
+    /// 豆瓣一路抓取：冷却期内不发请求（按失败处理，页面沿用上一份数据）；
+    /// 403 / 418 进入冷却；成功则清除冷却。失败只记文案不抛异常。
+    /// </summary>
     private static async Task<(List<DailyItem> Items, string? Error)> LoadDoubanRouteAsync(
         string label, Func<Task<List<DailyItem>>> load)
     {
+        if (DailyDouban.CoolingDown(label))
+        {
+            return (new List<DailyItem>(), "风控冷却中，稍后再试");
+        }
+
         try
         {
-            return (await load(), null);
+            var items = await load();
+            DailyDouban.Reset(label);
+            return (items, null);
         }
         catch (Exception ex)
         {
-            return (new List<DailyItem>(), "豆瓣" + label + "：" + ex.Message);
+            if (ex is DailyHttpException { Code: 403 or 418 })
+            {
+                DailyDouban.Block(label);
+            }
+            return (new List<DailyItem>(), DailyDouban.ErrorText(ex));
         }
     }
 
@@ -1136,7 +1191,9 @@ public static class DailyService
         var text = await response.Content.ReadAsStringAsync(cts.Token);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}");
+            // 非 2xx 不拼响应体：风控页是 HTML，原文铺进错误行既难看也暴露
+            // 内部细节；只留状态码，由调用方按码出友好文案。
+            throw new DailyHttpException((int)response.StatusCode);
         }
 
         return JsonDocument.Parse(text);

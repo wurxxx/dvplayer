@@ -88,12 +88,76 @@ struct DailyFeed: Codable, Sendable {
 
 enum DailyError: LocalizedError {
     case message(String)
+    /// HTTP 非 2xx：只携带状态码，不拼响应体。风控 / 错误页返回的往往是
+    /// HTML，原文铺进错误行既难看也暴露内部细节；由调用方按码出友好文案。
+    case http(code: Int)
 
     var errorDescription: String? {
         switch self {
         case .message(let text): return text
+        case .http(let code): return "HTTP \(code)"
         }
     }
+}
+
+/// 豆瓣风控冷却（与 Android 端 DiscoverApi 同口径）：403/418 后按路记录到期
+/// 时间，窗口内直接跳过请求（按失败处理，页面沿用上一份数据），避免封禁期
+/// 每次打开每日推荐都四路并发打豆瓣、把封禁越拖越长。取 30 分钟：豆瓣限流
+/// 一般几十分钟内解除；按天缓存本身已把抓取压到一天一次，冷却主要保护手动
+/// 刷新与冷启动场景。内存态，进程重启即清空。
+enum DoubanCooldown {
+    static let interval: TimeInterval = 30 * 60
+
+    private static let lock = NSLock()
+    private static var until: [String: Date] = [:]
+
+    static func coolingDown(_ route: String, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (until[route] ?? .distantPast) > now
+    }
+
+    static func block(_ route: String, now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        until[route] = now.addingTimeInterval(interval)
+    }
+
+    /// 该路正常取回（200）：清掉冷却。
+    static func reset(_ route: String) {
+        lock.lock(); defer { lock.unlock() }
+        until.removeValue(forKey: route)
+    }
+
+    /// 仅供测试：清空全部冷却状态。
+    static func clear() {
+        lock.lock(); defer { lock.unlock() }
+        until.removeAll()
+    }
+}
+
+/// 豆瓣请求失败 → 页头文案。HTTP 错误只保留状态码、绝不拼响应体（风控页是
+/// HTML，铺原文既难看又暴露内部细节）；风控显示为「暂时限制访问」。
+func doubanErrorText(_ error: Error) -> String {
+    if case DailyError.http(let code) = error {
+        return code == 403 || code == 418
+            ? "暂时限制访问，请稍后再试"
+            : "请求失败（HTTP \(code)）"
+    }
+    let text = error.localizedDescription
+    return text.isEmpty ? "请求失败" : text
+}
+
+/// 豆瓣四路失败合并成一条页头文案：同类错误（风控一般整个封）只说一次；
+/// 不同类分号枚举。
+func compactDoubanError(_ errors: [String]) -> String? {
+    var texts: [String] = []
+    for text in errors where !texts.contains(text) { texts.append(text) }
+    return texts.isEmpty ? nil : "豆瓣：" + texts.joined(separator: "；")
+}
+
+/// 豆瓣失败兜底：挑出属于失败栏目的上一份豆瓣条目；合并循环随后按归一化
+/// 标题全局去重（TMDB 在前优先），不会和新数据重复。
+func staleDoubanItems(_ items: [DailyItem], section: DailySection) -> [DailyItem] {
+    items.filter { $0.id.hasPrefix("douban:") && $0.sections.contains(section.rawValue) }
 }
 
 /// 推荐条目的资料。媒体源里没有的条目点开时，用豆瓣 / TMDB 的数据撑起
@@ -519,8 +583,9 @@ enum DailyAPI {
             throw DailyError.message("没有响应")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let text = String(data: data.prefix(160), encoding: .utf8) ?? ""
-            throw DailyError.message("HTTP \(http.statusCode) \(text)")
+            // 非 2xx 不读错误体：风控页是 HTML，拼进消息会把原始碎片铺到
+            // 错误行；只留状态码，由调用方按码出友好文案。
+            throw DailyError.http(code: http.statusCode)
         }
         return try JSONSerialization.jsonObject(with: data)
     }
@@ -732,6 +797,23 @@ final class DailyStore: ObservableObject {
             tagged += rDbAnime.items.map { ($0, .anime) }
             tagged += rDbBgm.items.map { ($0, .bangumi) }
 
+            // 豆瓣路失败（含风控冷却）：上一份豆瓣数据不清空，放回对应栏目；
+            // 抓取成功才整栏覆盖。否则当天缓存被空结果冲掉，同日再进命中缓存
+            // 不重试，豆瓣数据要等到次日才回来。
+            var keptStaleDouban = false
+            let doubanRoutes: [(failed: Bool, section: DailySection)] = [
+                (rDbMovie.error != nil, .hotMovie),
+                (rDbTv.error != nil, .hotTv),
+                (rDbAnime.error != nil, .anime),
+                (rDbBgm.error != nil, .bangumi),
+            ]
+            for route in doubanRoutes where route.failed {
+                let stale = staleDoubanItems(self.feed?.items ?? [], section: route.section)
+                guard !stale.isEmpty else { continue }
+                keptStaleDouban = true
+                tagged += stale.map { ($0, route.section) }
+            }
+
             // 重新抓取时保留上次的匹配 / 订阅状态：同一条片不用再匹配一遍，
             // 已订阅的也不会因为刷新变成「可订阅」。
             var previous: [String: DailyItem] = [:]
@@ -772,21 +854,26 @@ final class DailyStore: ObservableObject {
             }
             let doubanErrors = [rDbMovie.error, rDbTv.error, rDbAnime.error, rDbBgm.error]
                 .compactMap { $0 }
-            let doubanErrorText =
-                doubanErrors.isEmpty ? nil : doubanErrors.joined(separator: "；")
+            // 豆瓣四路失败同理合并：风控一般整个封，同类错误只说一次。
+            var doubanFeedError = compactDoubanError(doubanErrors)
+            if keptStaleDouban {
+                // 沿用了上一份豆瓣数据：标注一句，别让用户以为这就是最新榜单。
+                let note = "豆瓣沿用上次数据，可能过期"
+                doubanFeedError = doubanFeedError.map { "\($0)；\(note)" } ?? note
+            }
 
             let feed = DailyFeed(
                 date: self.today,
                 fetchedAt: Date(),
                 items: merged,
                 tmdbError: tmdbErrorText,
-                doubanError: doubanErrorText,
+                doubanError: doubanFeedError,
                 version: Self.cacheVersion)
             self.feed = feed
             self.loading = false
 
             if merged.isEmpty {
-                self.error = tmdbErrorText ?? doubanErrorText ?? "没有取到热门资源"
+                self.error = tmdbErrorText ?? doubanFeedError ?? "没有取到热门资源"
             } else if apiKey.isEmpty {
                 self.error = nil
             } else if let error = tmdbErrorText,
@@ -813,12 +900,24 @@ final class DailyStore: ObservableObject {
         catch { return ([], "TMDB \(label)：\(error.localizedDescription)") }
     }
 
-    /// 豆瓣一路抓取：失败只记文案不抛异常。
+    /// 豆瓣一路抓取：冷却期内不发请求（按失败处理，页面沿用上一份数据）；
+    /// 403/418 进入冷却；成功则清除冷却。失败只记文案不抛异常。
     private static func doubanRoute(_ label: String,
                                     _ fetch: @escaping @Sendable () async throws -> [DailyItem])
         async -> (items: [DailyItem], error: String?) {
-        do { return (try await fetch(), nil) }
-        catch { return ([], "豆瓣\(label)：\(error.localizedDescription)") }
+        guard !DoubanCooldown.coolingDown(label) else {
+            return ([], "风控冷却中，稍后再试")
+        }
+        do {
+            let items = try await fetch()
+            DoubanCooldown.reset(label)
+            return (items, nil)
+        } catch {
+            if case DailyError.http(let code) = error, code == 403 || code == 418 {
+                DoubanCooldown.block(label)
+            }
+            return ([], doubanErrorText(error))
+        }
     }
 
     // MARK: 匹配媒体源

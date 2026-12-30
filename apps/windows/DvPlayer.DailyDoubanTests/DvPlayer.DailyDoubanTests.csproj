@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 被测的是纯函数，直接链源文件（和 DvPlayer.EpisodeMergeTests 同一套路），
+         不引 WPF 外壳工程。DailyDouban 只依赖 BCL，无原生 / UI 引用。 -->
+    <Compile Include="../DvPlayer/Services/DailyDouban.cs" Link="DailyDouban.cs" />
+  </ItemGroup>
+
+</Project>

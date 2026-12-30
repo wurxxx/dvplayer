@@ -96,7 +96,7 @@ jobs:
           # --project 开关，会原样转给 MSBuild 报错，用位置参数）。
           # 全部跑完再汇总失败，别让第一个挂掉掩盖后面的问题。
           $failed = @()
-          foreach ($p in @('DvPlayer.CollageTests','DvPlayer.EpisodeMergeTests','DvPlayer.EpisodeRangesTests','DvPlayer.HomeLibraryTests','DvPlayer.TrackTests','DvPlayer.ChapterTests','DvPlayer.ContinueDetailTests','DvPlayer.ResumeMergeTests','DvPlayer.PrivacyTests')) {
+          foreach ($p in @('DvPlayer.CollageTests','DvPlayer.EpisodeMergeTests','DvPlayer.EpisodeRangesTests','DvPlayer.HomeLibraryTests','DvPlayer.TrackTests','DvPlayer.ChapterTests','DvPlayer.ContinueDetailTests','DvPlayer.ResumeMergeTests','DvPlayer.PrivacyTests','DvPlayer.DailyDoubanTests')) {
             Write-Host "=== $p ==="
             if ($p -eq 'DvPlayer.CollageTests') {
               dotnet run --project "apps\windows\$p" -c Release

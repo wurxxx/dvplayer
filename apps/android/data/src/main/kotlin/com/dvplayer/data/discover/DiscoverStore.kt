@@ -63,8 +63,9 @@ class DiscoverStore(
         val result = loadFeed(prefs)
         val keepSubscribed = feed.subscribedIds
         val keepMatched = feed.matchedIds
+        var keptStaleDouban = false
         val items = result.sections.map { (section, list) ->
-            section.name to list.map { item ->
+            val fresh = list.map { item ->
                 val matched = keepMatched[item.id]
                 if (matched == null) {
                     item.copy(subscribed = item.id in keepSubscribed)
@@ -76,12 +77,37 @@ class DiscoverStore(
                     )
                 }
             }
+            // 豆瓣路失败（含风控冷却）：上一份豆瓣数据不清空，放回该栏目并按
+            // 归一化标题去重；抓取成功才整栏覆盖。否则当天缓存被空结果冲掉，
+            // 同日再进又命中缓存不重试，豆瓣数据要等到次日才回来。
+            val final = if (section !in result.doubanFailed) {
+                fresh
+            } else {
+                val merged = keepStaleDoubanItems(
+                    fresh,
+                    feed.items[section.name].orEmpty(),
+                    section.itemKind(),
+                )
+                if (merged == null) fresh
+                else {
+                    keptStaleDouban = true
+                    merged
+                }
+            }
+            section.name to final
         }.toMap()
+        val error = buildString {
+            append(result.error.orEmpty())
+            if (keptStaleDouban) {
+                if (isNotEmpty()) append("；")
+                append("豆瓣沿用上次数据，可能过期")
+            }
+        }.ifBlank { null }
         feed = DiscoverFeed(
             date = today(),
             fetchedAt = System.currentTimeMillis(),
             items = items,
-            tmdbError = result.error,
+            tmdbError = error,
             subscribedIds = keepSubscribed,
             matchedIds = keepMatched,
         )
@@ -175,4 +201,26 @@ class DiscoverStore(
         saveCache()
         return null
     }
+}
+
+/** 栏目条目类型：与 loadFeed 合并去重同一口径（即将上映只来自 TMDB 电影）。 */
+private fun DiscoverSection.itemKind(): DiscoverKind = when (this) {
+    DiscoverSection.HotMovie, DiscoverSection.Anime, DiscoverSection.Upcoming -> DiscoverKind.Movie
+    DiscoverSection.HotTv, DiscoverSection.Bangumi -> DiscoverKind.Tv
+}
+
+/**
+ * 豆瓣失败兜底：把上一份豆瓣条目放回失败栏目，与本轮列表按 id + 归一化标题
+ * 去重（TMDB 在前优先）；没有可保留的旧数据时返回 null。抽成纯函数便于单测。
+ */
+internal fun keepStaleDoubanItems(
+    fresh: List<DiscoverItem>,
+    stale: List<DiscoverItem>,
+    kind: DiscoverKind,
+): List<DiscoverItem>? {
+    val kept = stale.filter { old ->
+        old.id.startsWith("douban:") && fresh.none { it.id == old.id }
+    }
+    if (kept.isEmpty()) return null
+    return DiscoverApi.merge(fresh + kept, kind)
 }
