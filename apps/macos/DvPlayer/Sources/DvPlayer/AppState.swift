@@ -381,6 +381,11 @@ final class AppState: ObservableObject {
 
     @Published var records: [PlayRecord] = []
     @Published var favorites: [MediaItem] = []
+    /// 刷新族调用的代际号：refresh() / refreshRecords() 都是异步的，完成顺序
+    /// 不一定跟发起顺序一致。删除记录前发起的慢刷新可能在删除完成之后才回来，
+    /// 用删除前的旧数据盖掉 records，行就「复活」了（重进页面才消失）。每次
+    /// 调用记下自己的代际号，写回时发现已不是最新一代就整轮丢弃。
+    private var refreshGeneration = 0
     /// 启动时读出来的首页落盘快照（nil = 没有缓存 / 第一次启动）：
     /// 首页先拿它把上次的样子铺出来，连接和刷新回来再替换成新鲜数据。
     var homeSnapshot: HomeSnapshot?
@@ -1071,6 +1076,8 @@ final class AppState: ObservableObject {
     /// 1–2 秒，串起来首屏就更慢。并发后首屏只等最慢的一段。
     func refresh() async {
         guard let core else { return }
+        refreshGeneration += 1
+        let generation = refreshGeneration
 
         async let librariesCall = core.librariesDetailed()
         async let recordsCall = core.records()
@@ -1079,6 +1086,7 @@ final class AppState: ObservableObject {
         var freshLibraries: [MediaLibrary]?
         do {
             let fresh = try await librariesCall
+            guard generation == refreshGeneration else { return }
             freshLibraries = fresh.libraries
             libraries = fresh.libraries
             // 各源失败原因整轮替换：源恢复（有库返回）后条目自然消失；
@@ -1090,14 +1098,17 @@ final class AppState: ObservableObject {
             // 首页会直接展示 coreError（见 LibrariesPage.emptyHint）。
             coreError = nil
         } catch {
+            guard generation == refreshGeneration else { return }
             coreError = "读取媒体库失败：\(error.localizedDescription)"
         }
         // 成功 / 失败都算读过一轮：之后首页可以断定「真的没有库」或展示错误。
         librariesLoaded = true
 
         let freshRecords = try? await recordsCall
+        guard generation == refreshGeneration else { return }
         records = freshRecords ?? []
         let freshFavorites = try? await favoritesCall
+        guard generation == refreshGeneration else { return }
         favorites = freshFavorites?.items ?? []
 
         // 落盘：这次真读回来的部分并进快照；失败的段保留缓存旧值，
@@ -1163,7 +1174,13 @@ final class AppState: ObservableObject {
     /// 只刷新观看记录（详情页标记看过 / 看完之后调）。
     func refreshRecords() async {
         guard let core else { return }
-        records = (try? await core.records()) ?? []
+        // 代际号 +1：进行中的旧刷新（含整轮 refresh）回来时就不再写 records，
+        // 这里拿到的才是最新一份。
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let fresh = try? await core.records()
+        guard generation == refreshGeneration else { return }
+        records = fresh ?? []
     }
 
     // MARK: - 源管理

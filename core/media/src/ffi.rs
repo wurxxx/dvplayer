@@ -547,6 +547,24 @@ pub struct HubHandle {
     watch_writes: std::sync::Mutex<std::collections::HashMap<String, i64>>,
 }
 
+/// 自定义源的线路后缀（`!` + 编码的线路 id）只影响解析：统一观看记录的
+/// 进度、续播和删除都按播放单元（去后缀的 ID）操作，与源自身记录同口径
+/// （`custom::dvplayer::play_unit`）。其它源类型原样返回。
+fn play_unit_qualified<'a>(item_id: &'a str, kind: Option<&'static str>) -> std::borrow::Cow<'a, str> {
+    if kind != Some("custom") {
+        return std::borrow::Cow::Borrowed(item_id);
+    }
+    let Some((source, raw)) = item_id.split_once(':') else {
+        return std::borrow::Cow::Borrowed(item_id);
+    };
+    let unit = crate::custom::dvplayer::play_unit(raw);
+    if unit.len() == raw.len() {
+        std::borrow::Cow::Borrowed(item_id)
+    } else {
+        std::borrow::Cow::Owned(format!("{source}:{unit}"))
+    }
+}
+
 impl HubHandle {
     fn read(&self) -> std::sync::RwLockReadGuard<'_, MediaHub> {
         self.inner
@@ -591,16 +609,19 @@ impl HubHandle {
             }
             writes.insert(item_id.to_owned(), now);
         }
-        let (source, raw) = item_id.split_once(':').unwrap_or(("", item_id));
+        let (source, _) = item_id.split_once(':').unwrap_or(("", item_id));
         // 服务端媒体源以服务器进度为准，不写本地统一观看记录。
-        if !self
-            .read()
-            .source_kind(source)
-            .is_some_and(crate::hub::local_progress_kind)
-        {
+        let kind = self.read().source_kind(source);
+        if !kind.is_some_and(crate::hub::local_progress_kind) {
             return;
         }
-        let identity = self.read().content_identity(item_id);
+        // 自定义源的线路后缀（`!` + 编码的线路 id）只影响解析：进度上报、
+        // 续播和删除都按播放单元（去后缀的 ID）操作，统一观看记录必须与
+        // 源自身记录同口径，否则删除记录后带线路后缀的旧进度事件会被
+        // 合并回列表（记录「复活」）。
+        let qualified = play_unit_qualified(item_id, kind);
+        let (_, unit) = qualified.split_once(':').unwrap_or(("", qualified.as_ref()));
+        let identity = self.read().content_identity(&qualified);
         let duration_ms = (duration.max(0) as u64).saturating_mul(1000);
         let record = crate::sync::watch::WatchUpdate {
             content_key: identity.content_key,
@@ -610,7 +631,7 @@ impl HubHandle {
             finished: finished && !reset,
             reset,
             origin_source_uid: source.to_owned(),
-            origin_item_id: raw.to_owned(),
+            origin_item_id: unit.to_owned(),
             title: identity.title,
             series_title: identity.series_title,
             season: identity.season,
@@ -681,10 +702,12 @@ impl HubHandle {
         let source_id = item_id.split_once(':').map(|(source, _)| source).unwrap_or("");
         let (identity, local_source) = {
             let hub = self.read();
+            let kind = hub.source_kind(source_id);
             (
-                hub.content_identity(item_id),
-                hub.source_kind(source_id)
-                    .is_some_and(crate::hub::local_progress_kind),
+                // 自定义源按播放单元查续播点：进度写入与删除都去掉了线路后缀，
+                // 这里保持同口径，换一条线路重新打开也能接着播。
+                hub.content_identity(&play_unit_qualified(item_id, kind)),
+                kind.is_some_and(crate::hub::local_progress_kind),
             )
         };
         if !local_source {
@@ -736,7 +759,15 @@ impl HubHandle {
             if !crate::hub::local_progress_kind(kind) {
                 continue;
             }
-            let item_id = format!("{}:{}", record.origin_source_uid, record.origin_item_id);
+            // 旧版本客户端可能写入带线路后缀的进度事件（自定义多线路源）；
+            // 归一回播放单元，与删除事件、源自身记录对齐，否则删除记录后
+            // 这条旧进度事件会被合并回列表。
+            let origin_item_id = if kind == "custom" {
+                crate::custom::dvplayer::play_unit(&record.origin_item_id)
+            } else {
+                record.origin_item_id.as_str()
+            };
+            let item_id = format!("{}:{}", record.origin_source_uid, origin_item_id);
             let event_seconds = record.event_at_ms / 1000;
             if record.reset || record.finished {
                 records.retain(|existing| {
@@ -765,7 +796,7 @@ impl HubHandle {
                 records.push(PlayRecord {
                     item_id,
                     title: if record.title.is_empty() {
-                        record.origin_item_id.clone()
+                        origin_item_id.to_owned()
                     } else {
                         record.title.clone()
                     },

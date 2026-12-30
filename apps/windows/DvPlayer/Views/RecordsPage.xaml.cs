@@ -19,6 +19,12 @@ public partial class RecordsPage : Page
     private bool _favoritesLoaded;
     private bool _loadingFavorites;
 
+    /// 记录列表的代际号：OnLoaded 是异步的，加载期间用户可能删除或标记记录。
+    /// 加载前发起的旧请求可能在变更完成之后才回来，用变更前的数据盖掉列表，
+    /// 行就「复活」了。每次加载记下自己的代际号，写回时发现已不是最新一代
+    /// 就丢弃；本地变更（删除 / 标记看过）时 +1，让进行中的旧加载作废。
+    private int _recordsGeneration;
+
     public RecordsPage()
     {
         InitializeComponent();
@@ -202,6 +208,8 @@ public partial class RecordsPage : Page
         }
 
         // 本地把进度推到片尾，「继续观看」就不再显示它。
+        // 代际号 +1：进行中的旧加载回来时不能拿标记前的数据盖掉这里。
+        _recordsGeneration++;
         var index = _records.FindIndex(r => r.ItemId == id);
         if (index >= 0)
         {
@@ -227,6 +235,8 @@ public partial class RecordsPage : Page
             return;
         }
 
+        // 同 OnMenuWatched：代际号 +1，进行中的旧加载不能拿标记前的数据盖掉这里。
+        _recordsGeneration++;
         var index = _records.FindIndex(r => r.ItemId == id);
         if (index >= 0)
         {
@@ -249,6 +259,8 @@ public partial class RecordsPage : Page
             return;
         }
 
+        // 让进行中的旧加载作废：它回来时不能拿删除前的数据盖掉这条移除。
+        _recordsGeneration++;
         _records.RemoveAll(r => r.ItemId == id);
         FillLists();
         FlashStatus("已移除观看记录");
@@ -289,7 +301,15 @@ public partial class RecordsPage : Page
         StatusText.Text = "正在读取…";
 
         var core = services.Core!;
+        var generation = ++_recordsGeneration;
         var result = await Task.Run(core.Records).ConfigureAwait(true);
+
+        // 加载期间发生过删除 / 标记：这次结果是变更前的旧数据，直接丢弃，
+        // 不能盖掉用户刚做的本地变更。
+        if (generation != _recordsGeneration)
+        {
+            return;
+        }
 
         if (!result.Ok)
         {

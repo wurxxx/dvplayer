@@ -329,6 +329,37 @@ dvplayer.registerSource({
 });
 "#;
 
+/// v2 多线路源：play 永远返回两条线路，用来复现「按非默认线路播放」的
+/// 记录删除路径（播放单元 ID 与带线路后缀的播放 ID 不一致）。
+const MULTILINE_V2_SCRIPT: &str = r#"
+dvplayer.registerSource({
+  schema: 2, revision: 1, id: "dvplayer.test.multiline", name: "多线路测试源", version: "1.0.0",
+  features: ["list", "search", "detail", "play"],
+  permissions: {
+    domains: [],
+    mediaDomains: ["cdn.example.com"],
+    imageDomains: [],
+    capabilities: []
+  },
+  async list(env, req) {
+    return { items: [{ id: "m1", title: "多线路影片", kind: "movie" }],
+      page: 1, pageSize: req.pageSize || 30, total: 1, hasMore: false };
+  },
+  async search(env, req) { return { items: [] }; },
+  async detail(env, req) {
+    const value = req.id || req.itemId || req.ref;
+    const id = value && typeof value === "object" ? String(value.id || "") : String(value || "");
+    return { id: id || "m1", title: "多线路影片", kind: "movie" };
+  },
+  async play(env, req) {
+    return { itemId: req.itemId, sources: [
+      { id: "lineA", name: "线路A", url: "https://cdn.example.com/a.m3u8" },
+      { id: "lineB", name: "线路B", url: "https://cdn.example.com/b.m3u8" }
+    ] };
+  }
+});
+"#;
+
 #[test]
 fn dvplayer_api_import_browse_search_detail_play_and_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -1995,4 +2026,206 @@ fn sync_validation_accepts_legacy_non_dvplayer_manifests_and_preserves_host_gran
     assert!(!tv.allowed_hosts.iter().any(|host| host == "disabled.example.com"));
     let live = store::read_manifest(&to_dir, "legacy-live").unwrap();
     assert_eq!(live.format, "playlist");
+}
+
+// —— 观看记录删除回归（hub 全链路） ——
+
+/// 读 FFI 返回的 JSON 外壳并释放字符串。
+fn ffi_json(text: *mut std::os::raw::c_char) -> Value {
+    assert!(!text.is_null(), "FFI 返回了空指针");
+    let parsed = unsafe { std::ffi::CStr::from_ptr(text) }
+        .to_str()
+        .expect("FFI 返回必须是 UTF-8")
+        .to_owned();
+    crate::ffi::dv_string_free(text);
+    serde_json::from_str(&parsed).expect("FFI 返回必须是合法 JSON")
+}
+
+/// 走客户端同一条导入链（preview → probe → confirm）造一个测试资产。
+fn create_asset(data_dir: &str, source_id: &str, script: &str) -> String {
+    let preview = api::call(
+        "preview",
+        &json!({
+            "dataDir": data_dir,
+            "source": "file",
+            "name": "测试源.js",
+            "contentBase64": b64(script.as_bytes()),
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
+    let staging = preview["stagingId"].as_str().unwrap().to_string();
+    let probed = api::call(
+        "probe",
+        &json!({ "dataDir": data_dir, "stagingId": staging }).to_string(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(probed["script"]["ok"], true, "脚本自检失败：{probed}");
+    let confirmed = api::call(
+        "confirm",
+        &json!({
+            "dataDir": data_dir,
+            "stagingId": staging,
+            "sourceId": source_id,
+            "name": "测试源",
+            "settings": { "site": "https://demo.example.com/" },
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
+    confirmed["assetId"].as_str().unwrap().to_string()
+}
+
+/// 建 hub、挂源，返回句柄；调用方负责 `dv_hub_free`。
+fn hub_with_custom_source(data_dir: &str, source_id: &str, asset_id: &str) -> *mut crate::ffi::HubHandle {
+    let hub = crate::ffi::dv_hub_new();
+    assert!(!hub.is_null());
+    let config = json!({
+        "id": source_id,
+        "name": "测试源",
+        "kind": "custom",
+        "base": asset_id,
+        "dataDir": data_dir,
+    });
+    let config_text = std::ffi::CString::new(config.to_string()).unwrap();
+    let added = ffi_json(crate::ffi::dv_hub_add(hub, config_text.as_ptr()));
+    assert_eq!(added["ok"], true, "挂源失败：{added}");
+    hub
+}
+
+fn hub_records(hub: *mut crate::ffi::HubHandle) -> Vec<Value> {
+    let value = ffi_json(crate::ffi::dv_hub_records(hub));
+    assert_eq!(value["ok"], true, "取记录失败：{value}");
+    value["data"].as_array().cloned().unwrap_or_default()
+}
+
+/// 单线路：报进度 → 删记录 → 再取列表，记录必须真的消失。
+#[test]
+fn hub_remove_record_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let asset_id = create_asset(&data_dir, "s1", UNIFIED_TEST_SCRIPT);
+    let hub = hub_with_custom_source(&data_dir, "s1", &asset_id);
+
+    let item = codec::encode("i", &["epA1".into()]);
+    let qualified = format!("s1:{item}");
+    let item_text = std::ffi::CString::new(qualified.clone()).unwrap();
+
+    let reported = ffi_json(crate::ffi::dv_hub_report_progress(hub, item_text.as_ptr(), 30, 120));
+    assert_eq!(reported["ok"], true, "报进度失败：{reported}");
+    assert!(
+        hub_records(hub).iter().any(|r| r["itemId"] == qualified),
+        "报进度之后列表里应当有这条记录"
+    );
+
+    let removed = ffi_json(crate::ffi::dv_hub_remove_record(hub, item_text.as_ptr()));
+    assert_eq!(removed["ok"], true, "删除失败：{removed}");
+
+    let records = hub_records(hub);
+    assert!(
+        !records.iter().any(|r| r["itemId"] == qualified),
+        "删除之后记录不应还在列表里（被统一观看记录合并顶回来）：{records:?}"
+    );
+
+    crate::ffi::dv_hub_free(hub);
+}
+
+/// v2 多线路：按非默认线路播放时进度挂在带线路后缀的 ID 上，
+/// 源记录却按播放单元（去后缀）存。删除源记录后，统一观看记录里
+/// 那条带后缀的进度事件不能被合并回列表。
+#[test]
+fn hub_remove_record_after_line_play_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let asset_id = create_asset(&data_dir, "s1", MULTILINE_V2_SCRIPT);
+    let hub = hub_with_custom_source(&data_dir, "s1", &asset_id);
+
+    // v2 ID 编进对象类型：~i.[raw, kind]。
+    let item = codec::encode("i", &["m1".into(), "movie".into()]);
+    let play_unit = format!("s1:{item}");
+    // 客户端选第二条线路时用 `!<编码>` 后缀区分播放单元（remember_lines 同口径）。
+    let line_suffix = codec::encode("r", &["lineB".into()]);
+    let line_id = format!("{item}!{line_suffix}");
+    let qualified_line = format!("s1:{line_id}");
+
+    // 起播解析一次：多线路会缓存线路行（和详情页拿「版本」同一路径）。
+    let play_text = std::ffi::CString::new(play_unit.clone()).unwrap();
+    let played = ffi_json(crate::ffi::dv_hub_play_source(hub, play_text.as_ptr()));
+    assert_eq!(played["ok"], true, "取播放源失败：{played}");
+
+    // 播放器按选中的线路 ID 报进度。
+    let line_text = std::ffi::CString::new(qualified_line.clone()).unwrap();
+    let reported = ffi_json(crate::ffi::dv_hub_report_progress(hub, line_text.as_ptr(), 30, 120));
+    assert_eq!(reported["ok"], true, "报进度失败：{reported}");
+
+    let records = hub_records(hub);
+    assert!(
+        records.iter().any(|r| r["itemId"] == play_unit),
+        "报进度之后列表里应当有这条记录：{records:?}"
+    );
+
+    // 记录页删的是列表里那条（播放单元 ID，不带线路后缀）。
+    let removed = ffi_json(crate::ffi::dv_hub_remove_record(hub, play_text.as_ptr()));
+    assert_eq!(removed["ok"], true, "删除失败：{removed}");
+
+    let records = hub_records(hub);
+    assert!(
+        records.is_empty(),
+        "删除之后记录不应还在列表里（带线路后缀的进度事件被合并回来了）：{records:?}"
+    );
+
+    crate::ffi::dv_hub_free(hub);
+}
+
+/// 旧版本客户端写入的带线路后缀进度事件（origin_item_id 含 `!` 后缀）：
+/// 读取合并时要归一回播放单元，删除才能把它清干净。
+#[test]
+fn hub_remove_record_normalizes_legacy_line_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let asset_id = create_asset(&data_dir, "s1", MULTILINE_V2_SCRIPT);
+    let hub = hub_with_custom_source(&data_dir, "s1", &asset_id);
+
+    let item = codec::encode("i", &["m1".into(), "movie".into()]);
+    let line_suffix = codec::encode("r", &["lineB".into()]);
+    let suffixed = format!("{item}!{line_suffix}");
+
+    // 模拟旧版本写入：内容身份和条目 id 都带着线路后缀。
+    let legacy = crate::sync::watch::WatchUpdate {
+        content_key: format!("src:s1:{suffixed}"),
+        variant_key: "dur:0".into(),
+        position_ms: 30_000,
+        duration_ms: 120_000,
+        finished: false,
+        reset: false,
+        origin_source_uid: "s1".into(),
+        origin_item_id: suffixed.clone(),
+        title: "多线路影片".into(),
+        series_title: String::new(),
+        season: 0,
+        episode: 0,
+    };
+    let device = crate::sync::watch::device_id(dir.path());
+    crate::sync::watch::update(dir.path(), &device, legacy, crate::sync::state::now_ms()).unwrap();
+
+    let records = hub_records(hub);
+    assert!(
+        records.iter().all(|r| r["itemId"].as_str().is_some_and(|id| !id.contains('!'))),
+        "带线路后缀的旧事件合并时应归一回播放单元：{records:?}"
+    );
+    assert!(
+        records.iter().any(|r| r["itemId"] == format!("s1:{item}")),
+        "归一后应与播放单元对齐：{records:?}"
+    );
+
+    // 删除播放单元记录：reset 事件与归一后的身份同口径，旧事件要被清掉。
+    let play_text = std::ffi::CString::new(format!("s1:{item}")).unwrap();
+    let removed = ffi_json(crate::ffi::dv_hub_remove_record(hub, play_text.as_ptr()));
+    assert_eq!(removed["ok"], true, "删除失败：{removed}");
+    assert!(hub_records(hub).is_empty(), "删除旧版本遗留记录后列表应为空");
+
+    crate::ffi::dv_hub_free(hub);
 }

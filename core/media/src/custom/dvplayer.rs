@@ -359,7 +359,8 @@ fn request_ref(raw: &str, kind: MediaKind, schema: i64) -> Value {
 }
 
 // `!` 不属于 base64url。线路选择只影响解析，不产生新的收藏或进度键。
-pub(super) fn play_unit(id: &str) -> &str {
+// 播放单元是自定义源进度、收藏、删除与统一观看记录的统一口径（见 ffi::record_watch）。
+pub(crate) fn play_unit(id: &str) -> &str {
     id.split_once('!').map_or(id, |(unit, _)| unit)
 }
 
