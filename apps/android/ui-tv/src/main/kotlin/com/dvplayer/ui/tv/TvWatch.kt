@@ -3,6 +3,7 @@ package com.dvplayer.ui.tv
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,16 +28,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.PlayRecord
@@ -45,6 +56,7 @@ import com.dvplayer.data.TvSourcePrefs
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvSkeleton
 import com.dvplayer.design.DvTheme
+import com.dvplayer.design.DvToasts
 import com.dvplayer.data.runCatchingNoCancellation
 
 /**
@@ -80,6 +92,9 @@ fun TvWatchScreen(
     var favorites by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf(WatchView.CONTINUE) }
+    // 待二次确认的记录：非空时弹删除确认（TvConfirmDialog，初始焦点落「取消」）。
+    var pendingRemove by remember { mutableStateOf<PlayRecord?>(null) }
+    val scope = rememberCoroutineScope()
 
     // 播放页是另一个 Activity，播完回来本页不会重组：监听 ON_RESUME 重拉。
     // 官方读法是 LocalActivity（lint ContextCastToActivity：LocalContext 不应
@@ -104,6 +119,20 @@ fun TvWatchScreen(
         records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
         favorites = runCatchingNoCancellation { repo.favorites() }.getOrNull()?.items.orEmpty()
         loaded = true
+    }
+
+    // 确认删除后走核心的 removeRecord（reset 事件 + 源自身记录，播放单元口径）；
+    // 成功就地从列表摘掉并提示，失败给出原因——删除不能静默无反应。
+    fun confirmRemove(record: PlayRecord) {
+        pendingRemove = null
+        scope.launch {
+            runCatchingNoCancellation { repo.removeRecord(record.itemId) }
+                .onSuccess {
+                    records = records.filterNot { it.itemId == record.itemId }
+                    DvToasts.show("已移除观看记录")
+                }
+                .onFailure { DvToasts.show("删除失败：${it.message ?: "未知错误"}") }
+        }
     }
 
     // 当前源（手动切源）非空时只列该源的记录 / 收藏；id 不在配置里（源被删）
@@ -201,30 +230,88 @@ fun TvWatchScreen(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 items(shown, key = { it.itemId }) { record ->
-                    TvRecordCard(record) { onPlayItem(record.itemId) }
+                    TvRecordCard(record, onPlay = { onPlayItem(record.itemId) }, onRemove = { pendingRemove = record })
                 }
             }
         }
+    }
+
+    pendingRemove?.let { record ->
+        // 删除确认弹层：源管理同款（初始焦点落「取消」）。
+        TvConfirmDialog(
+            title = "移除观看记录",
+            message = "「${recordTitle(record)}」会从记录列表移除；重新播放会再产生新记录。",
+            confirmText = "删除",
+            onConfirm = { confirmRemove(record) },
+            onDismiss = { pendingRemove = null },
+        )
     }
 }
 
 /**
  * 继续观看 / 观看历史的 16:9 卡：横版剧照优先（缺了回退海报），源徽标标出处，
  * 底部进度条 + 剩余时间角标（与首页续播卡同一套语言）。OK 直接进播放
- * （路由约定：记录就是续播，不绕详情页）。
+ * （路由约定：记录就是续播，不绕详情页）；长按 OK（500ms）请求删除，
+ * 与隐私标题长按同一套三态机（[TvLongPressStateMachine]）。
  */
 @Composable
-private fun TvRecordCard(record: PlayRecord, onPlay: () -> Unit) {
+private fun TvRecordCard(record: PlayRecord, onPlay: () -> Unit, onRemove: () -> Unit) {
     val palette = DvTheme.palette
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(10.dp)
+    // 长按删除接线：DOWN 不消费（短按仍走普通点击进播放），触发后消费 UP
+    // 阻止再合成一次点击；失焦 / 移除取消计时。
+    val machine = remember { TvLongPressStateMachine() }
+    var timerJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val currentOnRemove by rememberUpdatedState(onRemove)
+    DisposableEffect(Unit) {
+        onDispose { timerJob?.cancel() }
+    }
     Column(Modifier.fillMaxWidth().tvFocusScale(focused)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .onFocusChanged { focused = it.isFocused }
+                // 显式可聚焦：长按删除要在聚焦卡上收 OK 按键（与源管理行、
+                // 隐私标题长按同一口径——clickable 不保证成为焦点目标）。
+                .focusable()
+                .onFocusChanged { focusState ->
+                    focused = focusState.isFocused
+                    if (!focusState.isFocused) {
+                        timerJob?.cancel()
+                        timerJob = null
+                        machine.handle(TvLongPressEvent.Cancelled)
+                    }
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.key != Key.DirectionCenter && event.key != Key.Enter) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when (event.type) {
+                        KeyEventType.KeyDown -> {
+                            if (machine.state == TvLongPressState.Idle) {
+                                machine.handle(TvLongPressEvent.Pressed)
+                                timerJob?.cancel()
+                                timerJob = scope.launch {
+                                    delay(TvLongPressHoldMs)
+                                    val fired = machine.handle(TvLongPressEvent.Timeout)
+                                    if (fired.trigger) currentOnRemove()
+                                }
+                            }
+                            false
+                        }
+                        KeyEventType.KeyUp -> {
+                            timerJob?.cancel()
+                            timerJob = null
+                            val fired = machine.state == TvLongPressState.Fired
+                            machine.handle(TvLongPressEvent.Released)
+                            fired
+                        }
+                        else -> false
+                    }
+                }
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onPlay)
                 .tvFocusRing(focused, shape),
         ) {
@@ -235,6 +322,23 @@ private fun TvRecordCard(record: PlayRecord, onPlay: () -> Unit) {
                 widthPx = 480,
             )
             SourceBadge(record.sourceId, Modifier.align(Alignment.TopStart).padding(6.dp))
+            // 聚焦时提示长按删除入口（可发现性；与剩余时间角标同款底色语言）。
+            if (focused) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "长按 OK 删除",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
             // 进度条收进 thumbnail 内部底边：圆头细条、左右各内缩 8dp、
             // 底边离下沿 4dp，轨道与填充都按圆角裁切（与首页续播卡同款）。
             // 原先贴底边整幅绘制且不裁切：方角端头探出图片圆角压在边框上，

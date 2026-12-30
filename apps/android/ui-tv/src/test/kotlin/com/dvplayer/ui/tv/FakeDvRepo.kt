@@ -119,6 +119,15 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
         return recordsResult
     }
 
+    /** [removeRecord] 的调用记录（itemId 列表）；[removeError] 非空时先抛（模拟删除失败）。 */
+    val removedRecordIds = mutableListOf<String>()
+    var removeError: Throwable? = null
+
+    override suspend fun removeRecord(itemId: String) {
+        removedRecordIds += itemId
+        removeError?.let { throw it }
+    }
+
     override suspend fun favorites(page: Int, pageSize: Int): Page<MediaItem> {
         gate?.await()
         return favoritesResult

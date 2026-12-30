@@ -17,8 +17,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,11 +30,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.dvplayer.core.MediaItem
@@ -40,10 +50,13 @@ import com.dvplayer.design.DvRadius
 import com.dvplayer.design.DvSkeleton
 import com.dvplayer.design.DvSpace
 import com.dvplayer.design.DvTheme
+import com.dvplayer.design.DvToasts
 import com.dvplayer.design.DvType
 import com.dvplayer.design.LocalDvWindow
 import com.dvplayer.design.TabReserve
+import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.data.DvRepository
+import com.dvplayer.ui.phone.ui.DialogFullscreen
 import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.EmptyHint
 import com.dvplayer.ui.phone.ui.PosterCard
@@ -72,6 +85,9 @@ fun WatchScreen(
     var favorites by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var showFavorites by remember { mutableStateOf(false) }
+    // 待二次确认的记录：非空时弹删除确认（与删源同一套 AlertDialog 惯例）。
+    var pendingRemove by remember { mutableStateOf<PlayRecord?>(null) }
+    val scope = rememberCoroutineScope()
     // 两个页签各自记住滚动位置，来回切换不回到顶部。
     val continueState = rememberLazyGridState()
     val favoritesState = rememberLazyGridState()
@@ -99,6 +115,21 @@ fun WatchScreen(
             .filterNot { repo.isPrivateSource(it.sourceId) }
         loaded = true
     }
+
+    // 确认删除后走核心的 removeRecord（reset 事件 + 源自身记录，播放单元口径）；
+    // 成功就地从列表摘掉并提示，失败给出原因——删除不能静默无反应。
+    fun confirmRemove(record: PlayRecord) {
+        pendingRemove = null
+        scope.launch {
+            runCatchingNoCancellation { repo.removeRecord(record.itemId) }
+                .onSuccess {
+                    records = records.filterNot { it.itemId == record.itemId }
+                    DvToasts.show("已移除观看记录")
+                }
+                .onFailure { DvToasts.show("删除失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = DvSpace.Gutter)) {
             Text(
@@ -195,11 +226,28 @@ fun WatchScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(records, key = { it.itemId }) { record ->
-                        WideCard(
-                            record = record,
-                            onClick = { onPlay(record.itemId, record.parentId, record.title) },
-                            fillWidth = true,
-                        )
+                        Box {
+                            WideCard(
+                                record = record,
+                                onClick = { onPlay(record.itemId, record.parentId, record.title) },
+                                fillWidth = true,
+                            )
+                            // 删除入口：卡片右上角小垃圾桶，点了走二次确认。
+                            // 叠在卡上的独立按钮：不占网格列、不改卡片本身版式；
+                            // 与 macOS 记录页的逐行删除按钮对齐。
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .clickableNoRipple { pendingRemove = record }
+                                    .padding(5.dp)
+                                    .semantics { contentDescription = "删除观看记录" },
+                            ) {
+                                DvGlyph(DvGlyph.Trash, tint = Color.White, sizeDp = 14)
+                            }
+                        }
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(10.dp))
@@ -207,6 +255,36 @@ fun WatchScreen(
                 }
             }
         }
+    }
+
+    pendingRemove?.let { record ->
+        // 删除前二次确认：与删源同一套惯例（surface 容器、danger 色确认按钮）。
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            containerColor = p.surface,
+            title = { Text("移除这条观看记录？", style = DvType.SectionTitle, color = p.text) },
+            text = {
+                Column {
+                    // 弹窗有自己的 window，不处理的话删除确认一出来系统栏就冒回去。
+                    DialogFullscreen()
+                    Text(
+                        "会从这台设备的继续观看和观看历史里移除；重新播放会再产生新记录。",
+                        style = DvType.Caption,
+                        color = p.muted,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRemove(record) }) {
+                    Text("删除", color = p.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemove = null }) {
+                    Text("取消", color = p.muted)
+                }
+            },
+        )
     }
 }
 

@@ -1409,6 +1409,12 @@ open class DvRepository(
         h.setFavorite(itemId, favorite)
     }
 
+    /// 移除一条观看记录：核心写 reset 事件并删源自身记录（播放单元口径）。
+    open suspend fun removeRecord(itemId: String) = withContext(Dispatchers.IO) {
+        val h = ensureHub() ?: throw CoreException("核心未加载")
+        h.removeRecord(itemId)
+    }
+
     open suspend fun setWatched(itemId: String, watched: Boolean) = withContext(Dispatchers.IO) {
         val h = ensureHub() ?: throw CoreException("核心未加载")
         h.setWatched(itemId, watched)
