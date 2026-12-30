@@ -28,11 +28,9 @@ import com.dvplayer.data.UpdatePrefs
 import com.dvplayer.design.DvAccentPreset
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToastHost
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,8 +48,9 @@ import org.robolectric.annotation.GraphicsMode
  * 文案与按钮契约（只有「下载」「取消」，下载中不响应 BACK）。
  *
  * 设置页组合即发更新检查（真实网络）：整类 [blockNetworkFast] 把网络按
- * 死端口接管，检查快速失败、状态确定；[unblockNetwork] 收尾。偏好文件
- * clearTvTestState 不管的播放 / 外观两份在 setUp 里手清，用例各落默认值。
+ * 死端口接管且不还原（理由见 TvTestFixtures 类注释），检查快速失败、
+ * 状态确定。偏好文件 clearTvTestState 不管的播放 / 外观两份在 setUp 里
+ * 手清，用例各落默认值。
  * 色块 / 开关无文本语义：按「可点且无文本」节点的组合序定位（播放区块
  * 两枚开关在前、外观区块七枚色块在后），点击前先滚到底让目标进视口。
  */
@@ -70,10 +69,9 @@ class TvSettingsUiTest : TvScreenTestBase() {
     @Before
     fun setUp() {
         blockNetworkFast()
-        // 更新检查缓存是 JVM 级单例（Robolectric 同配置类共享类加载器）：套件里
-        // 别的用例泄漏到还原窗口之外的真实检查会把结果缓存 TTL 分钟——命中
-        // Available 时点「检查更新」被更新弹层劫持（只开弹层不再检查），「检查
-        // 失败」永远不出现，断网断言失效。先清空，保证本类状态只由断网夹具决定。
+        // 更新检查缓存是 JVM 级单例（Robolectric 同配置类共享类加载器）：
+        // 先前用例的成功检查结果会在 TTL 内被同参数检查复用。先清空，
+        // 保证本类状态只由断网夹具决定。
         UpdateChecker.clearResultCache()
         clearTvTestState(context)
         listOf("dv_playback", "dv_appearance", "dv_update", "dv_tv_keyboard").forEach { name ->
@@ -85,16 +83,6 @@ class TvSettingsUiTest : TvScreenTestBase() {
         discoverPrefs = DiscoverPrefs(context)
         sourcePrefs = TvSourcePrefs(context)
         keyboardPrefs = TvKeyboardPrefs(context)
-    }
-
-    @After
-    fun tearDown() {
-        // 在飞检查协程（组合即发的自动检查走 IO 线程）先收敛再还原代理：
-        // 漏到 unblock 之后会发真实请求，且成功结果进 10 分钟缓存、污染
-        // 同沙箱后续测试类的自动检查。
-        compose.waitForIdle()
-        Thread.sleep(200)
-        unblockNetwork()
     }
 
     private fun renderSettings() {
@@ -502,19 +490,17 @@ class TvSettingsUiTest : TvScreenTestBase() {
                     node.config[SemanticsProperties.Text].any { it.text.startsWith("unavailable") }
             }).fetchSemanticsNodes().isNotEmpty()
         }
-        // 组合自动检查可能命中套件共享的更新缓存（TTL 10 分钟，Robolectric
-        // 同配置类共享类加载器），未必落失败态；手动检查走 force 路径绕过
-        // 缓存，断网夹具下必败。检查未收敛时点击是空操作，重试到失败态出现。
+        // 更新检查在设置页组合时即发（自动检查，IO 线程），断网夹具下必败；
+        // 手动检查走 force 路径绕过缓存，断网下同样必败。先触发一次手动检查，
+        // 随后只等行收敛到「检查失败」、等待期间不再点击——点击会重启检查
+        // （flow 转 Checking），在判定前盖掉已落定的失败态。窗口用显式 30s
+        // 超时：负载下检查收敛可能超出短固定窗口（原 15s 窗口在负载下低估
+        // 检查耗时），造成误报。
         scrollSettingsIntoView("检查更新")
-        val deadline = System.currentTimeMillis() + 15_000
-        var failed = false
-        while (!failed && System.currentTimeMillis() < deadline) {
-            compose.onNodeWithText("检查更新").performClick()
-            settle()
-            failed = compose.onAllNodes(hasText("检查失败")).fetchSemanticsNodes().isNotEmpty()
-            if (!failed) Thread.sleep(100)
+        compose.onNodeWithText("检查更新").performClick()
+        awaitUi(30_000) {
+            compose.onAllNodes(hasText("检查失败")).fetchSemanticsNodes().isNotEmpty()
         }
-        assertTrue("更新检查应在断网下落到失败态", failed)
     }
 
     @Test

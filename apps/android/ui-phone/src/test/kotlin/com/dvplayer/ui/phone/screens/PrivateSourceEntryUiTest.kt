@@ -457,7 +457,11 @@ class PrivateSourceEntryUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("清除").performClick()
         compose.waitUntil(15_000) { repo.latestPrivacyRecord(pw.id)?.hasPassword == false }
-        compose.waitForIdle()
+        // 清除在 IO 线程 save → reload，UI 快照层晚于存储层落定：等状态
+        // 文本翻转再断言，避免负载下快照未重组即查节点。
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("当前状态：无隐私密码").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("当前状态：无隐私密码").assertExists()
         assertEquals(listOf(pw.id, open.id), repo.liveHiddenConfigs.map { it.id })
 

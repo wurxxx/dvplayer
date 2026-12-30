@@ -64,11 +64,6 @@ class TvDiscoverUiTest : TvScreenTestBase() {
         repo = FakeDvRepo(context)
     }
 
-    @org.junit.After
-    fun tearDown() {
-        unblockNetwork()
-    }
-
     private fun render() {
         // store 在构造时读当天缓存——必须在 seedDiscoverCache 之后建。
         store = DiscoverStore(context, repo, feedLoader ?: DiscoverApi::loadFeed)

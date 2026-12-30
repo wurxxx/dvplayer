@@ -13,11 +13,13 @@ import java.util.Locale
  * [blockNetworkFast]（秒败）接管。注意 DiscoverApi 的请求显式走
  * Proxy.NO_PROXY 直连、代理属性拦不住——发现页的应对见 TvDiscoverUiTest
  * 类注释（绕开对外部请求结果的依赖）。
+ *
+ * 代理属性一经设置便不还原：更新检查走 HttpURLConnection 真实网络，
+ * 负载下迟发的检查可能错过还原窗口、漏到真实网络——检查在飞时持有
+ * UpdateChecker 的 monitor，会饿住后续用例的检查，成功结果还会污染
+ * JVM 级缓存。持久断网消除这个窗口。Robolectric 的 android-all jar
+ * 下载发生在测试执行之前，不受影响。
  */
-
-private val NETWORK_KEYS = listOf(
-    "http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort",
-)
 
 private fun setProxy(host: String, port: Int) {
     System.setProperty("http.proxyHost", host)
@@ -28,11 +30,6 @@ private fun setProxy(host: String, port: Int) {
 
 /** 全部 HTTP(S) 指向本机死端口：外部请求立刻失败（快速断网）。 */
 fun blockNetworkFast() = setProxy("127.0.0.1", 1)
-
-/** 还原代理设置（与 [blockNetworkFast] 配对）。 */
-fun unblockNetwork() {
-    NETWORK_KEYS.forEach { System.clearProperty(it) }
-}
 
 /** 发现页当天缓存（DiscoverStore 构造时读；日期是今天且非空即不重抓）。 */
 fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())

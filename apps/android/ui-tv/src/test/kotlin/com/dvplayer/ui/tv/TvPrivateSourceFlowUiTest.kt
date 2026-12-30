@@ -91,9 +91,6 @@ class TvPrivateSourceFlowUiTest : TvScreenTestBase() {
     @After
     fun tearDown() {
         TvInitialIndexCache.clear()
-        compose.waitForIdle()
-        Thread.sleep(150)
-        unblockNetwork()
     }
 
     private fun SemanticsNodeInteraction.clickSemantic() {

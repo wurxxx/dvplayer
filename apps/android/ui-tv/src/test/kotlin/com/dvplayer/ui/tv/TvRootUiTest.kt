@@ -55,16 +55,6 @@ class TvRootUiTest : TvScreenTestBase() {
         blockNetworkFast()
     }
 
-    @org.junit.After
-    fun tearDown() {
-        // 与 TvSettingsUiTest 同款收尾：设置页组合即发更新检查（IO 线程），先
-        // 等它收敛再还原代理——漏到 unblock 之后会发真实请求，结果进
-        // UpdateChecker 的 TTL 缓存，污染同沙箱后续用例。
-        compose.waitForIdle()
-        Thread.sleep(200)
-        unblockNetwork()
-    }
-
     private fun renderRoot(
         seed: (FakeDvRepo, TvSourcePrefs) -> Unit = { repo, _ -> repo.makeReady() },
         onOpenDetail: (String) -> Unit = {},

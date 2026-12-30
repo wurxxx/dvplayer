@@ -42,11 +42,6 @@ class TvLiveUiTest : TvScreenTestBase() {
         blockNetworkFast()
     }
 
-    @org.junit.After
-    fun tearDown() {
-        unblockNetwork()
-    }
-
     private fun renderRoot() {
         val repo = FakeDvRepo(context)
         val sourcePrefs = TvSourcePrefs(context)

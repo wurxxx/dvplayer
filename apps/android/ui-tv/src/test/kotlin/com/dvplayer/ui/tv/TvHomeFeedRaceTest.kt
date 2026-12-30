@@ -7,7 +7,6 @@ import com.dvplayer.core.PlayRecord
 import com.dvplayer.data.HomeFeed
 import com.dvplayer.data.TvSourcePrefs
 import com.dvplayer.design.DvTheme
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -42,11 +41,6 @@ class TvHomeFeedRaceTest : TvScreenTestBase() {
     fun setUp() {
         clearTvTestState(context)
         blockNetworkFast()
-    }
-
-    @After
-    fun tearDown() {
-        unblockNetwork()
     }
 
     private fun playRecord(itemId: String, title: String, sourceId: String) = PlayRecord(
