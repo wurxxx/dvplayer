@@ -466,4 +466,10 @@ data class TvPlaybackState(
     val videoAspect: Float? = null,
     /** 起播 15s 后内核仍没有真实出视频（黑屏看门狗），界面要解释原因；画面后到会撤回。 */
     val noVideo: Boolean = false,
+    /**
+     * 内核回报的实际解码方式（true=硬解 / false=软解；null=还没回报，解码器未起
+     * 或视频链重建中）。规格行解码 chip 优先跟它：运行期硬解失败落软解
+     * （mpv auto-safe / Media3 解码器回退）时指示要跟上，不能挂着硬解。
+     */
+    val hardwareDecode: Boolean? = null,
 )

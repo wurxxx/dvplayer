@@ -757,6 +757,9 @@ private fun ReadyPlayback(
     // Media3 失败回退 mpv 的计数：起播 / 解码出错时递增，会话按 mpv 重建一次
     // （手机侧 PlaybackController.recovery 同口径，只 Media3 → mpv，不循环）。
     var engineFallback by remember(load.play.url) { mutableIntStateOf(0) }
+    // 回退时的 Media3 失败原因（摘要进降级说明，让用户看到 Media3 为何失败）；
+    // 与 engineFallback 同键，换片源归零。
+    var media3FallbackReason by remember(load.play.url) { mutableStateOf<String?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     // 运行期 10-bit 回退（改用 mpv embed / 切 Media3）需要的本地状态：按片源 / 手动
     // 切核归零——手动切核会带新的 resumeMs / handoff（见 onSwitchKernel），本地旧值
@@ -832,6 +835,11 @@ private fun ReadyPlayback(
     val actualEngineId = if (autoEngineFallback) EngineId.MEDIA3 else requestedEngineId
     val routeSoft = actualEngineId == EngineId.MPV && requestedRouteSoft
     val softDecode = actualEngineId == EngineId.MPV && (softRetry > 0 || routeSoft)
+    // 运行期硬解失败落软解（mpv auto-safe / Media3 解码器回退）：说明行补一句，
+    // 不再静默；会话重建（换片源 / 软解重建 / 引擎回退 / 切核）时归零。
+    var runtimeSoftFallback by remember(
+        load.play.url, softRetry, engineFallback, actualEngineId,
+    ) { mutableStateOf(false) }
     val embed = actualEngineId == EngineId.MPV && !softDecode &&
         (requestedEmbed || fallbackToEmbed || mpvEmbedFallback)
     val autoRenderNote = when {
@@ -923,11 +931,21 @@ private fun ReadyPlayback(
             // 切到 Media3 时 mpv 的 stall 软解兜底不适用（软解重建只救 mpv）。
             onStallFallback = if (actualEngineId == EngineId.MPV) onStallFallback else null,
             // Media3 失败回退 mpv 只在「自动 / 路由选的 Media3 且首次失败」时触发；
-            // 用户手动切到 Media3 后失败不循环回退（保留用户选择）。
+            // 用户手动切到 Media3 后失败不循环回退（保留用户选择）。失败原因
+            // 记下来摘要进降级说明。
             onEngineFallback = if (media3AutoFallbackArmed) {
-                { mainHandler.post { engineFallback++ } }
+                { reason ->
+                    mainHandler.post {
+                        engineFallback++
+                        media3FallbackReason = reason
+                    }
+                }
             } else {
                 null
+            },
+            // 运行期硬解失败落软解（auto-safe / 解码器回退）：说明行补一句。
+            onRuntimeSoftFallback = {
+                mainHandler.post { runtimeSoftFallback = true }
             },
             // MPV GL 起播后才发现 >8-bit（片源元数据缺位深 / 直链）：自动切回
             // Media3 硬解或改用 embed 直出，并从当前位置 + 偏好续播。先等旧会话
@@ -1164,10 +1182,13 @@ private fun ReadyPlayback(
         load,
         state.outputVideo,
         state.outputAudio,
+        state.hardwareDecode,
         actualEngineId,
         ui.softwareDecode,
         softRetry,
         engineFallback,
+        media3FallbackReason,
+        runtimeSoftFallback,
         embed,
         autoRenderNote,
         renderNote,
@@ -1175,9 +1196,14 @@ private fun ReadyPlayback(
         val v = load.info?.video
         TvSpec(
             kernel = if (actualEngineId == EngineId.MPV) "MPV" else "Media3",
-            // 解码方式显实际生效值：软解兜底重建 / 设置面板热切都同步到
-            // ui.softwareDecode；embed / GL 等路由细节不进 chips。
-            decode = if (ui.softwareDecode) "软解" else "硬解",
+            // 解码方式显实际生效值：优先内核回报（运行期硬解失败落软解时指示
+            // 跟着变），内核还没回报（解码器未起 / 视频链重建中）退回路由 /
+            // 软解重建 / 热切状态；embed / GL 等路由细节不进 chips。
+            decode = when (state.hardwareDecode) {
+                true -> "硬解"
+                false -> "软解"
+                null -> if (ui.softwareDecode) "软解" else "硬解"
+            },
             container = load.container,
             resolution = if (v?.width != null && v?.height != null) "${v.width}×${v.height}" else null,
             frameRate = v?.frameRate?.takeIf { it > 0 }?.let(::fpsLabel),
@@ -1187,11 +1213,16 @@ private fun ReadyPlayback(
                 ?: if (v?.dolbyVision == true && !embed) "Dolby Vision" else null,
             degradation = listOfNotNull(
                 load.kernelDegradation,
-                if (engineFallback > 0) "Media3 失败 → 回退 mpv" else null,
+                if (engineFallback > 0) {
+                    val reason = summarizeErrorReason(media3FallbackReason)
+                    if (reason != null) "Media3 失败 → 回退 mpv（$reason）"
+                    else "Media3 失败 → 回退 mpv"
+                } else null,
             ).joinToString(" · ").ifBlank { null },
             note = listOfNotNull(
                 load.kernelNote,
                 if (softRetry > 0) "正在以软件解码重试…" else null,
+                if (runtimeSoftFallback) "硬解不可用 → 已回退软解" else null,
                 autoRenderNote,
                 renderNote,
             ).distinct().joinToString(" · ").ifBlank { null },
@@ -1322,7 +1353,7 @@ private fun ReadyPlayback(
             },
             // embed 直出（vo=mediacodec_embed）不渲染字幕 / OSD，面板顶部如实提示。
             subtitleNote = if (embed) {
-                "embed 直出不渲染字幕；可在设置里切换解码方式（GL / 硬解）后重播"
+                "embed 直出不渲染字幕；可在设置里把解码方式切到 Media3 后重播"
             } else {
                 null
             },
@@ -1663,6 +1694,18 @@ private fun playbackSettings(
     )
 }
 
+/**
+ * Media3 失败原因摘要（回退降级说明用，让用户看到 Media3 为何失败）：取首个
+ * 非空行并截断；完整文本已在 logcat 的「播放失败」日志里。消息为空返回 null
+ * （降级说明落通用文案）。
+ */
+internal fun summarizeErrorReason(message: String?, maxChars: Int = 80): String? {
+    val text = message?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        ?: return null
+    return if (firstLine.length <= maxChars) firstLine else firstLine.take(maxChars) + "…"
+}
+
 /** 打点包装：一段取数 / 探测的结果 + 耗时毫秒（起播链路汇总打点用）。 */
 private data class Timed<T>(val value: T, val ms: Long)
 
@@ -1854,18 +1897,27 @@ private suspend fun load(
                 preference = preference,
                 hdr10PlusToMedia3 = prefs.hdr10PlusToMedia3 && prefs.hdrPassthrough,
             )
-            // ClearKey CENC 依赖 mpv 的 lavf 解封装选项，固定走 mpv。
-            val engineId = if (!play.decryptionKey.isNullOrEmpty() || !play.audioUrl.isNullOrEmpty()) {
-                EngineId.MPV
-            } else {
-                routeDecision.engine
+            // ClearKey CENC 依赖 mpv 的 lavf 解封装选项，音频直链 Media3 不走：
+            // 这两种源无论解码方式选什么都固定走 mpv。
+            val forcedMpvReason = when {
+                !play.decryptionKey.isNullOrEmpty() -> "加密源需 mpv 解码"
+                !play.audioUrl.isNullOrEmpty() -> "音频直链仅 mpv 支持"
+                else -> null
+            }
+            val engineId = if (forcedMpvReason != null) EngineId.MPV else routeDecision.engine
+            // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
+            // 引擎被加密 / 音频直链钉在 mpv、而路由判的是 Media3 时，原 note
+            // （如「手动：Media3 硬解」）与实际引擎不符，改写覆盖原因。
+            val kernelNote = when {
+                engineId == EngineId.MPV && routeDecision.engine == EngineId.MEDIA3 -> forcedMpvReason
+                else -> routeDecision.note
             }
             Log.i(
                 TAG,
                 "TV 路由：pref=$preference engine=$engineId（dvProfile=$dvForRoute，" +
                     "codec=${info?.video?.codec}，matroska=$matroska，cues=${media3Seekable}，" +
                     "subs=$hasSubtitles，hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
-                    "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${routeDecision.note}",
+                    "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${kernelNote}",
             )
             // 起播链路汇总打点：各阶段耗时 + 总耗时（与手机侧同一条日志的口径）。
             Log.i(
@@ -1876,8 +1928,6 @@ private suspend fun load(
                     "dv=${dvForRoute ?: "无"}(${dvT.ms}) matroska=${probeT.ms} " +
                     "hdr=${hdrT.ms} gles=${glesT.ms} hw=${hwT.ms}",
             )
-            // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
-            val kernelNote = routeDecision.note
             val kernelDegradation = routeDecision.degradation
             val decodeMode = routeDecision.mode?.label
 

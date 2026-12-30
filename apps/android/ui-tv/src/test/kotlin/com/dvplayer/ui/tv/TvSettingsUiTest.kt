@@ -361,6 +361,27 @@ class TvSettingsUiTest : TvScreenTestBase() {
     }
 
     @Test
+    fun `decode preference picker offers three tiers and updates the pref`() {
+        renderSettings()
+        scrollSettingsIntoView("解码方式")
+        compose.onNodeWithText("解码方式").performClick()
+        // 弹层只有三档：旧 mpv 子档（embed / GL / 软解）不再是选项。
+        compose.onNodeWithText("mpv 硬解（embed）").assertDoesNotExist()
+        compose.onNodeWithText("mpv 硬解（GL）").assertDoesNotExist()
+        compose.onNodeWithText("mpv 软解").assertDoesNotExist()
+        compose.onNodeWithText("mpv").performClick()
+        settle()
+        assertEquals("MPV", playback.decodePreference)
+        // 弹层收起，行值跟上。
+        compose.onNodeWithText("mpv").assertExists()
+        // 再开弹层选 Media3：三档都可切。
+        compose.onNodeWithText("解码方式").performClick()
+        compose.onNodeWithText("Media3").performClick()
+        settle()
+        assertEquals("MEDIA3", playback.decodePreference)
+    }
+
+    @Test
     fun `switch controls flip the playback prefs`() {
         renderSettings()
         // 组合序：无文本可点节点先是媒体源区块「跨源搜索聚合」尾随开关，

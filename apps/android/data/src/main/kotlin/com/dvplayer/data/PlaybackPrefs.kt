@@ -64,7 +64,19 @@ class PlaybackPrefs(context: Context) {
         const val DEFAULT_DECODE_PREFERENCE = "AUTO"
 
         /** 解码方式合法值（与 `com.dvplayer.player.DecodePreference` 枚举名一致）。 */
-        val DecodePreferences = listOf("AUTO", "MPV_EMBED", "MEDIA3", "MPV_GL", "MPV_SOFT")
+        val DecodePreferences = listOf("AUTO", "MPV", "MEDIA3")
+
+        /**
+         * 旧解码方式值迁移：五档（AUTO / MPV_EMBED / MEDIA3 / MPV_GL / MPV_SOFT）
+         * 已收敛为三档（AUTO / MPV / MEDIA3）。mpv 子档（embed / GL / 软解）一律
+         * 归到 `MPV`——embed / GL / 软解在 mpv 内按设备能力自动切换，用户的「要
+         * mpv」意图保留；`MEDIA3` 意图原样保留；其余非法值回默认 AUTO。
+         */
+        fun migrateDecodePreference(name: String?): String = when (name) {
+            "MPV", "MEDIA3" -> name
+            "MPV_EMBED", "MPV_GL", "MPV_SOFT" -> "MPV"
+            else -> DEFAULT_DECODE_PREFERENCE
+        }
 
         val BufferOptions = listOf(256, 512, 1024, 2048, 4096)
 
@@ -126,13 +138,22 @@ class PlaybackPrefs(context: Context) {
         private set
 
     /**
-     * 解码方式（[com.dvplayer.player.DecodePreference] 枚举名：AUTO / MPV_EMBED /
-     * MEDIA3 / MPV_GL / MPV_SOFT）。改动下一次播放会话生效。
+     * 解码方式（[com.dvplayer.player.DecodePreference] 枚举名：AUTO / MPV /
+     * MEDIA3；旧五档值按 [migrateDecodePreference] 迁移）。改动下一次播放会话生效。
      */
     var decodePreference by mutableStateOf(
-        sp.getString(KEY_DECODE_PREFERENCE, DEFAULT_DECODE_PREFERENCE) ?: DEFAULT_DECODE_PREFERENCE,
+        migrateDecodePreference(sp.getString(KEY_DECODE_PREFERENCE, DEFAULT_DECODE_PREFERENCE)),
     )
         private set
+
+    init {
+        // 旧五档值读到即迁移写回：存储收敛到新枚举名，后续读取不再重复迁移。
+        val stored = sp.getString(KEY_DECODE_PREFERENCE, null)
+        val migrated = migrateDecodePreference(stored)
+        if (stored != null && stored != migrated) {
+            sp.edit().putString(KEY_DECODE_PREFERENCE, migrated).apply()
+        }
+    }
 
     fun chooseBuffer(mb: Int) {
         val value = mb.coerceIn(128, 8192)
@@ -172,7 +193,8 @@ class PlaybackPrefs(context: Context) {
     }
 
     fun chooseDecodePreference(name: String) {
-        val normalized = name.takeIf { it in DecodePreferences } ?: DEFAULT_DECODE_PREFERENCE
+        // 旧五档值同样按迁移映射收敛（白名单外的非法值落回默认 AUTO）。
+        val normalized = migrateDecodePreference(name)
         decodePreference = normalized
         sp.edit().putString(KEY_DECODE_PREFERENCE, normalized).apply()
     }

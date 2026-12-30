@@ -36,12 +36,15 @@ package com.dvplayer.player
  *
  * 手动选择（设置页「解码方式」）：
  * - [DecodePreference.AUTO]：按上面规则自动。
- * - [DecodePreference.MPV_EMBED]：一律 mpv 硬解直出（embed）；Media3 的 DV 直出 / 字幕
- *   也放弃，由用户显式承担。
+ * - [DecodePreference.MPV]：一律 mpv；embed / GL / 软解在 mpv 内按设备能力自动
+ *   切换（与 AUTO 同口径：embed 闸门 `hdrEnabled && !glEs3`、硬解可用性、软解
+ *   兜底）。Media3 的 DV 直出 / 字幕也放弃，由用户显式承担。
  * - [DecodePreference.MEDIA3]：非原盘、无代理、且 Media3 能可靠 seek 的片源一律
  *   Media3（含 MKV）；原盘 / 代理 / 缺索引的 MKV 退回 mpv 并写明原因。
- * - [DecodePreference.MPV_GL]：一律 mpv GL（libmpv 渲染 API，硬解优先）。
- * - [DecodePreference.MPV_SOFT]：一律 mpv 软解（`hwdec=no`）。
+ *
+ * 旧的五档（AUTO / MPV_EMBED / MEDIA3 / MPV_GL / MPV_SOFT）已收敛为三档：mpv 的
+ * embed / GL / 软解子档不再是用户选项，旧值迁移见 data 模块
+ * `PlaybackPrefs.migrateDecodePreference` 与 [DecodePreference.fromName]。
  */
 object TvRoutePolicy {
 
@@ -89,7 +92,7 @@ object TvRoutePolicy {
         val engine: EngineId,
         /**
          * mpv 会话是否用 vo=mediacodec_embed（仅 engine=MPV 时有意义）。
-         * 自动与手动（[DecodePreference.MPV_EMBED]）都会按设备能力置位。
+         * 自动与手动（[DecodePreference.MPV]）都按设备能力置位。
          */
         val mpvEmbed: Boolean = false,
         /** mpv 会话是否强制软解（仅 engine=MPV 时有意义）。 */
@@ -126,37 +129,20 @@ object TvRoutePolicy {
         // 「未知」：不武断软解，按硬解起播；软解只在明确探测到没有该编码硬解时兜底。
         val hwKnown = device.hardwareDecoders.isNotEmpty() && codec != null
         val hasHw = hwKnown && codec!!.name in device.hardwareDecoders
-        // 自动路由的 embed 闸门：设备支持 GL ES 3.0 时走 GL 渲染（libplacebo 色彩
+        // 路由的 embed 闸门：设备支持 GL ES 3.0 时走 GL 渲染（libplacebo 色彩
         // 管理 / tone mapping），embed 直出没有色彩管理、DV / HDR 偏色，只在
-        // 不支持 GL3 的设备（老盒子 GL 链路会崩）上才用。手动档不受此闸门限制
-        // （用户显式选 embed 由用户承担）。
+        // 不支持 GL3 的设备（老盒子 GL 链路会崩）上才用。手动 MPV 档复用同一
+        // 闸门（embed / GL 按设备能力自动切换，不再是用户选项）。
         val autoAllowEmbed = hdrEnabled && !device.glEs3
         // ---- 手动解码方式优先（用户显式选择） ----
         when (preference) {
-            DecodePreference.MPV_SOFT -> return Decision(
-                EngineId.MPV, mpvEmbed = false, forceSoftDecode = true,
-                mode = DecodeMode.MPV_SOFT, note = "手动：mpv 软解",
-            )
-            DecodePreference.MPV_GL -> {
-                // 只走 GL（不 embed）；DV P5 / 没硬解时降软解，note 跟实际模式一致。
-                val d = mpvDecision(
-                    device, dvProfile, videoCodec = videoCodec, note = null, allowEmbed = false,
-                )
-                return d.copy(
-                    note = if (d.mode == DecodeMode.MPV_SOFT) {
-                        "手动：mpv 软解" + softReasonSuffix(dvProfile, device, codec)
-                    } else {
-                        "手动：mpv 硬解（GL）"
-                    },
-                )
-            }
-            DecodePreference.MPV_EMBED -> {
-                // 用户显式要 mpv 硬解直出：优先 mpv embed；HDR 直出关闭时 embed 不能
-                // tone-map 到 SDR，退回 GL。DV P5 满足 embed 硬解条件时同样走 embed，
-                // 不满足条件的 P5 / 缺硬解落软解（note 写清原因）。
+            DecodePreference.MPV -> {
+                // 手动 MPV：引擎定 mpv；embed / GL / 软解按设备能力自动切换
+                // （与 AUTO 同口径：embed 闸门 autoAllowEmbed、硬解可用性、
+                // 软解兜底；DV P5 满足 embed 硬解条件时同样走 embed）。
                 val d = mpvDecision(
                     device, dvProfile, videoCodec = videoCodec, note = null,
-                    allowEmbed = hdrEnabled,
+                    allowEmbed = autoAllowEmbed,
                 )
                 return d.copy(
                     note = when (d.mode) {
@@ -395,10 +381,8 @@ object TvRoutePolicy {
      * 「解码方式」行右侧的当前值（设置页）：枚举名 → 中文标签。
      */
     fun decodePreferenceLabel(name: String): String = when (name) {
-        "MPV_EMBED" -> "mpv 硬解（embed）"
-        "MEDIA3" -> "Media3 硬解"
-        "MPV_GL" -> "mpv 硬解（GL）"
-        "MPV_SOFT" -> "mpv 软解"
+        "MPV" -> "mpv"
+        "MEDIA3" -> "Media3"
         else -> "自动"
     }
 }
@@ -406,15 +390,22 @@ object TvRoutePolicy {
 /** 用户设置里的「解码方式」（TV 设置页）。默认 [AUTO]。 */
 enum class DecodePreference(val label: String) {
     AUTO("自动（按设备能力）"),
-    MPV_EMBED("mpv 硬解（embed 直出）"),
+    MPV("mpv（硬解 / 软解按设备能力自动切换）"),
     MEDIA3("Media3 硬解"),
-    MPV_GL("mpv 硬解（GL 渲染）"),
-    MPV_SOFT("mpv 软解"),
     ;
 
     companion object {
-        fun fromName(name: String?): DecodePreference =
-            entries.firstOrNull { it.name == name } ?: AUTO
+        /**
+         * 持久化名 → 枚举。旧五档的 mpv 子档（MPV_EMBED / MPV_GL / MPV_SOFT）
+         * 已收敛：一律按 [MPV] 处理（embed / GL / 软解在 mpv 内按设备能力自动
+         * 切换）；MEDIA3 意图原样保留；未知值回 [AUTO]。
+         */
+        fun fromName(name: String?): DecodePreference = when (name) {
+            "MPV" -> MPV
+            "MEDIA3" -> MEDIA3
+            "MPV_EMBED", "MPV_GL", "MPV_SOFT" -> MPV
+            else -> AUTO
+        }
     }
 }
 

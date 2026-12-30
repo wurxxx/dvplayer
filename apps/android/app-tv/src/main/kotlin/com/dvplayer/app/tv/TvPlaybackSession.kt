@@ -17,6 +17,7 @@ import com.dvplayer.player.AudioOutputProbe
 import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.DiscMenuGate
 import com.dvplayer.player.DiscTitle
+import com.dvplayer.player.DecodeIndicator
 import com.dvplayer.player.EngineId
 import com.dvplayer.player.GlesProbe
 import com.dvplayer.player.PlaybackMemory
@@ -65,8 +66,18 @@ class TvPlaybackSession(
     private val allowSelfSigned: Boolean,
     /** 起播 stall 一次性回调：播放页据此重建会话切软解；null 表示不挂兜底。 */
     private val onStallFallback: (() -> Unit)? = null,
-    /** Media3 播放失败时一次性回调：播放页据此改用 mpv 重建会话；null 表示不回退。 */
-    private val onEngineFallback: (() -> Unit)? = null,
+    /**
+     * Media3 播放失败时一次性回调：播放页据此改用 mpv 重建会话；null 表示不回退。
+     * 参数是失败原因（[PlayerEvent.Error.message]），播放页把它摘要进降级说明，
+     * 让用户看到 Media3 为何失败。
+     */
+    private val onEngineFallback: ((String?) -> Unit)? = null,
+    /**
+     * 运行期硬解失败落软解的一次性回调（mpv auto-safe / Media3 解码器回退，
+     * 判据见 [runtimeSoftFallbackDue]）：播放页据此给说明行补一句，避免静默；
+     * null 表示不通知。
+     */
+    private val onRuntimeSoftFallback: (() -> Unit)? = null,
     /**
      * GL ES 2.x 设备上 mpv GL 硬解遇到 >8-bit 视频（Mali-450 无法导入
      * AFBC / nv12_10，画面纯黑）时的一次性回调：参数是当前播放位置和
@@ -123,6 +134,9 @@ class TvPlaybackSession(
     private val glEs3Device: Boolean by lazy { GlesProbe.supportsGlEs3(appContext) }
     @Volatile private var mpvRenderCheckAtMs = 0L
     @Volatile private var mpvRenderFallbackFired = false
+
+    /** 运行期硬解失败落软解的说明只通知一次（每会话）。 */
+    @Volatile private var runtimeSoftFallbackNotified = false
 
     /** 最近一次 attach 的 Surface / 尺寸：embed 首帧未出且 Surface 曾被 detach 时重挂。 */
     @Volatile private var attachedSurface: android.view.Surface? = null
@@ -342,6 +356,33 @@ class TvPlaybackSession(
                 "bitDepth=${video?.bitDepth}），触发回退",
         )
         callback(lastPositionMs, handoffSnapshot())
+    }
+
+    /**
+     * 解码指示跟随实际解码状态（与手机端规格行同口径）：mpv auto-safe /
+     * Media3 解码器回退可能中途把硬解切成软解，指示必须跟上，否则解码 chip
+     * 还挂着硬解；读不到（解码器没起 / 视频链重建中）保持上一个值，避免闪没。
+     * 「硬解 → 软解」跳变且不是己方主动切的软解（软解兜底重建 / 面板热切各有
+     * 说明）时，按运行期硬解失败落软解处理，一次性通知播放页补说明
+     * （判据见 [runtimeSoftFallbackDue]）。
+     */
+    private fun refreshDecodeIndicator() {
+        val observed = engine.hardwareDecode()
+        val previous = _state.value.hardwareDecode
+        val next = DecodeIndicator.updated(previous, observed)
+        if (next != previous) {
+            Log.i(TAG, "解码指示更新：${if (next == true) "HW" else "SW"}")
+            _state.value = _state.value.copy(hardwareDecode = next)
+        }
+        val forcedSoft = forceSoftDecode ||
+            (engine as? MpvPlayer)?.forceSoftDecode == true
+        if (!runtimeSoftFallbackNotified &&
+            runtimeSoftFallbackDue(previous, observed, forcedSoft)
+        ) {
+            runtimeSoftFallbackNotified = true
+            Log.i(TAG, "运行期硬解失败落软解：通知播放页补说明")
+            onRuntimeSoftFallback?.invoke()
+        }
     }
 
     /**
@@ -1210,6 +1251,7 @@ class TvPlaybackSession(
                 // 音轨参数就绪才会变，按 1s 节流补到界面状态。
                 refreshOutput(force = false)
                 maybeFallbackMpvRender()
+                refreshDecodeIndicator()
             }
 
             is PlayerEvent.Tracks -> {
@@ -1330,9 +1372,10 @@ class TvPlaybackSession(
                 if (fallback != null && !closed) {
                     // 跨内核兜底只做一次（Media3 → mpv）：DV 直出 / HDR10+ 路由到
                     // Media3 后平台解码器起不来时，mpv 至少还能按自己的链路播
-                    // （DV 走 RPU 注入 + SDR tone-map）。
+                    // （DV 走 RPU 注入 + SDR tone-map）。失败原因一并给播放页，
+                    // 摘要进降级说明（完整文本只在这里的日志里）。
                     Log.i(TAG, "Media3 播放失败，回退 mpv 重试")
-                    fallback()
+                    fallback(event.message)
                     return
                 }
                 if (_error.value == null) {

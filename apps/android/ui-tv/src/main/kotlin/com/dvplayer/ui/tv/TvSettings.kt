@@ -587,7 +587,9 @@ fun TvSettingsScreen(
                         pickerFocus.remember(TvPickerFocus.DECODE)
                         picker = TvPickerState(
                             title = "解码方式",
-                            subtitle = "自动按设备能力与片源容器选引擎；手动选项覆盖自动判断，改完下一次播放生效。",
+                            subtitle = "自动按设备能力与片源容器选引擎；mpv 固定 mpv" +
+                                "（硬解 / 软解按设备能力自动切换）；Media3 固定 Media3" +
+                                "（原盘 / 代理 / 无索引 MKV 退回 mpv）；改完下一次播放生效。",
                             options = options.map { decodePreferenceLabel(it) },
                             selected = options.indexOf(playback.decodePreference),
                             onPick = { picker = null; playback.chooseDecodePreference(options[it]) },
@@ -941,10 +943,8 @@ fun TvSettingsScreen(
 
 /** 「解码方式」行右侧 / 弹层的展示标签（与 `TvRoutePolicy.DecodePreference` 对齐）。 */
 private fun decodePreferenceLabel(name: String): String = when (name) {
-    "MPV_EMBED" -> "mpv 硬解（embed）"
-    "MEDIA3" -> "Media3 硬解"
-    "MPV_GL" -> "mpv 硬解（GL）"
-    "MPV_SOFT" -> "mpv 软解"
+    "MPV" -> "mpv"
+    "MEDIA3" -> "Media3"
     else -> "自动"
 }
 

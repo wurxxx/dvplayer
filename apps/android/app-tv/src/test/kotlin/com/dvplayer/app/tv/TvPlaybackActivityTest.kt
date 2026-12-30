@@ -621,4 +621,36 @@ class TvPlaybackActivityTest {
         assertNull(matchedTrack(tracks, null))
         assertNull(matchedTrack(emptyList(), identity))
     }
+
+    // ------------------------------------------------------------ summarizeErrorReason
+
+    @Test
+    fun `summarizeErrorReason 空消息返回 null`() {
+        assertNull(summarizeErrorReason(null))
+        assertNull(summarizeErrorReason(""))
+        assertNull(summarizeErrorReason("   \n  "))
+    }
+
+    @Test
+    fun `summarizeErrorReason 多行消息取首个非空行`() {
+        assertEquals(
+            "解码器初始化失败",
+            summarizeErrorReason("\n解码器初始化失败\nandroid.media.MediaCodec..."),
+        )
+    }
+
+    @Test
+    fun `summarizeErrorReason 超长截断加省略号`() {
+        val long = "x".repeat(200)
+        val summary = summarizeErrorReason(long)
+        assertEquals(81, summary?.length)
+        assertTrue(summary!!.endsWith("…"))
+        assertEquals("x".repeat(80), summary.take(80))
+    }
+
+    @Test
+    fun `summarizeErrorReason 上限可配且短消息原样`() {
+        assertEquals("短消息", summarizeErrorReason("短消息"))
+        assertEquals("ab…", summarizeErrorReason("abcdef", maxChars = 2))
+    }
 }

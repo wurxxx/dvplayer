@@ -99,4 +99,50 @@ class PlaybackPrefsTest {
         assertEquals("无限制", PlaybackPrefs.cacheLabel(0))
         assertEquals("无限制", PlaybackPrefs.cacheLabel(-3))
     }
+
+    @Test
+    fun `decode preference defaults to auto and round-trips`() {
+        assertEquals("AUTO", PlaybackPrefs(context).decodePreference)
+        PlaybackPrefs(context).chooseDecodePreference("MPV")
+        assertEquals("MPV", PlaybackPrefs(context).decodePreference)
+        PlaybackPrefs(context).chooseDecodePreference("MEDIA3")
+        assertEquals("MEDIA3", PlaybackPrefs(context).decodePreference)
+        // 白名单外的值落回默认档。
+        PlaybackPrefs(context).chooseDecodePreference("bogus")
+        assertEquals("AUTO", PlaybackPrefs(context).decodePreference)
+    }
+
+    @Test
+    fun `legacy five-tier decode preferences migrate to three tiers`() {
+        val sp = context.getSharedPreferences("dv_playback", Context.MODE_PRIVATE)
+        // 旧 mpv 子档（embed / GL / 软解）都归到 MPV：硬解 / 软解按设备能力自动切换。
+        for (legacy in listOf("MPV_EMBED", "MPV_GL", "MPV_SOFT")) {
+            sp.edit().putString("decode_preference", legacy).commit()
+            assertEquals("MPV", PlaybackPrefs(context).decodePreference)
+            // 读到即迁移写回：存储收敛到新枚举名。
+            assertEquals("MPV", sp.getString("decode_preference", null))
+        }
+        // Media3 与 AUTO 意图原样保留。
+        sp.edit().putString("decode_preference", "MEDIA3").commit()
+        assertEquals("MEDIA3", PlaybackPrefs(context).decodePreference)
+        assertEquals("MEDIA3", sp.getString("decode_preference", null))
+        sp.edit().putString("decode_preference", "AUTO").commit()
+        assertEquals("AUTO", PlaybackPrefs(context).decodePreference)
+        // 非法值回默认 AUTO。
+        sp.edit().putString("decode_preference", "bogus").commit()
+        assertEquals("AUTO", PlaybackPrefs(context).decodePreference)
+        assertEquals("AUTO", sp.getString("decode_preference", null))
+    }
+
+    @Test
+    fun `migrate decode preference is pure`() {
+        assertEquals("MPV", PlaybackPrefs.migrateDecodePreference("MPV_EMBED"))
+        assertEquals("MPV", PlaybackPrefs.migrateDecodePreference("MPV_GL"))
+        assertEquals("MPV", PlaybackPrefs.migrateDecodePreference("MPV_SOFT"))
+        assertEquals("MPV", PlaybackPrefs.migrateDecodePreference("MPV"))
+        assertEquals("MEDIA3", PlaybackPrefs.migrateDecodePreference("MEDIA3"))
+        assertEquals("AUTO", PlaybackPrefs.migrateDecodePreference("AUTO"))
+        assertEquals("AUTO", PlaybackPrefs.migrateDecodePreference(null))
+        assertEquals("AUTO", PlaybackPrefs.migrateDecodePreference("bogus"))
+    }
 }

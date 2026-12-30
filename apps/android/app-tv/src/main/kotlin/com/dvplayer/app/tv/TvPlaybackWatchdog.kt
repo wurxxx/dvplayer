@@ -74,6 +74,19 @@ internal class StallFallbackGate {
 }
 
 /**
+ * 运行期硬解失败落软解的判据（单测钉住）：只在「硬解 → 软解」跳变时通知播放页
+ * 补说明——此前回报过硬解（previous=true）、现在回报软解（observed=false），且
+ * 不是己方主动切的软解（forcedSoft：软解兜底重建会话 / 用户面板热切，两者各有
+ * 自己的说明，不重复报）。previous 为 null（没回报过硬解，如起播即软解）不触发：
+ * 那种情况路由阶段已有说明。observed 为 null（读不到）同样不触发。
+ */
+internal fun runtimeSoftFallbackDue(
+    previous: Boolean?,
+    observed: Boolean?,
+    forcedSoft: Boolean,
+): Boolean = previous == true && observed == false && !forcedSoft
+
+/**
  * 黑屏看门狗判定（单测钉住）。三条同时成立才算 noVideo：
  *
  * 1. 没有播放错误——错误走错误层（有重试入口），不叠黑屏解释层；

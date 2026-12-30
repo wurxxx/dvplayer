@@ -95,4 +95,33 @@ class TvPlaybackWatchdogTest {
         )
         assertFalse("画面后出必须撤回解释层", noVideo)
     }
+
+    @Test
+    fun `硬解到软解的跳变触发运行期软解说明`() {
+        // auto-safe / Media3 解码器回退把硬解切成软解：要通知播放页补说明。
+        assertTrue(runtimeSoftFallbackDue(previous = true, observed = false, forcedSoft = false))
+    }
+
+    @Test
+    fun `没回报过硬解或读不到都不触发`() {
+        // 起播即软解（路由阶段已有说明）/ 解码器未起或视频链重建中（读不到）：
+        // 不重复报、不闪报。
+        assertFalse(runtimeSoftFallbackDue(previous = null, observed = false, forcedSoft = false))
+        assertFalse(runtimeSoftFallbackDue(previous = true, observed = null, forcedSoft = false))
+        assertFalse(runtimeSoftFallbackDue(previous = false, observed = false, forcedSoft = false))
+    }
+
+    @Test
+    fun `己方主动切的软解不触发`() {
+        // 软解兜底重建（会话级）与用户面板热切（引擎级 forceSoftDecode）各有
+        // 自己的说明，运行期回退说明不重复报。
+        assertFalse(runtimeSoftFallbackDue(previous = true, observed = false, forcedSoft = true))
+    }
+
+    @Test
+    fun `软解回硬解与持续硬解不触发`() {
+        // 热切回硬解 / 一直硬解：不是「落软解」事件。
+        assertFalse(runtimeSoftFallbackDue(previous = false, observed = true, forcedSoft = false))
+        assertFalse(runtimeSoftFallbackDue(previous = true, observed = true, forcedSoft = false))
+    }
 }

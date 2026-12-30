@@ -224,19 +224,22 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
     §10.9.4）。
   - 手动「解码方式」（设置页，`PlaybackPrefs.decodePreference`，存
     `dv_playback.xml` 的 `decode_preference`，只存枚举名字符串，白名单
-    `DecodePreferences`）优先于自动：
-    - `MPV_SOFT`：一律 mpv 软解（`手动：mpv 软解`）。
-    - `MPV_GL`：一律 mpv GL 硬解、不 embed；DV P5 或缺该编码硬解时落软解，
-      note 写清原因（`手动：mpv 软解（DV P5 需软解）` / `手动：mpv 软解（<编码>
-      无平台硬解）`）。
-    - `MPV_EMBED`：优先 mpv embed（DV P5 在 `mpvEmbed` 可用、「HDR 直出」开启且
-      有该编码硬解时也走 embed 直出）；无 embed 能力或「HDR 直出」关闭（embed 不能
-      tone-map 到 SDR）退回 GL，note 按实际 mode 写 `手动：mpv 硬解（embed）` /
-      `手动：mpv 硬解（GL）`；不满足 embed 条件的 DV P5 / 缺硬解落软解并写原因。
+    `DecodePreferences`）优先于自动。三档（AUTO / MPV / MEDIA3）；旧的五档
+    （AUTO / MPV_EMBED / MEDIA3 / MPV_GL / MPV_SOFT）已收敛：mpv 的 embed /
+    GL / 软解子档不再是用户选项，读到旧值按 `migrateDecodePreference` 迁移
+    （mpv 子档 → `MPV`，Media3 意图保留）并写回存储：
+    - `AUTO`：按上面的自动规则。
+    - `MPV`：一律 mpv；embed / GL / 软解按设备能力自动切换（与 AUTO 同口径：
+      embed 闸门 `hdrEnabled && !glEs3`、硬解可用性、软解兜底；DV P5 满足
+      embed 硬解条件时同样走 embed）。note 按实际 mode 写 `手动：mpv 硬解
+      （embed）` / `手动：mpv 硬解（GL）` / `手动：mpv 软解（原因）`。
     - `MEDIA3`：非原盘、无代理且 `media3Seekable != false` 交 Media3（含可 seek
       的 MKV，note `手动：Media3 硬解`）；原盘 / 代理 / 确认无索引 MKV 退回
       mpv（note `原盘需 mpv 整形` / `代理仅 mpv 支持` / `MKV 无索引 → mpv
       硬解（seek 可靠）` 或软解版），降级 / 软解原因照实保留。
+    - 加密源（ClearKey `decryptionKey`）与音频直链（`audioUrl`）无论档位都
+      固定 mpv；此时若路由判的是 Media3，播放页说明改写覆盖原因（`加密源需
+      mpv 解码` / `音频直链仅 mpv 支持`），不显示与实际引擎不符的档位文案。
   - `Decision` 新增 `mpvEmbed` / `forceSoftDecode` / `mode: DecodeMode?`
     （`MPV_EMBED` / `MPV_HW` / `MPV_SOFT` / `MEDIA3`）；`Device` 用 `matroska:
     Boolean? = false`（`true` = MKV，`false` = 确认非 MKV，`null` = 探测失败 /
@@ -298,8 +301,18 @@ HDR10 / HLG 在开关关闭或显示端不支持时标 `HDR10 → SDR` / `HLG �
 声称格式直出。
 
 运行时失败跨内核回退一次（只 Media3 → mpv，不来回踢皮球）：TV 端由
-`TvPlaybackSession` 在 Media3 报错时回调播放页，用 mpv 重建会话，规格行显示
-「Media3 失败 → 回退 mpv」；手机侧仍走 Intent `fallback=1`。用户手动指定优先。
+`TvPlaybackSession` 在 Media3 报错时回调播放页（带上失败原因），用 mpv 重建
+会话，规格行显示「Media3 失败 → 回退 mpv」，有原因时附摘要（`Media3 失败 →
+回退 mpv（<原因摘要>）`，完整文本在 logcat「播放失败」日志）；手机侧仍走
+Intent `fallback=1`。用户手动指定优先。
+
+规格行解码 chip 跟随内核回报的实际解码方式（`TvPlaybackState.hardwareDecode`，
+与手机端解码指示同口径：读不到保持上一个值），内核没回报时退回路由 / 软解
+重建 / 热切状态。运行期硬解失败落软解——mpv `hwdec=mediacodec,auto-safe`
+自动回退或 Media3 解码器回退到软解码器——说明行补「硬解不可用 → 已回退
+软解」，每会话只通知一次（`runtimeSoftFallbackDue` 判据：硬解→软解跳变且
+非己方主动软解）；软解兜底重建（「正在以软件解码重试…」）与面板热切各有
+说明，不重复报。
 
 ### 3.3 切换
 
