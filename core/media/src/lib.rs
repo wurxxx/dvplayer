@@ -21,6 +21,7 @@ pub mod strm;
 pub mod stats;
 pub mod sync;
 mod text;
+mod trailers;
 
 pub use error::{MediaError, Result};
 pub use models::*;

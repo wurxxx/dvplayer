@@ -574,6 +574,22 @@ object DiscoverApi {
         DiscoverImagePrefer.Auto -> item.backdrop.takeIf { width > 600 } ?: item.poster
     }
 
+    /** 预告片封面（img*.doubanio.com 直连 + 豆瓣 Referer），走同一张内存缓存。 */
+    suspend fun trailerCover(url: String, width: Int): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
+        val key = imageCacheKey(url, width)
+        imageCache.get(key)?.let { return@withContext it }
+        val bytes = requestBytes(
+            url,
+            browser = true,
+            referer = "$DOUBAN/",
+            timeoutMs = 25_000,
+        )
+        bytes ?: return@withContext null
+        val bmp = decodeScaled(bytes, width)
+        bmp?.also { imageCache.put(key, it) }
+    }
+
     /** 同步查缓存：滚回来的卡片可以先画出已有位图，不闪一帧占位。 */
     fun cachedImage(item: DiscoverItem, width: Int): Bitmap? =
         imageUrl(item, width)?.let { imageCache.get(imageCacheKey(it, width)) }

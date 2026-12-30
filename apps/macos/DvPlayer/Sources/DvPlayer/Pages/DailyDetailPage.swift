@@ -5,8 +5,9 @@ import DvCore
 /// 推荐详情页：媒体源里没有的条目，先用豆瓣 / TMDB 的资料看清楚，
 /// 再在页面上决定要不要推到 MoviePilot 订阅。
 ///
-/// 结构和媒体详情页一致：大图铺满 + 信息叠加，下面是简介、演职人员、链接。
-/// 区别只在数据来源和动作：这里没有播放，只有「添加订阅」。
+/// 结构和媒体详情页一致：大图铺满 + 信息叠加，下面是预告片、简介、演职人员、链接。
+/// 预告片走豆瓣渠道：列表来自核心抓取，点击时实时解析 mp4 直链应用内播放；
+/// 豆瓣没有时回退 TMDB 的 YouTube 外链。
 struct DailyDetailPage: View {
     @EnvironmentObject private var state: AppState
     @ObservedObject private var store = DailyStore.shared
@@ -22,6 +23,14 @@ struct DailyDetailPage: View {
     @State private var poster: NSImage?
     @State private var subscribing = false
     @State private var subscribed = false
+
+    // 预告片（豆瓣列表 / YouTube 外链回退）。
+    @State private var trailers: [DoubanTrailerItem] = []
+    @State private var youtubeVideos: [TmdbVideoItem] = []
+    @State private var trailersLoaded = false
+    /// 正在解析 mp4 直链的 trailerId。
+    @State private var resolvingTrailer: String?
+    @State private var trailerError: String?
 
     private var current: DailyItem { store.item(id: item.id) ?? item }
     private var proxy: String { state.settings.tmdbProxy ?? "" }
@@ -40,6 +49,9 @@ struct DailyDetailPage: View {
 
                         VStack(alignment: .leading, spacing: 30) {
                             header
+                            if trailersLoaded {
+                                trailersBlock
+                            }
                             overviewBlock
                             peopleBlock
                             subscribeBlock
@@ -257,7 +269,27 @@ struct DailyDetailPage: View {
         }
     }
 
-    // MARK: - 简介 / 演职人员 / 链接
+    // MARK: - 预告片 / 简介 / 演职人员 / 链接
+
+    @ViewBuilder
+    private var trailersBlock: some View {
+        if !trailers.isEmpty || !youtubeVideos.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                TrailersBlock(item: item, info: display,
+                              trailers: trailers, youtube: youtubeVideos,
+                              resolving: resolvingTrailer,
+                              onPlay: { trailer in
+                                  Task { await playTrailer(trailer) }
+                              })
+                if let trailerError {
+                    Text(trailerError)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.accentInk.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
 
     @ViewBuilder
     private var overviewBlock: some View {
@@ -371,6 +403,11 @@ struct DailyDetailPage: View {
 
     private func load() async {
         subscribed = current.subscribed == true
+        // 详情回来前先把列表里已有的横版图铺上，空档期不露灰底。
+        async let initialBackdrop = initialBackdropImage(current)
+        // 预告片抓取与详情并行：豆瓣搜索只要中文标题 + 年份，列表里就有。
+        async let trailerTask = TrailerLoader.load(state: state, item: current,
+                                                   info: DailyAPI.baseInfo(item))
         let result = await store.detail(for: item, settings: state.settings)
         info = result.info
         loadError = result.error
@@ -384,7 +421,26 @@ struct DailyDetailPage: View {
               result.info.cast.count,
               result.info.overview?.count ?? 0,
               result.error ?? "-")
+        if let initial = await initialBackdrop {
+            backdrop = initial
+        }
         await loadImages(info: result.info)
+        if let loaded = await trailerTask {
+            trailers = loaded.trailers
+            youtubeVideos = loaded.youtube
+        }
+        trailersLoaded = true
+    }
+
+    /// 点击预告片：实时解析豆瓣 mp4 直链（签名临时链接，不缓存）后起播。
+    private func playTrailer(_ trailer: DoubanTrailerItem) async {
+        guard resolvingTrailer == nil else { return }
+        resolvingTrailer = trailer.trailerId
+        trailerError = nil
+        trailerError = await TrailerLoader.resolveAndPlay(
+            state: state, trailerId: trailer.trailerId,
+            title: "\(display.title) 预告片")
+        resolvingTrailer = nil
     }
 
     private func loadImages(info: DailyDetailInfo) async {
@@ -396,6 +452,12 @@ struct DailyDetailPage: View {
         if let posterURL = info.poster {
             poster = await DailyImageCache.shared.image(posterURL, proxy: proxy)
         }
+    }
+
+    /// 列表条目自带的横版图：详情回来前先用它铺背景。
+    private func initialBackdropImage(_ item: DailyItem) async -> NSImage? {
+        guard let url = item.backdrop else { return nil }
+        return await DailyImageCache.shared.image(url, proxy: proxy)
     }
 
     private func subscribe() async {

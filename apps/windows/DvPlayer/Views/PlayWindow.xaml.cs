@@ -224,6 +224,8 @@ public partial class PlayWindow : Window
     /// <summary>当前是否已阻止关屏 / 睡眠。只在状态变化时操作系统 API。</summary>
     private bool _sleepBlocked;
     private bool _eof;
+    /// 早 EOF 自动重载次数（CDN 截断兜底；每轮加载只重试一次）。
+    private int _earlyEofRetries;
     private int _sinceReport;
     private bool _chromeVisible = true;
 
@@ -1171,6 +1173,7 @@ public partial class PlayWindow : Window
         // 从头看 / 回退后关窗，不会把更大的已有续播点洗成小位置。
         _reportFloor.Reset(source.PositionSeconds);
         _eof = false;
+        _earlyEofRetries = 0;
         _started = false;
 
         ApplySourceToUi(source);
@@ -3372,10 +3375,21 @@ public partial class PlayWindow : Window
 
     private void HandleEof()
     {
+        // 起播几秒内就 EOF、且从没拿到时长：多半是源站拒了请求（豆瓣 CDN
+        // 对非浏览器 UA 回 418 之类），不是真播完。留在窗口上报错让用户
+        // 重试，别让用户看到「点开就闪退」。
+        var instant = (DateTime.UtcNow - _launchAt).TotalSeconds < 3;
+        if (instant && _duration <= 0)
+        {
+            Trace.Write("eof before duration known -> error");
+            _mpv.Stop();
+            ShowError("播放失败：视频源拒绝了播放请求，请重试。");
+            return;
+        }
+
         // 续播点正好停在片尾（「已看完」的记录）：mpv 一加载就 EOF，
         // 这时候不该当成播完 —— 电影会当场关窗、剧集会立刻跳下一集。
         // 从头放一遍才是用户点开这部片的本意。
-        var instant = (DateTime.UtcNow - _launchAt).TotalSeconds < 3;
         if (instant && _launchStart > 0 && _duration > 0 && _launchStart >= _duration - 2)
         {
             Trace.Write($"eof at resume point start={_launchStart:0} dur={_duration:0} -> restart");
@@ -3384,6 +3398,18 @@ public partial class PlayWindow : Window
             _position = 0;
             Seek.Value = 0;
             Launch(_current, 0);
+            return;
+        }
+
+        // 早 EOF（CDN 截断 / 源站抽风）：远没播到片尾就断了，同一地址从断点
+        // 重载一次——临时链接几分钟内有效，多半能接上；再断就按播完处理。
+        if (!instant && _earlyEofRetries < 1 && _duration > 0
+            && _position < _duration - 5 && !string.IsNullOrEmpty(_current?.Url))
+        {
+            _earlyEofRetries++;
+            Trace.Write($"early eof pos={_position:0.0} dur={_duration:0.0} -> reload");
+            _eof = false;
+            Launch(_current, _position);
             return;
         }
 

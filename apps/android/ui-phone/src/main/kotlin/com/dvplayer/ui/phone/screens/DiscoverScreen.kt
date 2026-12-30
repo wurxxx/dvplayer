@@ -9,6 +9,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,10 +25,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as itemsList
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -45,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -70,6 +79,9 @@ import com.dvplayer.data.discover.DiscoverImagePrefer
 import com.dvplayer.data.discover.DiscoverItem
 import com.dvplayer.data.discover.DiscoverKind
 import com.dvplayer.data.discover.DiscoverSection
+import com.dvplayer.data.discover.DiscoverTrailers
+import com.dvplayer.data.discover.DiscoverTrailersLoadResult
+import com.dvplayer.data.discover.DoubanTrailerRow
 import com.dvplayer.data.discover.DiscoverStore
 import com.dvplayer.ui.phone.ui.BitmapLoader
 import com.dvplayer.ui.phone.ui.DiscoverImage
@@ -93,6 +105,8 @@ fun DiscoverScreen(
     onOpenDetail: (String) -> Unit,
     /** 外部资料页打开时让宿主收掉顶部 inset，大图铺满到状态栏。 */
     onDetailOpenChange: (Boolean) -> Unit,
+    /** 预告片直链播放：与 IPTV 直播同一套 live_url extras 约定。 */
+    onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit,
 ) {
     val p = DvTheme.palette
     val scope = rememberCoroutineScope()
@@ -266,6 +280,7 @@ fun DiscoverScreen(
                     detailItem = null
                     onOpenDetail(id)
                 },
+                onPlayLive = onPlayLive,
             )
         }
     }
@@ -370,12 +385,24 @@ private fun DiscoverDetailScreen(
     store: DiscoverStore,
     onBack: () -> Unit,
     onOpenResource: (String) -> Unit,
+    onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var detail by remember(item.id) { mutableStateOf(item) }
     var loadError by remember(item.id) { mutableStateOf<String?>(null) }
     var subscribing by remember { mutableStateOf(false) }
+    // 预告片区数据：与详情并行加载，豆瓣没有 → TMDB 外链，两边都没有 → 不显示。
+    var trailers by remember(item.id) { mutableStateOf<DiscoverTrailersLoadResult?>(null) }
+
+    LaunchedEffect(item.id) {
+        // 预告片只认中文标题 + 年份，列表条目里就有，不用等详情回来。
+        val trailerTitle = item.title
+        val trailerYear = item.year?.toIntOrNull()
+        val trailerTmdbId = item.tmdbId
+        val trailerKind = if (item.kind == DiscoverKind.Tv) "tv" else "movie"
+        trailers = DiscoverTrailers.load(prefs, trailerTitle, trailerYear, trailerTmdbId, trailerKind)
+    }
 
     LaunchedEffect(item.id) {
         scope.launch {
@@ -577,6 +604,53 @@ private fun DiscoverDetailScreen(
                         }
                     }
 
+                    // 预告片：豆瓣列表横滑卡（点击实时解析 mp4 直链起播）；
+                    // 豆瓣没有时回退 YouTube 外链；两边都没有整块不显示。
+                    trailers?.let { tr ->
+                        if (tr.trailers.isNotEmpty()) {
+                            Section("预告片") {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    itemsList(tr.trailers) { row ->
+                                        TrailerCard(
+                                            row = row,
+                                            onPlay = {
+                                                scope.launch {
+                                                    val url = DiscoverTrailers.resolveUrl(prefs, row.trailerId)
+                                                    if (url.isNullOrBlank()) {
+                                                        DvToasts.show("预告片链接解析失败，稍后再试")
+                                                    } else {
+                                                        // 豆瓣 CDN 按请求头分档：不带 Referer 会 418 或
+                                                        // 只给 4MiB 截断流，带浏览器 UA + Referer 才给完整文件。
+                                                        val headers = """
+[{"name":"User-Agent","value":"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"},{"name":"Referer","value":"https://m.douban.com/"}]
+"""
+                                                        onPlayLive(url, detail.title + " 预告片", headers, "")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (tr.youtube.isNotEmpty()) {
+                            Section("预告片") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    tr.youtube.take(3).forEach { video ->
+                                        DiscoverGlassPill(
+                                            text = video.name.ifBlank { "在 YouTube 观看" },
+                                            glyph = DvGlyph.Link,
+                                            onClick = {
+                                                openLink("https://www.youtube.com/watch?v=${video.key}")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     detail.overview?.takeIf { it.isNotBlank() }?.let { overview ->
                         Section("简介") {
                             Text(
@@ -643,6 +717,57 @@ private fun DiscoverGlassPill(text: String, glyph: DvGlyph, onClick: () -> Unit)
         DvGlyph(glyph = glyph, tint = DvOnImage.Secondary, sizeDp = 13)
         Spacer(Modifier.width(4.dp))
         Text(text, style = DvType.Caption, color = DvOnImage.Primary)
+    }
+}
+
+/**
+ * 预告片封面卡：16:9 封面 + 一行小字时长。点击回调里做实时解析起播
+ * （豆瓣 mp4 直链是签名临时链接，不能提前缓存）。
+ */
+@Composable
+private fun TrailerCard(row: DoubanTrailerRow, onPlay: () -> Unit) {
+    val p = DvTheme.palette
+    val cover by produceState<Bitmap?>(initialValue = null, row.cover) {
+        value = DiscoverApi.trailerCover(row.cover, 320)
+    }
+    Column(modifier = Modifier.width(196.dp).clickableNoRipple(onPlay)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(DvRadius.Poster))
+                .background(glassCardFill(p)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = cover
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // 播放徽标：居中半透黑圆 + 白色三角。
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                DvGlyph(glyph = DvGlyph.Play, tint = Color.White, sizeDp = 15)
+            }
+        }
+        // 只放一行时长；区块标题已经是「预告片」，不再重复。
+        if (row.duration.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = row.duration,
+                style = DvType.Caption,
+                color = DvOnImage.Secondary,
+            )
+        }
     }
 }
 

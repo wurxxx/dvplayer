@@ -24,6 +24,18 @@
         <Border IsHitTestVisible="False" Background="{DynamicResource HeroScrimBrush}" />
         <Border IsHitTestVisible="False" Background="{DynamicResource HeroSideScrimBrush}" />
 
+        <!-- hero 底边渐隐到页面底色（同首页 HeroBottomFade 手法）：
+             去掉大图与下方内容区之间的硬边界。 -->
+        <Rectangle Height="150" VerticalAlignment="Bottom" IsHitTestVisible="False"
+                   Fill="{DynamicResource HeroFadeBrush}">
+          <Rectangle.OpacityMask>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+              <GradientStop Color="#00000000" Offset="0" />
+              <GradientStop Color="#FF000000" Offset="1" />
+            </LinearGradientBrush>
+          </Rectangle.OpacityMask>
+        </Rectangle>
+
         <!-- 返回按钮已上移到外壳顶栏（TopBackButton，macOS DetailPage 同位）。 -->
 
         <Grid VerticalAlignment="Bottom" Margin="40,120,40,26">
@@ -118,6 +130,17 @@
       </Grid>
 
       <StackPanel Margin="40,10,40,44">
+        <!-- 预告片：豆瓣列表横滑；豆瓣没有时回退 YouTube 外链按钮 -->
+        <StackPanel x:Name="TrailerSection" Visibility="Collapsed" Margin="0,18,0,0">
+          <TextBlock Text="预告片" Style="{StaticResource SectionTitle}" FontSize="16" />
+          <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                        Margin="0,10,0,0">
+            <StackPanel x:Name="TrailerList" Orientation="Horizontal" />
+          </ScrollViewer>
+          <TextBlock x:Name="TrailerErrorText" FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
+                     TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
+        </StackPanel>
+
         <!-- 简介全文 -->
         <StackPanel x:Name="IntroSection" Visibility="Collapsed" Margin="0,28,0,0">
           <TextBlock Text="简介" Style="{StaticResource SectionTitle}" FontSize="16" />

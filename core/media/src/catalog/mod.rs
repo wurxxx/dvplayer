@@ -214,6 +214,15 @@ pub(crate) fn call(mut request: Request) -> Res<Value> {
     if op == "testTmdb" {
         return scraping::test_connection(&q);
     }
+    if op == "tmdbVideos" {
+        return crate::trailers::videos_op(&request.tmdb_key, &request.proxy, &q);
+    }
+    if op == "doubanTrailers" {
+        return crate::trailers::douban_trailers_op(&q);
+    }
+    if op == "doubanTrailerUrl" {
+        return crate::trailers::douban_trailer_url_op(&q);
+    }
     if op == "page" {
         let node = folder(&q["node"])?;
         let config = source(&request.sources, &node.source)?;

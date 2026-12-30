@@ -580,6 +580,7 @@ fun PhoneApp(
                                 store = discoverStore,
                                 onOpenDetail = { discoverResourceId = it },
                                 onDetailOpenChange = { discoverDetailOpen = it },
+                                onPlayLive = onPlayLive,
                             )
                             4 -> SearchScreen(
                                 repo = repo,

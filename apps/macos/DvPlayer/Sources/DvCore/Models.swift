@@ -479,6 +479,11 @@ public struct Genre: Codable, Identifiable, Hashable, Sendable {
 public struct HttpHeader: Codable, Hashable, Sendable {
     public let name: String
     public let value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
 }
 
 public struct ImageSource: Codable, Sendable {

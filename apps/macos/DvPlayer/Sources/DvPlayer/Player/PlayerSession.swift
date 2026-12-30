@@ -289,6 +289,9 @@ final class PlayerSession: ObservableObject {
     @Published var muted = false
     @Published var eof = false
 
+    /// 早 EOF 自动重载次数（CDN 截断兜底；每轮加载只重试一次）。
+    private var earlyEofRetries = 0
+
     /// 播放期间不让系统熄屏 / 休眠（暂停时释放，让系统按用户设置正常熄屏）。
     private let sleepBlocker = SleepBlocker()
 
@@ -756,6 +759,7 @@ final class PlayerSession: ObservableObject {
         error = nil
         loadTimedOut = false
         eof = false
+        earlyEofRetries = 0
         position = 0
         seekPosition = 0
         // 同 begin()：守卫和 position = 0 一起置，别等 loadURL 前。
@@ -862,6 +866,7 @@ final class PlayerSession: ObservableObject {
         error = nil
         loadTimedOut = false
         eof = false
+        earlyEofRetries = 0
         position = 0
         seekPosition = 0
         // 守卫必须在这里（和 position = 0 同一同步块）就置上：接着要 await 取
@@ -1310,6 +1315,24 @@ final class PlayerSession: ObservableObject {
                 mpv.loadURL(url, headers: headers, start: 0)
                 return
             }
+        }
+
+        // 早 EOF（CDN 截断 / 源站抽风）：远没播到片尾就断了，同一地址从断点
+        // 重载一次——临时链接几分钟内有效，多半能接上；再断就按播完处理。
+        if !instant, earlyEofRetries < 1, duration > 0, position < duration - 5,
+           let url = source?.url {
+            earlyEofRetries += 1
+            NSLog("[Play] early eof pos=\(String(format: "%.1f", position)) dur=\(String(format: "%.1f", duration)) -> reload")
+            eof = false
+            let headers: [String: String] = Dictionary(
+                (source?.headers ?? []).map { ($0.name, $0.value) },
+                uniquingKeysWith: { _, last in last })
+            let start = position
+            launchStart = start
+            launchAt = Date()
+            ignoringStalePositions = true
+            mpv.loadURL(url, headers: headers, start: start)
+            return
         }
 
         // 播完也要给服务端一次 Stopped，位置写片尾：Emby 会顺手标已看完，

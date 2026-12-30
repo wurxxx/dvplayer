@@ -257,6 +257,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // 自检：`DVPLAYER_DAILY_DETAIL=<片名>` 等推荐抓完后直接打开该条目的资料页，
+        // `DVPLAYER_SHOT=<png>` 截资料页（预告片区块等抓取完成后才截），
+        // `DVPLAYER_TRAILER_PLAY=1` 再走一遍「点预告片」链路：实时解析 mp4 直链
+        // 起播，`DVPLAYER_PLAY_SHOT=<png>` 截播放窗。配合 `DVPLAYER_PAGE=daily` 用。
+        if let wanted = ProcessInfo.processInfo.environment["DVPLAYER_DAILY_DETAIL"],
+           !wanted.isEmpty {
+            Task { @MainActor in
+                let env = ProcessInfo.processInfo.environment
+                var item: DailyItem?
+                for _ in 0..<45 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let hit = DailyStore.shared.items.first(where: { $0.title.contains(wanted) }) {
+                        item = hit
+                        break
+                    }
+                }
+                guard let item else {
+                    NSLog("[DailyTest] 资料页自检：没找到条目 %@", wanted)
+                    if env["DVPLAYER_EXIT"] == "1" { NSApp.terminate(nil) }
+                    return
+                }
+                AppState.shared.dailyDetailItem = item
+                // 等资料 + 预告片抓取回来再截图（豆瓣失败时要等连接超时再走回退）。
+                try? await Task.sleep(nanoseconds: 18_000_000_000)
+                if let shot = env["DVPLAYER_SHOT"] {
+                    Self.capture(to: shot)
+                }
+
+                if env["DVPLAYER_TRAILER_PLAY"] == "1" {
+                    let info = DailyAPI.baseInfo(item)
+                    guard let loaded = await TrailerLoader.load(state: AppState.shared,
+                                                                item: item, info: info),
+                          let trailer = loaded.trailers.first else {
+                        NSLog("[DailyTest] 预告片自检：没有可播的预告片 %@", wanted)
+                        if env["DVPLAYER_EXIT"] == "1" { NSApp.terminate(nil) }
+                        return
+                    }
+                    let error = await TrailerLoader.resolveAndPlay(
+                        state: AppState.shared, trailerId: trailer.trailerId,
+                        title: "\(info.title) 预告片")
+                    NSLog("[DailyTest] 预告片自检 trailer=%@ 起播=%@",
+                          trailer.trailerId, error ?? "ok")
+                    let wait = Double(env["DVPLAYER_PLAY_SECONDS"] ?? "") ?? 8
+                    // 轮询播放轨迹：位置在不在走、有没有被暂停 / EOF，一次看清。
+                    for tick in 0..<Int(wait) {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        let session = PlayerLauncher.shared.current
+                        NSLog("[DailyTest] tick=\(tick) pos=\(String(format: "%.1f", session?.position ?? -1)) "
+                            + "paused=\(session?.paused == true) eof=\(session?.eof == true)")
+                        if session == nil { break }
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    // 窗口截图可能不含视频图层：要真实解码帧就用 mpv 自己的截帧。
+                    if let frame = env["DVPLAYER_PLAY_FRAME"] {
+                        PlayerLauncher.shared.current?.mpv.screenshotWindow(to: frame)
+                    }
+                    if let shot = env["DVPLAYER_PLAY_SHOT"] {
+                        PlayerLauncher.shared.current?.showChrome()
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        Self.capture(to: shot, window: PlayerLauncher.shared.window)
+                    }
+                    // 变参 NSLog 传 Double 在 arm64 上会错位崩，用字符串拼接。
+                    let pos = PlayerLauncher.shared.current?.position ?? -1
+                    let paused = PlayerLauncher.shared.current?.paused == true
+                    NSLog("[DailyTest] 播放状态 pos=\(String(format: "%.1f", pos)) paused=\(paused)")
+                }
+
+                if env["DVPLAYER_EXIT"] == "1" { NSApp.terminate(nil) }
+            }
+        }
+
         // 自检：`DVPLAYER_LOCAL=<文件>` 直接播一个本地文件（DV 色彩验证用）。
         if let path = ProcessInfo.processInfo.environment["DVPLAYER_LOCAL"], !path.isEmpty {
             Task { @MainActor in

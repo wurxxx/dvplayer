@@ -79,11 +79,16 @@ public partial class DailyDetailPage : Page, ITopBarScrollAware
         Fill(DailyService.BaseInfo(_item));
         SubscribeHintText.Text = BuildHint();
         UpdateSubscribeState();
+        // 详情回来前先把列表里已有的横版图铺上，空档期不露灰底。
+        _ = ApplyInitialBackdropAsync(_item);
+        // 预告片抓取与详情并行：豆瓣搜索只要中文标题 + 年份，列表里就有。
+        var trailerTask = TrailerService.LoadAsync(_item, DailyService.BaseInfo(_item));
 
         var (info, error) = await DailyService.LoadDetailAsync(_item);
         Fill(info);
         await ApplyImagesAsync(info);
         LoadingText.Visibility = Visibility.Collapsed;
+        FillTrailers(await trailerTask, info);
 
         if (!string.IsNullOrWhiteSpace(error))
         {
@@ -288,6 +293,190 @@ public partial class DailyDetailPage : Page, ITopBarScrollAware
                 PosterCard.Background = brush;
             }
         }
+    }
+
+    // MARK: - 预告片
+
+    /// 预告片区块填充：豆瓣列表横滑卡片；豆瓣没有时回退 YouTube 外链按钮。
+    private void FillTrailers(TrailerService.LoadResult? result, DailyDetailInfo info)
+    {
+        TrailerList.Children.Clear();
+        TrailerErrorText.Visibility = Visibility.Collapsed;
+        if (result is null)
+        {
+            TrailerSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        TrailerSection.Visibility = Visibility.Visible;
+        if (result.Trailers.Count > 0)
+        {
+            foreach (var trailer in result.Trailers)
+            {
+                TrailerList.Children.Add(BuildTrailerCard(trailer, info.Title));
+            }
+            return;
+        }
+
+        foreach (var video in result.Youtube.Take(3))
+        {
+            TrailerList.Children.Add(BuildYoutubeButton(video));
+        }
+    }
+
+    /// 豆瓣封面卡：16:9 封面 + 一行小字时长；点击实时解析 mp4 直链起播。
+    private Border BuildTrailerCard(DoubanTrailerRow trailer, string title)
+    {
+        var cover = new Border
+        {
+            Width = 196,
+            Height = 110,
+            CornerRadius = (CornerRadius)FindResource("TokenRadiusPoster"),
+            Background = (Brush)FindResource("SurfaceBrush"),
+            ClipToBounds = true,
+        };
+        var image = new Image { Stretch = Stretch.UniformToFill };
+        var grid = new Grid { Children = { image } };
+        // Border.CornerRadius 只圆背景、不裁子元素：内容层自己加圆角 Clip，
+        // 半径跟 TokenRadiusPoster 一致（12）。
+        grid.Clip = new RectangleGeometry(new Rect(0, 0, 196, 110), 12, 12);
+
+        // 播放徽标：居中半透黑圆 + 白色三角，封面圆角走系统 poster 令牌。
+        var badge = new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(999),
+            Background = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                // Segoe MDL2 的播放 glyph。
+                Text = "\uE768",
+                FontFamily = (FontFamily)FindResource("IconFont"),
+                FontSize = 15,
+                Foreground = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        grid.Children.Add(badge);
+        cover.Child = grid;
+        _ = LoadCoverAsync(trailer.Cover, image);
+
+        var stack = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        if (trailer.Duration.Length > 0)
+        {
+            // 只放一行时长；区块标题已经是「预告片」，不再重复。
+            stack.Children.Add(new TextBlock
+            {
+                Text = trailer.Duration,
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource("FaintBrush"),
+            });
+        }
+
+        var column = new StackPanel { Children = { cover, stack } };
+        var button = new Border
+        {
+            Margin = new Thickness(0, 0, 14, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = "应用内播放预告片",
+            Child = column,
+        };
+        button.MouseLeftButtonUp += async (_, _) => await PlayTrailerAsync(trailer, title);
+        return button;
+    }
+
+    /// YouTube 外链回退按钮：跳 https://www.youtube.com/watch?v={key}。
+    private Border BuildYoutubeButton(YoutubeVideoRow video)
+    {
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 8, 14, 8) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "\uE768",
+            FontFamily = (FontFamily)FindResource("IconFont"),
+            FontSize = 12,
+            Foreground = (Brush)FindResource("MutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = video.Name.Length == 0 ? "在 YouTube 观看" : video.Name,
+            FontSize = 13,
+            Foreground = (Brush)FindResource("TextBrush"),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var capsule = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Background = (Brush)FindResource("SurfaceBrush"),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 10, 0),
+            Cursor = Cursors.Hand,
+            Child = stack,
+        };
+        capsule.MouseLeftButtonUp += (_, _) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = $"https://www.youtube.com/watch?v={video.Key}",
+                    UseShellExecute = true,
+                });
+            }
+            catch
+            {
+                // 浏览器没装 / 协议没注册：静默，按钮本来只是快捷方式。
+            }
+        };
+        return capsule;
+    }
+
+    private static async Task LoadCoverAsync(string url, Image target)
+    {
+        if (url.Length == 0)
+        {
+            return;
+        }
+        // 豆瓣封面直连（LoadImageAsync 只对 tmdb 域名走代理）。
+        var bitmap = await DailyService.LoadImageAsync(url);
+        if (bitmap is not null)
+        {
+            target.Source = bitmap;
+        }
+    }
+
+    /// 点击预告片：实时解析豆瓣 mp4 直链（签名临时链接，不缓存）后起播。
+    private async Task PlayTrailerAsync(DoubanTrailerRow trailer, string title)
+    {
+        var error = await TrailerService.ResolveAndPlayAsync(
+            Window.GetWindow(this), trailer.TrailerId, title + " 预告片");
+        if (error is not null)
+        {
+            TrailerErrorText.Text = error;
+            TrailerErrorText.Visibility = Visibility.Visible;
+        }
+    }
+
+    /// 详情回来前先用列表条目自带的横版图铺背景，空档期不露灰底。
+    private async Task ApplyInitialBackdropAsync(DailyItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.BackdropUrl))
+        {
+            return;
+        }
+        var bitmap = await DailyService.LoadImageAsync(item.BackdropUrl);
+        if (bitmap is null)
+        {
+            return;
+        }
+        BackdropBrush.Background = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
+        BackdropBlur.Visibility = Visibility.Collapsed;
     }
 
     // MARK: - 动作
