@@ -22,7 +22,7 @@ import org.robolectric.annotation.GraphicsMode
  * （episodeSwitchTopBarTitle 的产出，纯逻辑钉在 TvPlaybackActivityTest），
  * 不等新会话起播；首次打开没有标题就不摆顶栏，也不摆源徽标（源未知）。
  *
- * 标题怎么拼（季 / 集号 / 集名的降级、占位过滤）是纯逻辑，钉在
+ * 标题怎么拼（季 / 集号的降级、占位过滤）是纯逻辑，钉在
  * TvPlaybackActivityTest 的 episodeSwitchTopBarTitle 用例。
  */
 @RunWith(RobolectricTestRunner::class)
@@ -86,9 +86,10 @@ class TvPlaybackScreenPreparingUiTest : TvScreenTestBase() {
 
     @Test
     fun `切集准备阶段顶栏立即显示新集标题`() {
-        // 切到第 2 集时准备阶段拿到的标题（episodeSwitchTopBarTitle 的产出）。
-        render(title = "泪雨王国（第1季 第2集 决斗：复仇）")
-        compose.onNodeWithText("泪雨王国（第1季 第2集 决斗：复仇）").assertExists()
+        // 切到第 2 集时准备阶段拿到的标题（episodeSwitchTopBarTitle 的产出，
+        // 桌面端格式「剧名  SxxExx」）。
+        render(title = "泪雨王国  S01E02")
+        compose.onNodeWithText("泪雨王国  S01E02").assertExists()
         // 准备阶段照旧浮「正在加载…」加载提示（无胶囊背景）。
         assertStartupLoadingHint()
     }
@@ -191,7 +192,7 @@ class TvPlaybackScreenPreparingUiTest : TvScreenTestBase() {
                 DvTheme(darkTheme = true) {
                     TvPlaybackScreen(
                         ui = TvPlaybackUi(),
-                        title = "泪雨王国（第1季 第2集 决斗：复仇）",
+                        title = "泪雨王国  S01E02",
                         sourceId = "",
                         state = TvPlaybackState(),
                         error = null,

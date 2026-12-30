@@ -203,123 +203,82 @@ class TvPlaybackActivityTest {
     // ------------------------------------------------------------ episodeTopBarTitle
 
     @Test
-    fun `episodeTopBarTitle 剧名加中文括号季集号加集名`() {
+    fun `episodeTopBarTitle 剧名加两空格加季集徽标`() {
+        // 桌面端格式「剧名  S01E03」：剧名、两个空格、季集徽标（季 / 集号两位补零）。
         assertEquals(
-            "泪雨王国（第1季 第3集 决斗：复仇）",
+            "泪雨王国  S01E03",
             episodeTopBarTitle(
                 seriesTitle = "泪雨王国",
                 seasonNumber = 1,
                 episodeNumber = 3,
-                episodeName = "决斗：复仇",
-                numLabel = "第 3 集",
                 fallback = "旧案重提",
             ),
         )
     }
 
     @Test
-    fun `episodeTopBarTitle 季集号阿拉伯数字不补零`() {
+    fun `episodeTopBarTitle 季集号两位补零`() {
+        assertEquals("剧  S02E07", episodeTopBarTitle("剧", 2, 7, "兜底"))
+        // 三位集号不截：E103 原样摆。
+        assertEquals("剧  S01E103", episodeTopBarTitle("剧", 1, 103, "兜底"))
+    }
+
+    @Test
+    fun `episodeTopBarTitle 季号缺失徽标只摆集段`() {
+        // 桌面端口径：源没给季号不编造 S01，只摆「Exx」。
         assertEquals(
-            "剧（第2季 第7集 名）",
-            episodeTopBarTitle("剧", 2, 7, "名", null, "兜底"),
-        )
-        // 三位集号不截：第103集 原样摆。
-        assertEquals(
-            "剧（第1季 第103集 名）",
-            episodeTopBarTitle("剧", 1, 103, "名", null, "兜底"),
+            "泪雨王国  E03",
+            episodeTopBarTitle("泪雨王国", null, 3, "兜底"),
         )
     }
 
     @Test
-    fun `episodeTopBarTitle 集名缺失只摆剧名加季集号`() {
-        assertEquals(
-            "泪雨王国（第1季 第3集）",
-            episodeTopBarTitle("泪雨王国", 1, 3, null, "第 3 集", "兜底"),
-        )
-        // 集名是刮削占位同样省。
-        assertEquals(
-            "泪雨王国（第1季 第3集）",
-            episodeTopBarTitle("泪雨王国", 1, 3, "（未命名）", "第 3 集", "兜底"),
-        )
-    }
-
-    @Test
-    fun `episodeTopBarTitle 季号缺失省季 集号缺失省集`() {
-        assertEquals(
-            "泪雨王国（第3集 决斗：复仇）",
-            episodeTopBarTitle("泪雨王国", null, 3, "决斗：复仇", null, "兜底"),
-        )
-        assertEquals(
-            "泪雨王国（第1季 决斗：复仇）",
-            episodeTopBarTitle("泪雨王国", 1, null, "决斗：复仇", null, "兜底"),
-        )
-        // 集号非正不摆第0集。
-        assertEquals(
-            "泪雨王国（第1季）",
-            episodeTopBarTitle("泪雨王国", 1, 0, null, null, "兜底"),
-        )
-        // 第0季是有效特别篇，保留。
-        assertEquals(
-            "泪雨王国（第0季 第1集 特别篇）",
-            episodeTopBarTitle("泪雨王国", 0, 1, "特别篇", null, "兜底"),
-        )
-        // 季集号全缺只剩集名：括号跟着剧名走，仍带括号。
-        assertEquals(
-            "泪雨王国（决斗：复仇）",
-            episodeTopBarTitle("泪雨王国", null, null, "决斗：复仇", null, "兜底"),
-        )
-        // 括号内容全空（季集名全缺）：只摆剧名、不带空括号。
+    fun `episodeTopBarTitle 集号缺失或非正不摆徽标`() {
+        // 不编造集号：剧名在只摆剧名。
         assertEquals(
             "泪雨王国",
-            episodeTopBarTitle("泪雨王国", null, null, null, null, "兜底"),
+            episodeTopBarTitle("泪雨王国", 1, null, "兜底"),
+        )
+        // 集号 0 不摆（不显示第0集）。
+        assertEquals(
+            "泪雨王国",
+            episodeTopBarTitle("泪雨王国", 1, 0, "兜底"),
         )
     }
 
     @Test
-    fun `episodeTopBarTitle 剧名缺失不带括号只摆季集号集名`() {
+    fun `episodeTopBarTitle 第0季是有效特别篇照服务器保留`() {
         assertEquals(
-            "第1季 第3集 决斗：复仇",
-            episodeTopBarTitle(null, 1, 3, "决斗：复仇", null, "兜底"),
-        )
-        // 剧名是刮削占位同样省、不带括号。
-        assertEquals(
-            "第1季 第3集 决斗：复仇",
-            episodeTopBarTitle("（未命名）", 1, 3, "决斗：复仇", null, "兜底"),
+            "泪雨王国  S00E01",
+            episodeTopBarTitle("泪雨王国", 0, 1, "兜底"),
         )
     }
 
     @Test
-    fun `episodeTopBarTitle 集名剥剧名前缀与集号串`() {
-        // 源把剧名当前缀重复摆进集名：剥掉后只剩真集名。
-        assertEquals(
-            "泪雨王国（第1季 第3集 决斗：复仇）",
-            episodeTopBarTitle("泪雨王国", 1, 3, "泪雨王国 决斗：复仇", null, "兜底"),
-        )
-        // 集名就是集号标签串本身：不重复摆。
-        assertEquals(
-            "泪雨王国（第1季 第3集）",
-            episodeTopBarTitle("泪雨王国", 1, 3, "第 3 集", "第 3 集", "兜底"),
-        )
+    fun `episodeTopBarTitle 剧名缺失只摆徽标`() {
+        assertEquals("S01E03", episodeTopBarTitle(null, 1, 3, "兜底"))
+        // 剧名是刮削占位同样省。
+        assertEquals("S01E03", episodeTopBarTitle("（未命名）", 1, 3, "兜底"))
     }
 
     @Test
     fun `episodeTopBarTitle 什么都拼不出回退原标题链`() {
         assertEquals(
             "旧案重提",
-            episodeTopBarTitle(null, null, null, null, null, "旧案重提"),
+            episodeTopBarTitle(null, null, null, "旧案重提"),
         )
-        // 占位剧名 + 占位集名 + 无号：全省 → 回退。
+        // 占位剧名 + 无季集号：全省 → 回退。
         assertEquals(
             "旧案重提",
-            episodeTopBarTitle("（未命名）", null, null, "(未知)", "第 3 集", "旧案重提"),
+            episodeTopBarTitle("（未命名）", null, null, "旧案重提"),
         )
     }
 
     // ------------------------------------------------------------ episodeSwitchTopBarTitle
     //
     // 回归背景：切集时旧会话即关、准备态立即顶上来，顶栏原来空着
-    // （集名要等新集 load 完成才随 Ready 页进来）。现在切集意图一确定就用
-    // 当前季的集列表现拼新标题，准备态立刻显示新集名。
+    // （新集标题要等新集 load 完成才随 Ready 页进来）。现在切集意图一确定就用
+    // 当前季的集列表现拼新标题，准备态立刻显示。
 
     @Test
     fun `episodeSwitchTopBarTitle 用目标集拼新集标题`() {
@@ -328,7 +287,7 @@ class TvPlaybackActivityTest {
             ep("e2", "决斗：复仇", episodeNumber = 2, seasonNumber = 1),
         )
         assertEquals(
-            "泪雨王国（第1季 第2集 决斗：复仇）",
+            "泪雨王国  S01E02",
             episodeSwitchTopBarTitle("泪雨王国", 1, episodes, "e2"),
         )
     }
@@ -347,8 +306,6 @@ class TvPlaybackActivityTest {
             seriesTitle = "泪雨王国",
             seasonNumber = 1,
             episodeNumber = 2,
-            episodeName = "决斗：复仇",
-            numLabel = "第 2 集",
             fallback = "旧案重提",
         )
         assertEquals(afterLoad, switching)
@@ -360,31 +317,34 @@ class TvPlaybackActivityTest {
         // 当前集解析出的季号。
         val episodes = listOf(ep("e2", "决斗：复仇", episodeNumber = 2))
         assertEquals(
-            "泪雨王国（第1季 第2集 决斗：复仇）",
+            "泪雨王国  S01E02",
             episodeSwitchTopBarTitle("泪雨王国", 1, episodes, "e2"),
         )
     }
 
     @Test
-    fun `episodeSwitchTopBarTitle 无剧名只摆季集号集名`() {
-        // 目标集自带季号 1：无剧名时不带括号，季 / 集号照摆
-        // （episodeTopBarTitle 的降级原则）。
+    fun `episodeSwitchTopBarTitle 目标集自带季号优先于当前季号`() {
+        // 跨季等场景目标集自带季号：徽标跟目标集自己的季，不跟当前集季号。
+        val episodes = listOf(ep("e2", "决斗：复仇", episodeNumber = 2, seasonNumber = 2))
+        assertEquals(
+            "泪雨王国  S02E02",
+            episodeSwitchTopBarTitle("泪雨王国", 1, episodes, "e2"),
+        )
+    }
+
+    @Test
+    fun `episodeSwitchTopBarTitle 无剧名只摆徽标`() {
+        // 目标集自带季号 1：无剧名时只摆徽标（episodeTopBarTitle 的降级原则）。
         val episodes = listOf(ep("e2", "决斗：复仇", episodeNumber = 2, seasonNumber = 1))
-        assertEquals(
-            "第1季 第2集 决斗：复仇",
-            episodeSwitchTopBarTitle(null, null, episodes, "e2"),
-        )
-        // 剧名是刮削占位同样省、不带括号。
-        assertEquals(
-            "第1季 第2集 决斗：复仇",
-            episodeSwitchTopBarTitle("（未命名）", null, episodes, "e2"),
-        )
+        assertEquals("S01E02", episodeSwitchTopBarTitle(null, null, episodes, "e2"))
+        // 剧名是刮削占位同样省。
+        assertEquals("S01E02", episodeSwitchTopBarTitle("（未命名）", null, episodes, "e2"))
     }
 
     @Test
     fun `episodeSwitchTopBarTitle 目标集不在列表返回null`() {
         // 跨季直选等：当前季列表里没有那一集，拼不出——准备态维持无标题，
-        // 集名随新集 Ready 页一起进来，不摆旧集名。
+        // 标题随新集 Ready 页一起进来，不摆旧集名。
         val episodes = listOf(ep("e1", "第一集", episodeNumber = 1, seasonNumber = 1))
         assertNull(episodeSwitchTopBarTitle("泪雨王国", 1, episodes, "e9"))
         assertNull(episodeSwitchTopBarTitle("泪雨王国", 1, emptyList(), "e2"))
@@ -392,8 +352,7 @@ class TvPlaybackActivityTest {
 
     @Test
     fun `episodeSwitchTopBarTitle 什么都拼不出返回null`() {
-        // 无剧名、无季 / 集号、无集名：宁可不摆（准备态维持无标题），
-        // 不摆错集名。
+        // 无剧名、无季 / 集号：宁可不摆（准备态维持无标题），不摆错标题。
         val episodes = listOf(ep("e2", "   "))
         assertNull(episodeSwitchTopBarTitle(null, null, episodes, "e2"))
     }

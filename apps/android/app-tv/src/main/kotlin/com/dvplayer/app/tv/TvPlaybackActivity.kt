@@ -1947,7 +1947,7 @@ private suspend fun load(
                 else -> maxOf(naturalStartMs, mergedStartMs * 1000)
             }
 
-            // 顶栏标题：剧集拼「剧名（第x季 第x集 集名）」（[episodeTopBarTitle]）；
+            // 顶栏标题：剧集拼「剧名  SxxExx」（对齐桌面端，[episodeTopBarTitle]）；
             // 电影等保持原标题链——过一遍共享的 PlayerTitles：飞牛 / Emby 刮削
             // 失败写的「（未命名）」「(未命名)」不算数，退到详情标题，再退到 itemId。
             val baseTitle = PlayerTitles.realTitle(play.title)
@@ -1958,19 +1958,16 @@ private suspend fun load(
             // 拿它和目标集的集号现拼新标题，准备态顶栏不必等新集 load 完成。
             val resolvedSeriesTitle = episodeBox.seriesTitle
                 ?: records.firstOrNull { it.itemId == itemId }?.seriesTitle
+            // 季号取当前播放集的服务器值优先，退详情、再退当前季容器（与详情页
+            // 选集区尾标「选中季服务器季号」同一取数口径；第 0 季照服务器保留）。
             val resolvedSeasonNumber = curRaw?.seasonNumber
                 ?: detail?.seasonNumber
                 ?: episodeBox.seasons.getOrNull(episodeBox.seasonIndex)?.seasonNumber
             val title = if (detail?.kind == "episode") {
-                // 集名 / 集号标签与选集抽屉卡同口径（集号串本身不重复摆）。
-                val curCard = mapEpisodes(episodeBox.episodes, itemId, records)
-                    .firstOrNull { it.current }
                 episodeTopBarTitle(
                     seriesTitle = resolvedSeriesTitle,
                     seasonNumber = resolvedSeasonNumber,
                     episodeNumber = curRaw?.episodeNumber ?: detail?.episodeNumber,
-                    episodeName = curCard?.name ?: detail?.title,
-                    numLabel = curCard?.title,
                     fallback = baseTitle,
                 )
             } else {
@@ -2035,7 +2032,7 @@ private suspend fun load(
 /**
  * 选集盒子：季列表（无多季容器时为空）、当前季的集、当前季下标、剧名。
  * [seriesTitle] 是整部剧的剧名（集 → 季 → 剧上溯解析；上溯不到为 null），
- * 播放页顶栏「剧名（第x季 第x集 集名）」用它。
+ * 播放页顶栏「剧名  SxxExx」用它。
  */
 private data class EpisodeBox(
     val seasons: List<MediaItem> = emptyList(),
@@ -2065,7 +2062,7 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
         }
         else -> null
     }
-    // 剧名：季容器再上溯一级到整部剧（顶栏「剧名（第x季 第x集 集名）」用）。
+    // 剧名：季容器再上溯一级到整部剧（顶栏「剧名  SxxExx」用）。
     // 上溯不到（单层目录等）为 null，顶栏标题再退观看记录 seriesTitle / 原标题链。
     val seriesTitle = if (seriesId != null && kind != "series") {
         runCatchingNoCancellation { repo.detail(seriesId).title }.getOrNull()
@@ -2093,59 +2090,49 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
 }
 
 /**
- * 剧集顶栏标题：「剧名（第x季 第x集 集名）」——全角括号无空格、季集号阿拉伯
- * 数字（如「泪雨王国（第1季 第3集 决斗：复仇）」）。
+ * 剧集顶栏标题：「剧名  SxxExx」——对齐桌面端播放页（macOS
+ * `PlayerSession.displayTitle` / Windows `PlayWindow.DisplayTitle`）：剧名、
+ * 两个空格、季集徽标（季 / 集号两位补零，如「泪雨王国  S01E03」）。
  *
- * 括号跟着剧名走：剧名在且括号内容非空才带全角括号；剧名在但内容空只摆剧名；
- * 剧名缺失不带括号。降级原则（数据没有就不摆，别显示怪值）：
- * - 剧名缺失：省剧名也不带括号，剩「第1季 第3集 集名」；
- * - 季号缺失：省「第x季」（源没给季号不编造第1季；第0季是有效特别篇，保留）；
- * - 集号缺失或非正：省「第x集」（不显示第0集）；
- * - 集名是刮削占位（「（未命名）」等，见 [PlayerTitles]）、集号标签串本身、
- *   或剥掉剧名前缀后剩空：不摆集名；
+ * 徽标取 macOS 口径（季 / 集号都补零到两位——SxxExx 是媒体库与刮削命名里
+ * 更通用的写法；第 0 季是有效特别篇，照服务器口径保留 S00）。降级原则
+ * （数据没有就不摆，别显示怪值）：
+ * - 集号缺失或非正：不摆徽标（不编造集号、不显示第0集）；剧名在只摆剧名，
+ *   剧名也不在回退 [fallback]；
+ * - 季号缺失：徽标只摆集段「Exx」（桌面端口径：无季不编造 S01）；
+ * - 剧名缺失（或是刮削占位，见 [PlayerTitles]）：只摆徽标；
  * - 什么都拼不出：回退 [fallback]（原标题链），不摆空标题。
  */
 internal fun episodeTopBarTitle(
     seriesTitle: String?,
     seasonNumber: Int?,
     episodeNumber: Int?,
-    episodeName: String?,
-    numLabel: String?,
     fallback: String,
 ): String {
     val series = PlayerTitles.realTitle(seriesTitle)
-    val name = PlayerTitles.realTitle(episodeName)
-        ?.let { raw ->
-            // 源有时把剧名当前缀重复摆进集名（剥掉，同手机端选集卡口径）。
-            if (series != null && raw.startsWith(series)) {
-                raw.removePrefix(series).trim(' ', '-', ':', '：', '·')
-            } else {
-                raw
-            }
-        }
-        ?.takeIf { it.isNotEmpty() && it != numLabel?.trim() }
-    // 季 / 集号中文式「第x季 第x集」（阿拉伯数字、不补零）；缺哪项省哪项，第0季保留。
-    val seasonPart = seasonNumber?.takeIf { it >= 0 }?.let { "第${it}季" }
-    val episodePart = episodeNumber?.takeIf { it > 0 }?.let { "第${it}集" }
-    val inner = listOfNotNull(seasonPart, episodePart, name).joinToString(" ")
-    // 括号跟着剧名走：剧名在且内容非空才带全角括号；内容空只摆剧名；剧名缺失不带括号。
+    val badge = when {
+        episodeNumber == null || episodeNumber <= 0 -> null
+        seasonNumber != null && seasonNumber >= 0 ->
+            "S%02dE%02d".format(seasonNumber, episodeNumber)
+        else -> "E%02d".format(episodeNumber)
+    }
     return when {
-        series != null && inner.isBlank() -> series
-        series != null -> "$series（$inner）"
-        inner.isNotBlank() -> inner
+        series != null && badge != null -> "$series  $badge"
+        series != null -> series
+        badge != null -> badge
         else -> fallback
     }
 }
 
 /**
  * 切集时目标集的顶栏标题：切集意图一确定就用当前季的集列表现拼，准备态顶栏
- * 立刻显示新集名，不必等新集 load 完成——否则切换期间顶栏一直空着，集名要
- * 等新集起播才到（与手机侧播放页的切集标题同一意图）。
+ * 立刻显示新集标题，不必等新集 load 完成——否则切换期间顶栏一直顶着旧集
+ * （与手机侧播放页的切集标题同一意图）。
  *
- * 拼装规则与 [episodeTopBarTitle] 完全一致：季 / 集号、集名缺失按它的降级原则
- * 省项；目标集自带季号优先，没有就退回当前集的季号（邻集键 / 自动连播 / 抽屉
- * 选集都在当前季内）。目标集不在列表里（如跨季直选）拼不出，返回 null，准备
- * 态维持无标题，集名随新集 Ready 页一起进来。
+ * 拼装规则与 [episodeTopBarTitle] 完全一致：季 / 集号缺失按它的降级原则省项。
+ * 目标集自带季号优先，没有就退回当前集的季号（邻集键 / 自动连播 / 抽屉选集
+ * 都在当前季内；跨季直选时目标集不在当前季列表里，拼不出返回 null，准备态
+ * 维持无标题，标题随新集 Ready 页一起进来）。
  */
 internal fun episodeSwitchTopBarTitle(
     seriesTitle: String?,
@@ -2154,14 +2141,10 @@ internal fun episodeSwitchTopBarTitle(
     targetId: String,
 ): String? {
     val raw = episodes.firstOrNull { it.id == targetId } ?: return null
-    val card = mapEpisodes(episodes, targetId).firstOrNull { it.id == targetId }
-        ?: return null
     val title = episodeTopBarTitle(
         seriesTitle = seriesTitle,
         seasonNumber = raw.seasonNumber ?: seasonNumber,
         episodeNumber = raw.episodeNumber,
-        episodeName = card.name,
-        numLabel = card.title,
         // 拼不出有意义的内容就当没有：准备态宁可不摆标题，不摆旧集名。
         fallback = "",
     )

@@ -204,6 +204,16 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
+    fun `top bar title shows series name with season episode badge`() {
+        // 剧集顶栏标题：桌面端格式「剧名  SxxExx」（两个空格、季 / 集号两位补零），
+        // 与控制条一起显示、旁边摆源徽标。标题怎么拼是纯逻辑，钉在
+        // TvPlaybackActivityTest 的 episodeTopBarTitle 用例。
+        render(title = "泪雨王国  S01E02", sourceId = "s1")
+        compose.onNodeWithText("泪雨王国  S01E02").assertExists()
+        compose.onNodeWithText("源一").assertExists()
+    }
+
+    @Test
     fun `center play button shows while paused and hides while playing`() {
         render(state = TvPlaybackState(positionMs = 0, durationMs = 60_000, paused = true, started = true))
         advanceFrames()
