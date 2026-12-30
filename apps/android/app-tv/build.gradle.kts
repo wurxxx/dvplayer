@@ -89,4 +89,16 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
+    // 播放会话退出时序 / 命令路由的单测要真实 Handler / Looper（Robolectric）。
+    testImplementation(libs.robolectric)
+}
+
+tasks.withType<Test>().configureEach {
+    // Robolectric 运行时才下载 android-all jar（约 200MB，缓存进 ~/.m2）。
+    // 开发机直连 Maven Central 太慢，按 settings.gradle.kts 的同一约定走
+    // 阿里云镜像；CI 上 DVPLAYER_MAVEN_MIRROR 为空，直连官方仓库。
+    val mirror = System.getenv("DVPLAYER_MAVEN_MIRROR")?.trim()?.trimEnd('/')
+    if (!mirror.isNullOrEmpty()) {
+        systemProperty("robolectric.dependency.repo.url", "$mirror/central")
+    }
 }

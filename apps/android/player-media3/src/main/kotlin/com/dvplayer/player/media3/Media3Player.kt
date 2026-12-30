@@ -3,6 +3,7 @@ package com.dvplayer.player.media3
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
@@ -110,6 +111,18 @@ class Media3Player(
     handleAudioFocus: Boolean = false,
     /** 用户设置里的「HDR 直出」；关闭时输出标签按 SDR 回报，不再声称文件 HDR 格式。 */
     private val hdrPassthrough: Boolean = true,
+    /**
+     * TV 专用：把播放器应用线程放到专用 HandlerThread（"media3-app"）。
+     *
+     * ExoPlayer 的全部 API（含所有 getter）与 listener 回调都只允许在应用
+     * looper 线程访问，[ExoPlayer.release] 还同步阻塞等渲染器收尾（默认上限
+     * 500ms）——默认应用线程是主线程，退出时主线程跟着等。开关打开后这些
+     * 调用改走 media3-app 线程，主线程不再等 release；壳层经
+     * [PlayerEngine.commandHandler] 把命令投到同一线程。
+     *
+     * 默认 false：应用线程保持主线程（手机 / 调试页行为与接入前一致）。
+     */
+    private val dedicatedAppThread: Boolean = false,
 ) : PlayerEngine {
 
     override val id: EngineId = EngineId.MEDIA3
@@ -301,7 +314,30 @@ class Media3Player(
     private val effectiveBufferBytes: Long =
         CacheBudget.media3TargetBufferBytes(bufferBytes, Runtime.getRuntime().maxMemory())
 
-    private val player: ExoPlayer = ExoPlayer.Builder(context)
+    /**
+     * 专用应用线程（仅 [dedicatedAppThread] 打开时创建）：ExoPlayer 的
+     * application looper 落在这里，release 的同步等待（最长 500ms）不再占
+     * 主线程。关闭时为 null，应用线程仍是主线程。close 完成后退出（不关
+     * 会随会话重建泄漏线程）。
+     */
+    private val appThread: HandlerThread? =
+        if (dedicatedAppThread) HandlerThread("media3-app").apply { start() } else null
+
+    /**
+     * 引擎调用必须执行的线程（[PlayerEngine.commandHandler] 实现）：开关
+     * 打开时是 media3-app，否则主线程。壳层的命令 / 状态读取 / [close] 都
+     * 投到这个 Handler（单队列 FIFO，与 attach / detach 等保序）。
+     */
+    override val commandHandler: Handler =
+        if (appThread != null) Handler(appThread.looper) else Handler(Looper.getMainLooper())
+
+    /** 主线程 Handler：专用模式下字幕 cue 回主线程交 View 绘制（View 只能主线程动）。 */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val player: ExoPlayer = ExoPlayer.Builder(context).apply {
+        // 专用应用线程：全部 ExoPlayer 调用与 listener 回调都走 media3-app。
+        if (appThread != null) setLooper(appThread.looper)
+    }
         .setRenderersFactory(assRenderersFactory)
         .setTrackSelector(trackSelector)
         .setMediaSourceFactory(
@@ -328,9 +364,9 @@ class Media3Player(
             }
         }
         .build()
-    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var listener: PlayerEngine.Listener? = null
+    /** setListener 在主线程写、listener 回调在引擎线程读（专用模式跨线程）。 */
+    @Volatile private var listener: PlayerEngine.Listener? = null
     private var surfaceView: SurfaceView? = null
     /** 当前交给 ExoPlayer 的 Surface（与壳层 SurfaceView 绑定），用于判断是否已 attach。 */
     private var currentSurface: Surface? = null
@@ -341,7 +377,8 @@ class Media3Player(
     private val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
     @Volatile private var lastState: PlaybackState? = null
     private var lastTracks: List<TrackInfo> = emptyList()
-    private var polling = false
+    /** setListener / close 与 tick 跨线程读写（专用模式：主线程 ↔ media3-app）。 */
+    @Volatile private var polling = false
 
     /** 最近一次视频显示比例（含 PAR / 旋转）；还没拿到视频参数时为 null。 */
     @Volatile
@@ -427,7 +464,7 @@ class Media3Player(
                 lastTracks = tracks
                 listener?.onPlayerEvent(PlayerEvent.Tracks(tracks))
             }
-            mainHandler.postDelayed(this, 250)
+            commandHandler.postDelayed(this, 250)
         }
     }
 
@@ -472,7 +509,14 @@ class Media3Player(
                     debugCue = "cue ${cueGroup.cues.size} 位图 $bitmaps 文本 $texts"
                     Log.i(TAG, "onCues $debugCue posMs=${player.currentPosition}")
                 }
-                onCues?.invoke(cueGroup)
+                // cue 消费方是 SubtitleView（View 只能主线程动）：默认模式
+                // listener 本就在主线程回调，直调；专用模式 listener 在
+                // media3-app 线程，回主线程投递（FIFO，保序）。
+                if (appThread != null) {
+                    mainHandler.post { onCues?.invoke(cueGroup) }
+                } else {
+                    onCues?.invoke(cueGroup)
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -930,16 +974,33 @@ class Media3Player(
         this.listener = listener
         if (listener != null && !polling) {
             polling = true
-            mainHandler.post(tick)
+            // 轮询在引擎调用线程上跑（专用模式 = media3-app）：state / tracks
+            // 是 ExoPlayer getter，有应用线程校验。
+            commandHandler.post(tick)
         }
     }
 
+    /**
+     * 释放内核。必须在 [commandHandler] 的线程调用：assHandler.release
+     * （removeListener）与 player.release 都有应用线程校验，且 release 同步
+     * 阻塞等渲染器收尾（最长 500ms）——专用模式该等待发生在 media3-app
+     * 线程，不占主线程；默认模式即主线程（与接入前一致）。
+     */
     override fun close() {
         polling = false
-        mainHandler.removeCallbacks(tick)
+        commandHandler.removeCallbacks(tick)
         subtitles.clear()
         runCatching { assHandler.release() }
-        player.release()
+        // release 抛错（ExoPlayer 设计为安全，概率极低）也必退专用线程：
+        // 否则 media3-app 线程残留，随会话重建每次异常积一条（会话层
+        // runCatching 保流程不断，影响仅线程泄漏）。finally 兜底。
+        try {
+            player.release()
+        } finally {
+            // 专用线程在 release 完成后退出（quitSafely：先排空已投递的消息，
+            // release 之后到达的都是 no-op）；不关会随会话重建泄漏线程。
+            appThread?.quitSafely()
+        }
     }
 
     private fun reloadKeepingPosition() {

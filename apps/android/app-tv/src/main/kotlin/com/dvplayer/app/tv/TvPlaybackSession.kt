@@ -1,8 +1,6 @@
 package com.dvplayer.app.tv
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
@@ -100,6 +98,11 @@ class TvPlaybackSession(
      * 演示入口）。总开关与登录态由协调器内部判断（见 [TraktScrobbler]）。
      */
     private val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
+    /**
+     * 测试注入点：跳过内核构造，用给定引擎跑会话逻辑（退出时序 / 命令路由
+     * 单测）。生产路径一律 null（按 [engineId] 构造真实内核）。
+     */
+    engineOverride: PlayerEngine? = null,
 ) : AutoCloseable, TvPlaybackControls {
 
     private companion object {
@@ -146,7 +149,6 @@ class TvPlaybackSession(
     /** 本次 attach 之后是否收到过 detach。没有 detach 时首帧未出多为慢起播，不能重挂。 */
     @Volatile private var detachedSinceAttach: Boolean = false
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = PlaybackPrefs(appContext)
     private val memory = PlaybackMemory(appContext)
     /** 盘会话按标题进度（独立存储；非盘源不用）。 */
@@ -199,12 +201,15 @@ class TvPlaybackSession(
 
     private fun postCommand(block: () -> Unit) {
         if (closed) return
-        if (engine is Media3Player) {
-            // ExoPlayer 只能在创建它的应用主线程访问：命令线程直调会抛
+        val handler = engine.commandHandler
+        if (handler != null) {
+            // Media3（ExoPlayer）只允许在它的 application looper 线程访问
+            //（专用模式 = media3-app，默认 = 主线程）：错误线程直调会抛
             // IllegalStateException（被 runCatching 静默吞掉），暂停 / seek /
             // 选轨 / 倍速 / 释放全失效。Media3 的命令本身只是投递给内部播放
-            // 线程，不阻塞主线程，直接回主线程执行。
-            mainHandler.post { if (!closed) runCatching { block() } }
+            // 线程，不阻塞调用线程，直接投引擎线程执行。mpv 没有 commandHandler，
+            // 走下面的命令守护线程（内核活锁时不吊死主线程）。
+            handler.post { if (!closed) runCatching { block() } }
             return
         }
         commandQueue.offer(Runnable { block() })
@@ -421,7 +426,7 @@ class TvPlaybackSession(
     /** [TvPlaybackControls] 的实现：当前播放位置。 */
     override val positionMs: Long get() = _state.value.positionMs
 
-    val engine: PlayerEngine = when (engineId) {
+    val engine: PlayerEngine = engineOverride ?: when (engineId) {
         // TV 骨架暂未接「缓存时长」设置：固定 512MB 预算（等价旧行为）。
         // 音频直通 / 隧道播放 / 音频焦点走 TV 设置与会话口径（见下）。
         EngineId.MEDIA3 -> Media3Player(
@@ -431,6 +436,9 @@ class TvPlaybackSession(
             enableTunneling = true,
             handleAudioFocus = true,
             hdrPassthrough = prefs.hdrPassthrough,
+            // 专用应用线程：退出时 release 的同步等待（最长 500ms）不再占主线程，
+            // 命令 / 状态读取经 commandHandler 投到同一线程（FIFO 保序）。
+            dedicatedAppThread = true,
         )
         EngineId.MPV -> MpvPlayer(embed = embedMpv)
     }
@@ -604,12 +612,24 @@ class TvPlaybackSession(
         // 起播位置前置：非盘源把续播点直接交给内核（mpv 的 start 选项 / Media3 的
         // setMediaItem 起点），首帧即落在续播点，不再先闪 00:00 首帧再跳。盘源不设
         // （盘内标题 / 菜单的 seek 语义不可靠），仍走「菜单收起后补 seek」的旧路径。
-        engine.load(source.url, if (source.disc) 0 else startPositionMs)
-        engine.play()
-        if (handoff != null) applyPlaybackPreferences()
-        // 外挂字幕不在 track-list / MediaItem 里，跨内核重建后要重新 addSubtitle。
-        handoff?.externalSubtitleUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            if (!embedMpv) runCatching { engine.addSubtitle(url) }
+        val startPlayback = {
+            engine.load(source.url, if (source.disc) 0 else startPositionMs)
+            engine.play()
+            if (handoff != null) applyPlaybackPreferences()
+            // 外挂字幕不在 track-list / MediaItem 里，跨内核重建后要重新 addSubtitle。
+            handoff?.externalSubtitleUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                if (!embedMpv) runCatching { engine.addSubtitle(url) }
+            }
+        }
+        val handler = engine.commandHandler
+        if (handler != null) {
+            // Media3：ExoPlayer 只允许应用线程访问——投引擎线程执行（与后续
+            // attach / 命令同一队列 FIFO；构造里的 assHandler.init 无线程校验、
+            // 已同步注册完毕）。关闭后才到达的起播不再执行。
+            handler.post { if (!closed) runCatching { startPlayback() } }
+        } else {
+            // mpv：保持原直调（本次改动只涉及 Media3 的线程模型，mpv 命令路径不变）。
+            startPlayback()
         }
     }
 
@@ -1112,9 +1132,13 @@ class TvPlaybackSession(
                 waiters.forEach { runCatching { it() } }
             }
         }
-        if (engine is Media3Player) {
-            // ExoPlayer.release / state 同样要求主线程。
-            mainHandler.post(finish)
+        val handler = engine.commandHandler
+        if (handler != null) {
+            // ExoPlayer.release / state 同样要求应用线程：专用模式投 media3-app，
+            // release 的同步等待（最长 500ms）不再占主线程；默认模式即主线程
+            // （与旧行为一致）。waiters 在 finish 完成后触发（切内核两阶段交接：
+            // 旧内核释放完才建新会话），onClosed 在引擎线程回调，调用方自行跳主线程。
+            handler.post(finish)
         } else {
             commandQueue.offer(finish)
         }
@@ -1166,6 +1190,10 @@ class TvPlaybackSession(
     }
 
     private fun onEvent(event: PlayerEvent) {
+        // 关闭防护：release 是异步的（投引擎线程），关闭窗口内内核还可能回调
+        // （状态 / 轨道 / release 超时的错误事件）——此时页面已在退出 / 切内核，
+        // 一律忽略，不再翻界面状态、不触发回退（与手机端 [PlaybackSession] 同口径）。
+        if (closed) return
         when (event) {
             is PlayerEvent.State -> {
                 val s = event.state

@@ -15,6 +15,18 @@ interface PlayerEngine : AutoCloseable {
 
     val id: EngineId
 
+    /**
+     * 引擎命令 / 状态读取必须投递到的线程（[android.os.Handler]）；null 表示
+     * 壳层可以走自己的命令线程。
+     *
+     * Media3（ExoPlayer）只允许在它的 application looper 线程访问（线程校验
+     * 不过会抛 IllegalStateException，release 还同步阻塞最长 500ms）：
+     * 专用线程开关打开时是 media3-app 线程，否则是主线程。mpv 的同步调用攥
+     * libmpv 核心锁，返回 null 让壳层走命令守护线程（内核活锁时不吊死调用方）。
+     * [close] 同样必须在该线程调用（removeListener / release 有线程校验）。
+     */
+    val commandHandler: android.os.Handler? get() = null
+
     /** 把 Surface 交给内核；可以重复调用（Surface 重建）。 */
     fun attach(surface: Surface, width: Int, height: Int)
 
