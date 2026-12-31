@@ -1537,6 +1537,10 @@ fun CustomSourceManageSheet(
                     text = "删除自定义源",
                     onClick = {
                         if (busy) return@CustomButton
+                        if (hasPersistedChanges) {
+                            hasPersistedChanges = false
+                            onReconnect(cfg.id)
+                        }
                         onRequestDelete()
                     },
                     modifier = Modifier.weight(1f),

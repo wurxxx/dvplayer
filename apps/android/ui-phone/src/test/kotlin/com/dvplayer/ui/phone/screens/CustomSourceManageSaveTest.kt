@@ -181,7 +181,7 @@ class CustomSourceManageSaveTest {
     }
 
     @Test
-    fun `single save updates private source without changing untouched password`() = runBlocking {
+    fun `single save updates private source without changing untouched secret`() = runBlocking {
         val repo = seed(context)
         val original = repo.configs.single()
         assertTrue(repo.savePrivateSource(original, "orig-pw").isSuccess)
@@ -213,7 +213,7 @@ class CustomSourceManageSaveTest {
     }
 
     @Test
-    fun `single save enables privacy server with new password`() = runBlocking {
+    fun `single save enables privacy server with new secret`() = runBlocking {
         val repo = seed(context)
         var dismissed = false
         renderSheet(repo, onDismiss = { dismissed = true })
@@ -242,7 +242,7 @@ class CustomSourceManageSaveTest {
     }
 
     @Test
-    fun `single save clears private password and keeps source hidden`() = runBlocking {
+    fun `single save clears private secret and keeps source hidden`() = runBlocking {
         val repo = seed(context)
         assertTrue(repo.savePrivateSource(repo.configs.single(), "orig-pw").isSuccess)
         var dismissed = false
