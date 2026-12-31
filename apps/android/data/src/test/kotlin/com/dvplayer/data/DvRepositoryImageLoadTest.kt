@@ -217,6 +217,31 @@ class DvRepositoryImageLoadTest {
     // ---------------------------------------------------------------- 键收敛
 
     @Test
+    fun coverLeaderCancellationDoesNotFailWaiters() = runBlocking {
+        val repo = ProbeRepo(context)
+        repo.addSource(server("s1"))
+        repo.connections["s1"] = okConn("s1")
+        val key = repo.libraryCoverKey(library(), listOf("p1"), listOf("b1"))
+        assertNotNull(key)
+        val coverKey = key!!
+
+        // leader 开始拼贴并卡在素材取图；同键第二个调用共享同一在途任务。
+        repo.holdGate = true
+        val leader = async { repo.libraryCover(coverKey) }
+        waitFor { synchronized(repo.loadCalls) { repo.loadCalls.isNotEmpty() } }
+        val waiter = async { repo.libraryCover(coverKey) }
+        delay(50)
+
+        // leader 调用方被取消（页面离开 / 重组）：在途拼贴应继续完成，
+        // 等待者不能拿到被当成成功结果的 null。
+        leader.cancel()
+        leader.join()
+        repo.gate.complete(Unit)
+
+        assertNotNull("leader 取消后等待者仍应拿到拼贴结果", waiter.await())
+    }
+
+    @Test
     fun coverKeyHasNoRefreshDimensionAndBumpsOnContentChange() = runBlocking {
         val repo = ProbeRepo(context)
         repo.addSource(server("s1"))

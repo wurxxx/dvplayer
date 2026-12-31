@@ -186,60 +186,67 @@ internal suspend fun loadDetailEpisodes(
     pendingSeasonId: String?,
     keptSelectionId: String?,
 ): EpisodeLists {
-    // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
-    // 只取第一页会静默丢集。
-    val kids = runCatchingNoCancellation {
-        repo.childrenAll(detail.singleChildId ?: detail.id, pageSize = 200)
-    }.getOrDefault(emptyList())
-    val outSeasons: List<MediaItem>
-    val chosen: String?
-    val outEpisodes: List<MediaItem>
-    if (kids.any { it.kind == "season" }) {
-        // 多季：按季号排，默认停在入口那一季（从继续观看进来时是 S02）。
-        val sorted = kids.sortedBy { it.seasonNumber ?: 0 }
-        outSeasons = sorted
-        chosen = selectedSeasonId?.takeIf { id -> sorted.any { it.id == id } }
-            ?: pendingSeasonId?.takeIf { id -> sorted.any { it.id == id } }
-            ?: sorted.firstOrNull()?.id
-        // 分批取全（合并按 Id 去重）：单季可能超一页，一次取 500 会截断丢集。
-        outEpisodes = chosen?.let { id ->
-            runCatchingNoCancellation { repo.childrenAll(id) }.getOrDefault(emptyList())
-        } ?: emptyList()
-    } else {
-        outSeasons = emptyList()
-        chosen = null
-        outEpisodes = kids
-    }
-    // 按集号升序：接口多半按「最近添加」倒序给，直接摆出来是 E13、E12…
-    val episodes = outEpisodes
-        .filter { ep -> ep.kind == "episode" || ep.isPlayable }
-        .sortedBy { ep -> ep.episodeNumber ?: Int.MAX_VALUE }
-    // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
-    val records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
-    val resumeEp = pickResumeEpisode(episodes, records, entryId)
-    // 电影自己的续播点（秒）：跨源 / Trakt 续播合并裁决用（与手机详情页
-    // movieOwnResumeSeconds 同口径）；剧集 / 没有记录为 null。
-    val ownResumeSeconds = if (detail.kind == "movie" || detail.kind == "video") {
-        records.firstOrNull {
-            it.itemId == detail.playItemId || it.itemId == detail.id || it.itemId == entryId
-        }?.positionSeconds
-    } else {
-        null
-    }
-    return EpisodeLists(
-        seasons = outSeasons,
-        selectedSeasonId = chosen,
-        episodes = episodes,
-        resumeEpisodeId = resumeEp?.id,
-        selectedEpisodeId = resolveSelectedEpisode(
+    // 续播记录（全源）与选集列表并行取：以前等选集全部翻完页才发 records，
+    // 慢源记录会拖住首屏选集就绪。
+    return kotlinx.coroutines.coroutineScope {
+        val recordsDeferred = kotlinx.coroutines.async {
+            runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+        }
+        // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
+        // 只取第一页会静默丢集。
+        val kids = runCatchingNoCancellation {
+            repo.childrenAll(detail.singleChildId ?: detail.id, pageSize = 200)
+        }.getOrDefault(emptyList())
+        val outSeasons: List<MediaItem>
+        val chosen: String?
+        val outEpisodes: List<MediaItem>
+        if (kids.any { it.kind == "season" }) {
+            // 多季：按季号排，默认停在入口那一季（从继续观看进来时是 S02）。
+            val sorted = kids.sortedBy { it.seasonNumber ?: 0 }
+            outSeasons = sorted
+            chosen = selectedSeasonId?.takeIf { id -> sorted.any { it.id == id } }
+                ?: pendingSeasonId?.takeIf { id -> sorted.any { it.id == id } }
+                ?: sorted.firstOrNull()?.id
+            // 分批取全（合并按 Id 去重）：单季可能超一页，一次取 500 会截断丢集。
+            outEpisodes = chosen?.let { id ->
+                runCatchingNoCancellation { repo.childrenAll(id) }.getOrDefault(emptyList())
+            } ?: emptyList()
+        } else {
+            outSeasons = emptyList()
+            chosen = null
+            outEpisodes = kids
+        }
+        // 按集号升序：接口多半按「最近添加」倒序给，直接摆出来是 E13、E12…
+        val episodes = outEpisodes
+            .filter { ep -> ep.kind == "episode" || ep.isPlayable }
+            .sortedBy { ep -> ep.episodeNumber ?: Int.MAX_VALUE }
+        // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
+        val records = recordsDeferred.await()
+        val resumeEp = pickResumeEpisode(episodes, records, entryId)
+        // 电影自己的续播点（秒）：跨源 / Trakt 续播合并裁决用（与手机详情页
+        // movieOwnResumeSeconds 同口径）；剧集 / 没有记录为 null。
+        val ownResumeSeconds = if (detail.kind == "movie" || detail.kind == "video") {
+            records.firstOrNull {
+                it.itemId == detail.playItemId || it.itemId == detail.id || it.itemId == entryId
+            }?.positionSeconds
+        } else {
+            null
+        }
+        EpisodeLists(
+            seasons = outSeasons,
+            selectedSeasonId = chosen,
             episodes = episodes,
             resumeEpisodeId = resumeEp?.id,
-            fallbackId = detail.playItemId ?: detail.id,
-            keptSelectionId = keptSelectionId,
-        ),
-        ownResumeSeconds = ownResumeSeconds,
-        records = records,
-    )
+            selectedEpisodeId = resolveSelectedEpisode(
+                episodes = episodes,
+                resumeEpisodeId = resumeEp?.id,
+                fallbackId = detail.playItemId ?: detail.id,
+                keptSelectionId = keptSelectionId,
+            ),
+            ownResumeSeconds = ownResumeSeconds,
+            records = records,
+        )
+    }
 }
 
 /**

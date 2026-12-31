@@ -16,6 +16,9 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -72,15 +75,21 @@ object LibraryCollage {
         val materialWidth = homePosterFetchWidthPx(
             repo.androidContext.resources.displayMetrics.density,
         )
-        val posterBitmaps = mutableListOf<Bitmap>()
-        val backdropBitmaps = mutableListOf<Bitmap>()
-        for (path in posterPaths) {
-            currentCoroutineContext().ensureActive()
-            repo.bitmap(path, materialWidth)?.let(posterBitmaps::add)
-        }
-        for (path in backdropPaths) {
-            currentCoroutineContext().ensureActive()
-            repo.bitmap(path, materialWidth)?.let(backdropBitmaps::add)
+        val (posterBitmaps, backdropBitmaps) = coroutineScope {
+            val posterTasks = posterPaths.map { path ->
+                async {
+                    currentCoroutineContext().ensureActive()
+                    repo.bitmap(path, materialWidth)
+                }
+            }
+            val backdropTasks = backdropPaths.map { path ->
+                async {
+                    currentCoroutineContext().ensureActive()
+                    repo.bitmap(path, materialWidth)
+                }
+            }
+            posterTasks.awaitAll().filterNotNull() to
+                backdropTasks.awaitAll().filterNotNull()
         }
         currentCoroutineContext().ensureActive()
         if (posterBitmaps.isEmpty() && backdropBitmaps.isEmpty()) return null

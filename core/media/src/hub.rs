@@ -8,8 +8,8 @@
 //! 进出聚合层时统一加/去前缀，界面拿到的 id 始终可以跨源唯一定位。
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -32,13 +32,21 @@ pub struct MediaHub {
     entries: Vec<Entry>,
     /// 详情短缓存：详情页的「资源」区会再要一次 detail，直接复用。
     /// 收藏 / 标记看完时清掉，其余字段（简介、季集数）基本不变。
-    details: Mutex<HashMap<String, (Instant, MediaDetail)>>,
+    /// 共享自 `Arc`：FFI 读锁内只复制一份浅快照（entries + 这些 Arc），
+    /// 放锁后再联网 / 读写缓存，避免读锁覆盖网络把建连写锁 convoy 卡住。
+    details: Arc<Mutex<HashMap<String, (Instant, MediaDetail)>>>,
     /// 媒体信息长缓存：轨道清单不会变，重进同一部片不用再问服务器。
-    infos: Mutex<HashMap<String, (Instant, MediaInfo)>>,
+    infos: Arc<Mutex<HashMap<String, (Instant, MediaInfo)>>>,
     /// 搜索结果短缓存：详情页「资源」每次都要按标题搜一遍（飞牛约 1 秒）。
-    searches: Mutex<HashMap<(String, String), (Instant, Vec<MediaItem>)>>,
+    searches: Arc<Mutex<HashMap<(String, String), (Instant, Vec<MediaItem>)>>>,
     /// 内容身份缓存：播放进度上报很频繁，不能每次都查详情/刮削。
-    identities: Mutex<HashMap<String, (Instant, ContentIdentity)>>,
+    identities: Arc<Mutex<HashMap<String, (Instant, ContentIdentity)>>>,
+    /// 缓存失效代次：源替换 / 写入失效时递增。快照在创建时记下代次，
+    /// 放锁后的旧快照查询回来发现代次变了就不再回填共享缓存，避免把旧源数据
+    /// 写回刚清空的缓存。
+    cache_epoch: Arc<AtomicU64>,
+    /// 本实例创建时的代次；`None` 表示主 hub（直接调用不走快照）。
+    snapshot_epoch: Option<u64>,
 }
 
 /// 用于跨源继续观看的可靠内容身份（电影 TMDB / 剧集 TMDB + 季集）。
@@ -119,6 +127,7 @@ const RETRY_LIMIT: usize = 1;
 /// 槽位干等，不挤占其它源。
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     id: String,
     /// 适配器用 `Arc` 持有：FFI 里有「读锁内只查实例、放锁再联网」的路径
@@ -391,10 +400,12 @@ impl MediaHub {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            details: Mutex::new(HashMap::new()),
-            infos: Mutex::new(HashMap::new()),
-            searches: Mutex::new(HashMap::new()),
-            identities: Mutex::new(HashMap::new()),
+            details: Arc::new(Mutex::new(HashMap::new())),
+            infos: Arc::new(Mutex::new(HashMap::new())),
+            searches: Arc::new(Mutex::new(HashMap::new())),
+            identities: Arc::new(Mutex::new(HashMap::new())),
+            cache_epoch: Arc::new(AtomicU64::new(0)),
+            snapshot_epoch: None,
         }
     }
 
@@ -414,35 +425,83 @@ impl MediaHub {
 
     fn store_detail(&self, id: &str, detail: &MediaDetail) {
         let Ok(mut map) = self.details.lock() else { return };
+        if !self.cache_writable() {
+            return;
+        }
         if map.len() >= CACHE_LIMIT {
             map.clear();
         }
         map.insert(id.to_string(), (Instant::now(), detail.clone()));
     }
 
+    /// 快照写缓存前校验代次：旧快照不能把替换前 / 失效前的数据写回共享缓存。
+    /// 必须在持有对应缓存锁时调用，保证与失效清理串行。
+    fn cache_writable(&self) -> bool {
+        self.snapshot_epoch.map_or(true, |epoch| {
+            epoch == self.cache_epoch.load(std::sync::atomic::Ordering::SeqCst)
+        })
+    }
+
+    fn bump_cache_epoch(&self) {
+        self.cache_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// 收藏 / 标记看完之后详情会变：只清这一条。
     fn invalidate_detail(&self, id: &str) {
+        self.bump_cache_epoch();
         if let Ok(mut map) = self.details.lock() {
             map.remove(id);
         }
     }
 
     /// 播放回写（进度 / 播完）之后详情会变：续播点、已观看、下一集都可能改。
-    /// 回写的是**集**的 id、详情缓存的是**剧**的 id，对不上，所以整批清掉；
-    /// 详情本身只要几毫秒，下次进详情重取即可。
-    fn invalidate_all_details(&self) {
+    /// 回写的是**集**的 id、详情缓存的是**剧**的 id，对不上，所以按源整批清掉；
+    /// 只清这个源自己的详情与搜索，保留 `infos`（轨道不变）和 `identities`
+    /// （进度上报每 10 秒一次，不能每次都重新查详情 / 刮削）。
+    fn invalidate_progress_source(&self, source_id: &str) {
+        self.bump_cache_epoch();
+        let prefix = format!("{source_id}:");
         if let Ok(mut map) = self.details.lock() {
-            map.clear();
+            map.retain(|key, _| !key.starts_with(&prefix));
+        }
+        if let Ok(mut map) = self.searches.lock() {
+            map.retain(|(id, _), _| id != source_id);
         }
     }
 
-    /// 进度 / 已观看变了，搜索结果里的 `progress` / `watched` 也一起过期。
-    /// `item_sources` 的当前源进度优先取搜索缓存，不清就会在「资源」卡上
-    /// 停留旧进度，直到两分钟 TTL 到期。
-    fn invalidate_searches(&self) {
+    /// 进度 / 已观看变了，搜索结果里的 `progress` / `watched` 也一起过期；
+    /// 只清这个源的搜索，其它源不受影响。
+    fn invalidate_source_searches(&self, source_id: &str) {
+        self.bump_cache_epoch();
         if let Ok(mut map) = self.searches.lock() {
-            map.clear();
+            map.retain(|(id, _), _| id != source_id);
         }
+    }
+
+    /// 源替换（重连 / 改配置）才清这个源全部四类缓存。
+    fn invalidate_source(&self, source_id: &str) {
+        self.bump_cache_epoch();
+        let prefix = format!("{source_id}:");
+        if let Ok(mut map) = self.details.lock() {
+            map.retain(|key, _| !key.starts_with(&prefix));
+        }
+        if let Ok(mut map) = self.infos.lock() {
+            map.retain(|key, _| !key.starts_with(&prefix));
+        }
+        if let Ok(mut map) = self.identities.lock() {
+            map.retain(|key, _| !key.starts_with(&prefix));
+        }
+        if let Ok(mut map) = self.searches.lock() {
+            map.retain(|(id, _), _| id != source_id);
+        }
+    }
+
+    fn source_of(item_id: &str) -> &str {
+        item_id
+            .split_once(':')
+            .map(|(source_id, _)| source_id)
+            .unwrap_or(item_id)
     }
 
     fn cached_info(&self, id: &str) -> Option<MediaInfo> {
@@ -459,6 +518,9 @@ impl MediaHub {
 
     fn store_info(&self, id: &str, info: &MediaInfo) {
         let Ok(mut map) = self.infos.lock() else { return };
+        if !self.cache_writable() {
+            return;
+        }
         if map.len() >= CACHE_LIMIT {
             map.clear();
         }
@@ -502,10 +564,9 @@ impl MediaHub {
     /// 改配置、重连、加第二个源之后重新 `addMany`，同一个源都会被再交一次；
     /// 如果直接 push，`libraries()` 就会返回重复的库 id，界面列表的 key 直接撞车。
     fn replace_entry(&mut self, id: &str, source: Box<dyn MediaSource>) {
-        self.invalidate_all_details();
-        self.invalidate_searches();
-        if let Ok(mut infos) = self.infos.lock() { infos.clear(); }
-        if let Ok(mut identities) = self.identities.lock() { identities.clear(); }
+        // 只清这个源的缓存（键都带源前缀）；换/重连一个源不该把其它源
+        // 已经加载好的详情、搜索缓存一起打掉。
+        self.invalidate_source(id);
         if let Some(slot) = self.entries.iter_mut().find(|e| e.id == id) {
             slot.source = Arc::from(source);
             slot.offline = false;
@@ -812,8 +873,10 @@ impl MediaHub {
         let hits = entry.source.search(query)?;
         if hits.len() <= 500 {
             if let Ok(mut map) = self.searches.lock() {
-                if map.len() >= CACHE_LIMIT { map.clear(); }
-                map.insert(key, (Instant::now(), hits.clone()));
+                if self.cache_writable() {
+                    if map.len() >= CACHE_LIMIT { map.clear(); }
+                    map.insert(key, (Instant::now(), hits.clone()));
+                }
             }
         }
         Ok(hits)
@@ -838,14 +901,24 @@ impl MediaHub {
             })
             .collect();
 
-        let mut results = Vec::with_capacity(self.entries.len());
-        for batch in self.entries.chunks(COLLECT_CONCURRENCY) {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch.iter()
-                    .map(|entry| scope.spawn(move || self.search_entry(entry, query))).collect();
-                results.extend(handles.into_iter().map(|h| h.join()));
-            });
-        }
+        // 同时最多 COLLECT_CONCURRENCY 个源在问，但不再按块等齐：一个慢源
+        // 只占住自己那个槽位，其它槽位空出来就立刻跑后面的源（以前按 4 个
+        // 一批、每批等最慢的那个，源多时是「最慢源之和」而不是「最慢一个」）。
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = self
+                .entries
+                .iter()
+                .map(|entry| {
+                    let gate = &gate;
+                    scope.spawn(move || {
+                        let _permit = gate.enter();
+                        self.search_entry(entry, query)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join()).collect()
+        });
 
         for (joined, (priority, source_id, source_name)) in results.into_iter().zip(labels) {
             match joined {
@@ -1048,8 +1121,7 @@ impl MediaHub {
         let (entry, raw) = self.route(item_id)?;
         let result = entry.source.report_progress(raw, position, duration);
         if result.is_ok() {
-            self.invalidate_all_details();
-            self.invalidate_searches();
+            self.invalidate_progress_source(Self::source_of(item_id));
         }
         result
     }
@@ -1059,8 +1131,7 @@ impl MediaHub {
         let (entry, raw) = self.route(item_id)?;
         let result = entry.source.report_stopped(raw, position, duration);
         if result.is_ok() {
-            self.invalidate_all_details();
-            self.invalidate_searches();
+            self.invalidate_progress_source(Self::source_of(item_id));
         }
         result
     }
@@ -1081,7 +1152,7 @@ impl MediaHub {
         let result = entry.source.set_watched(raw, watched);
         if result.is_ok() {
             self.invalidate_detail(item_id);
-            self.invalidate_searches();
+            self.invalidate_source_searches(Self::source_of(item_id));
         }
         result
     }
@@ -1207,20 +1278,33 @@ impl MediaHub {
             .map(|entry| Arc::clone(&entry.source))
     }
 
-    /// 读锁内把全部条目抄一份快照（id + 适配器 `Arc` + offline 标志）就放锁。
-    /// 列表 / 记录 / 收藏这类查询要在**锁外**联网：读锁覆盖网络会把建连
-    /// `push_source` 要的写锁 convoy 卡住，卡片一直「正在连接…」。快照是
-    /// 时间点视图，与读锁内查询口径一致；适配器由 `Arc` 持有，放锁后生命周期
-    /// 不受影响。见 [`MediaHub::libraries_on`] 等 `*_on` 系列。
+    /// 读锁内取一份「脱离外层锁」的浅快照：entries 克隆一份（id + 适配器 `Arc`
+    /// + offline 标志），缓存句柄共享同一个 `Arc<Mutex<_>>`，随后立刻放外层读锁。
+    /// 所有会联网 / 读磁盘的方法都在快照上跑，绝不能在外层读锁内做网络 I/O：
+    /// 读锁覆盖网络会把建连 `push_source` 要的写锁 convoy 卡住，服务器卡片一直
+    /// 「正在连接…」。快照是时间点视图，与读锁内查询口径一致；适配器由 `Arc`
+    /// 持有，放锁后生命周期不受影响。
+    pub(crate) fn snapshot(&self) -> MediaHub {
+        let epoch = self.snapshot_epoch.unwrap_or_else(|| {
+            self.cache_epoch
+                .load(std::sync::atomic::Ordering::SeqCst)
+        });
+        MediaHub {
+            entries: self.entries.clone(),
+            details: Arc::clone(&self.details),
+            infos: Arc::clone(&self.infos),
+            searches: Arc::clone(&self.searches),
+            identities: Arc::clone(&self.identities),
+            cache_epoch: Arc::clone(&self.cache_epoch),
+            snapshot_epoch: Some(epoch),
+        }
+    }
+
+    /// 只抄 entries（不带缓存句柄），给 [`MediaHub::libraries_on`] 等纯 `entries`
+    /// 静态收集路径用。语义同 [`MediaHub::snapshot`]；新代码优先 `snapshot()`。
+    #[allow(dead_code)]
     pub(crate) fn entries_snapshot(&self) -> Vec<Entry> {
-        self.entries
-            .iter()
-            .map(|entry| Entry {
-                id: entry.id.clone(),
-                source: Arc::clone(&entry.source),
-                offline: entry.offline,
-            })
-            .collect()
+        self.entries.clone()
     }
 
     /// 内容身份：优先被详情缓存过的 TMDB/季集；本地/STRM/网盘可即时取一次详情。
@@ -1282,17 +1366,19 @@ impl MediaHub {
             },
         };
         if let Ok(mut map) = self.identities.lock() {
-            if map.len() >= CACHE_LIMIT {
-                map.clear();
+            if self.cache_writable() {
+                if map.len() >= CACHE_LIMIT {
+                    map.clear();
+                }
+                map.insert(item_id.to_owned(), (Instant::now(), identity.clone()));
             }
-            map.insert(item_id.to_owned(), (Instant::now(), identity.clone()));
         }
         identity
     }
 
     // —— 内部 ——
 
-    fn route<'a>(&'a self, qualified: &'a str) -> Result<(&'a Entry, &'a str)> {
+    fn route<'a, 'b>(&'a self, qualified: &'b str) -> Result<(&'a Entry, &'b str)> {
         let (source_id, raw) = split(qualified)?;
         let entry = self
             .entries
@@ -2607,8 +2693,35 @@ mod tests {
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) {
+        let (source, detail_calls, search_calls, _) = counting_all_with_fail(tag, hits, fail_search);
+        (source, detail_calls, search_calls)
+    }
+
+    fn counting_all(
+        tag: &'static str,
+        hits: Vec<MediaItem>,
+    ) -> (
+        Box<dyn MediaSource>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        counting_all_with_fail(tag, hits, false)
+    }
+
+    fn counting_all_with_fail(
+        tag: &'static str,
+        hits: Vec<MediaItem>,
+        fail_search: bool,
+    ) -> (
+        Box<dyn MediaSource>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let detail_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let search_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let info_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mock = Mock {
             tag,
             hits,
@@ -2618,9 +2731,9 @@ mod tests {
             marked_watched: Default::default(),
             detail_calls: detail_calls.clone(),
             search_calls: search_calls.clone(),
-            info_calls: Default::default(),
+            info_calls: info_calls.clone(),
         };
-        (Box::new(mock), detail_calls, search_calls)
+        (Box::new(mock), detail_calls, search_calls, info_calls)
     }
 
     impl MediaSource for Mock {
@@ -3493,6 +3606,161 @@ mod tests {
         hub.set_watched("a:1", true).unwrap();
         hub.search("some").unwrap();
         assert_eq!(search_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// 进度上报只清当前源的详情 / 搜索；infos（轨道不变）和 identities
+    /// （每 10 秒上报都要用）不能被一起清掉，否则本地 / 自定义源每次都重查详情。
+    #[test]
+    fn progress_report_keeps_info_and_identity_cache_for_that_source() {
+        let hits = vec![hit(
+            "a",
+            "1",
+            "Some Movie",
+            crate::models::MediaKind::Movie,
+            Some(2023),
+            0.0,
+        )];
+        let (mock, detail_calls, search_calls, info_calls) = counting_all("a", hits);
+        let mut hub = MediaHub::new();
+        hub.add_source("a", mock).unwrap();
+
+        hub.detail("a:1").unwrap();
+        hub.search("some").unwrap();
+        hub.media_info("a:1").unwrap();
+        let before = hub.content_identity("a:1");
+        assert_eq!(before.content_key, "tmdb:movie:157336");
+        assert_eq!(detail_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(search_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(info_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        hub.report_progress("a:1", 30, 100).unwrap();
+
+        assert_eq!(hub.content_identity("a:1").content_key, before.content_key);
+        assert_eq!(
+            detail_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "identity 命中不应重新查详情"
+        );
+        hub.media_info("a:1").unwrap();
+        assert_eq!(
+            info_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "媒体信息缓存应保留"
+        );
+
+        hub.detail("a:1").unwrap();
+        assert_eq!(detail_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        hub.search("some").unwrap();
+        assert_eq!(search_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// 源替换才清该源全部四类缓存，且不影响其它源。
+    #[test]
+    fn replace_entry_clears_only_replaced_source_caches() {
+        let a_hits = vec![hit(
+            "a",
+            "1",
+            "Some Movie",
+            crate::models::MediaKind::Movie,
+            Some(2023),
+            0.0,
+        )];
+        let b_hits = vec![hit(
+            "b",
+            "1",
+            "Some Movie",
+            crate::models::MediaKind::Movie,
+            Some(2023),
+            0.0,
+        )];
+        let (a_old, _, _, _) = counting_all("a", a_hits.clone());
+        let (b, b_detail, b_search, b_info) = counting_all("b", b_hits);
+        let mut hub = MediaHub::new();
+        hub.add_source("a", a_old).unwrap();
+        hub.add_source("b", b).unwrap();
+
+        hub.detail("a:1").unwrap();
+        hub.detail("b:1").unwrap();
+        hub.media_info("a:1").unwrap();
+        hub.media_info("b:1").unwrap();
+        hub.search("some").unwrap();
+        assert_eq!(hub.content_identity("b:1").content_key, "tmdb:movie:157336");
+
+        let (a_new, a_detail, a_search, a_info) = counting_all("a", a_hits);
+        hub.add_source("a", a_new).unwrap();
+
+        // a 的 identities / details 已清：fnos 没有详情缓存时退化成来源身份。
+        assert_eq!(hub.content_identity("a:1").content_key, "src:a:1");
+        hub.detail("a:1").unwrap();
+        hub.media_info("a:1").unwrap();
+        hub.search("some").unwrap();
+        assert_eq!(a_detail.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(a_info.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(a_search.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // b 的四类缓存全部保留。
+        assert_eq!(hub.content_identity("b:1").content_key, "tmdb:movie:157336");
+        hub.detail("b:1").unwrap();
+        hub.media_info("b:1").unwrap();
+        hub.search("some").unwrap();
+        assert_eq!(b_detail.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(b_info.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(b_search.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 放锁后的旧快照查询晚回来时不能把替换前源的数据写回共享缓存。
+    #[test]
+    fn stale_snapshot_cannot_backfill_cache_after_source_replace() {
+        let (old, old_detail, old_search, old_info) = counting_all(
+            "a",
+            vec![hit(
+                "a",
+                "1",
+                "旧片",
+                crate::models::MediaKind::Movie,
+                None,
+                0.0,
+            )],
+        );
+        let mut hub = MediaHub::new();
+        hub.add_source("a", old).unwrap();
+        let snapshot = hub.snapshot();
+
+        let (new, new_detail, new_search, new_info) = counting_all(
+            "a",
+            vec![hit(
+                "a",
+                "1",
+                "新片",
+                crate::models::MediaKind::Movie,
+                None,
+                0.0,
+            )],
+        );
+        hub.add_source("a", new).unwrap();
+
+        // 旧快照把四类缓存都读了一遍：结果给旧调用方，但不能回填共享缓存。
+        let stale = snapshot.detail("a:1").unwrap();
+        assert_eq!(stale.title, "旧片");
+        assert_eq!(snapshot.search("some").unwrap().items[0].title, "旧片");
+        snapshot.media_info("a:1").unwrap();
+        assert_eq!(snapshot.content_identity("a:1").content_key, "src:a:1");
+        assert_eq!(old_detail.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(old_search.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(old_info.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let fresh = hub.detail("a:1").unwrap();
+        assert_eq!(fresh.title, "新片");
+        assert_eq!(new_detail.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            hub.content_identity("a:1").content_key,
+            "tmdb:movie:157336",
+            "旧快照不能把旧身份写进 identities 缓存"
+        );
+        hub.media_info("a:1").unwrap();
+        assert_eq!(new_info.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(hub.search("some").unwrap().items[0].title, "新片");
+        assert_eq!(new_search.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// 有源失败时搜索结果不进缓存：源抖一下不该让「资源」少一行整整两分钟。

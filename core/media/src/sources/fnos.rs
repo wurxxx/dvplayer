@@ -615,34 +615,54 @@ impl FnOsSource {
 
         let list = env.data.flatten().unwrap_or_default();
 
-        // 飞牛的播放记录只有 `parent_guid`（季 id），没有剧集 id。续播和详情页
-        // 都要按整部剧跨季排列，所以按季去重查一次 `/item/<季>` 拿它的
+        // 飞牛只有 `parent_guid`（季 id）。按季去重查一次 `/item/<季>` 拿它的
         // `parent_guid`（= 剧集 id）。查询失败就留空，两端还有上溯兜底。
-        let mut season_to_series: HashMap<String, String> = HashMap::new();
+        // 以前逐季串行问，记录一多（不同季几个）首屏「继续观看」就要叠好几轮
+        // RTT；这里最多 4 路并发（与 hub 逐源收集同口径，避免一窝蜂打服务器）。
+        let mut seen_seasons: HashSet<String> = HashSet::new();
         let seasons: Vec<String> = list
             .iter()
             .filter_map(|d| d.parent_guid.clone().filter(|s| !s.is_empty()))
+            .filter(|season| seen_seasons.insert(season.clone()))
             .collect();
-        for season in seasons {
-            if season_to_series.contains_key(&season) {
-                continue;
-            }
-            let path = format!("/item/{season}");
-            if let Ok(env) = self.send::<serde_json::Value>(
-                Method::GET,
-                &path,
-                &BTreeMap::new(),
-                None,
-            ) {
-                if let Some(series) = env
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("parent_guid"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty() && *s != season)
-                {
-                    season_to_series.insert(season.clone(), series.to_string());
-                }
+        let gate = crate::ffi::Gate::new(4);
+        let fetched: Vec<(String, Option<String>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = seasons
+                .iter()
+                .map(|season| {
+                    let gate = &gate;
+                    scope.spawn(move || {
+                        let _permit = gate.enter();
+                        let path = format!("/item/{season}");
+                        let series = self
+                            .send::<serde_json::Value>(
+                                Method::GET,
+                                &path,
+                                &BTreeMap::new(),
+                                None,
+                            )
+                            .ok()
+                            .and_then(|env| {
+                                env.data
+                                    .as_ref()
+                                    .and_then(|d| d.get("parent_guid"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty() && *s != season)
+                                    .map(str::to_string)
+                            });
+                        (season.clone(), series)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect()
+        });
+        let mut season_to_series: HashMap<String, String> = HashMap::new();
+        for (season, series) in fetched {
+            if let Some(series) = series {
+                season_to_series.insert(season, series);
             }
         }
 

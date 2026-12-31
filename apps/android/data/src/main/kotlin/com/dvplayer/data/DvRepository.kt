@@ -701,6 +701,13 @@ open class DvRepository(
     }
     private val coverLock = Mutex()
 
+    /**
+     * 在途封面任务（单飞去重）：同一 [LibraryCoverKey] 只拼一次，多张库卡 /
+     * 重组共享结果。读写都在 [coverLock] 内；拼贴取图本身在锁外跑，
+     * 不再拿全局锁把不同库的封面串成一条队。
+     */
+    private val coverInflight = mutableMapOf<LibraryCoverKey, CompletableDeferred<Bitmap?>>()
+
     fun sourceContentRevision(sourceId: String): Int = coverRevisions[sourceId] ?: 0
 
     private fun invalidateLibraryCovers(sourceId: String) {
@@ -741,30 +748,50 @@ open class DvRepository(
         )
     }
 
-    suspend fun libraryCover(key: LibraryCoverKey): Bitmap? = coverLock.withLock {
+    suspend fun libraryCover(key: LibraryCoverKey): Bitmap? {
         fun current(): Boolean = sourceContentRevision(key.sourceId) == key.revision &&
             (key.allowOffline || !connecting) && key.sourceId !in reconnecting &&
             libraryCollagePrefs[key.sourceId] == LibraryCollageOptions(true, key.style) &&
             configs.any { it.id == key.sourceId }
 
-        if (!current()) return@withLock null
-        covers.get(key)?.let { return@withLock it }
-        try {
-            // 素材键不带命名空间：与海报行同 URL 同宽度共用同一缓存键，
-            // 首拉不再各下一份；拼贴成品仍按 [LibraryCoverKey]（含 revision）独立缓存。
-            val cover = LibraryCollage.compose(
-                this, key.posters, key.backdrops, key.title, key.style,
-            ) ?: return@withLock null
-            currentCoroutineContext().ensureActive()
-            if (!current()) return@withLock null
-            covers.put(key, cover)
-            cover
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A failed image request must not poison the cache; the next visit/refresh retries.
-            null
+        if (!current()) return null
+        covers.get(key)?.let { return it }
+        val flight = coverLock.withLock {
+            coverInflight[key] ?: CompletableDeferred<Bitmap?>().also { flight ->
+                coverInflight[key] = flight
+                // 与 bitmap 一样在独立 scope 里完成：leader 调用方被取消时任务继续跑，
+                // 不会把取消当成成功的 null 广播给同键等待者，结果也照样落缓存。
+                imageFetchScope.launch {
+                    val result = try {
+                        var composed: Bitmap? = null
+                        if (current()) {
+                            composed = covers.get(key) ?: LibraryCollage.compose(
+                                this@DvRepository, key.posters, key.backdrops, key.title, key.style,
+                            )
+                            currentCoroutineContext().ensureActive()
+                            if (composed != null) {
+                                if (current()) covers.put(key, composed) else composed = null
+                            }
+                        }
+                        composed
+                    } catch (cancelled: CancellationException) {
+                        flight.cancel(cancelled)
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A failed image request must not poison the cache; the next visit/refresh retries.
+                        null
+                    } finally {
+                        withContext(NonCancellable) {
+                            coverLock.withLock {
+                                if (coverInflight[key] === flight) coverInflight.remove(key)
+                            }
+                        }
+                    }
+                    flight.complete(result)
+                }
+            }
         }
+        return flight.await()
     }
 
     // ---------------------------------------------------------------- 连接

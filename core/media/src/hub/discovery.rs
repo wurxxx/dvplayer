@@ -239,49 +239,54 @@ impl MediaHub {
         let mut seen = HashSet::new();
         let mut next_state = None;
         let mut meta = None;
-        for chunk in self.entries.chunks(COLLECT_CONCURRENCY) {
-            let results = std::thread::scope(|threads| {
-                let handles: Vec<_> = chunk.iter().map(|entry| {
-                    let cursor = match (&target, &state) {
-                        (Some((source, _)), Some(state)) if source == &entry.id => Some(state),
-                        _ => None,
-                    };
-                    threads.spawn(move || entry.scoped(self, scope_ref, page, cursor))
-                }).collect();
-                handles.into_iter().map(|h| h.join()).collect::<Vec<_>>()
-            });
-            for (entry, result) in chunk.iter().zip(results) {
-                let Ok(Ok(ScopedPage { mut rows, more: has_next, next_cursor, meta: source_meta })) = result else {
-                    errors.push(format!("{}：暂时无法读取，请重试", entry.source.name()));
-                    continue;
+        // 最多 COLLECT_CONCURRENCY 个源同时问，但不再按块等齐：慢源只占住
+        // 自己那个槽位，空出来的槽位立刻跑后面的源（和 `MediaHub::search` 同口径）。
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        let results: Vec<_> = std::thread::scope(|threads| {
+            let handles: Vec<_> = self.entries.iter().map(|entry| {
+                let gate = &gate;
+                let cursor = match (&target, &state) {
+                    (Some((source, _)), Some(state)) if source == &entry.id => Some(state),
+                    _ => None,
                 };
-                more |= has_next;
-                if entry.offline && !rows.is_empty() {
-                    errors.push(format!("{}：正在显示本机索引，联网后可播放", entry.source.name()));
+                threads.spawn(move || {
+                    let _permit = gate.enter();
+                    entry.scoped(self, scope_ref, page, cursor)
+                })
+            }).collect();
+            handles.into_iter().map(|h| h.join()).collect::<Vec<_>>()
+        });
+        for (entry, result) in self.entries.iter().zip(results) {
+            let Ok(Ok(ScopedPage { mut rows, more: has_next, next_cursor, meta: source_meta })) = result else {
+                errors.push(format!("{}：暂时无法读取，请重试", entry.source.name()));
+                continue;
+            };
+            more |= has_next;
+            if entry.offline && !rows.is_empty() {
+                errors.push(format!("{}：正在显示本机索引，联网后可播放", entry.source.name()));
+            }
+            if let Some((_, key)) = target.as_ref().filter(|(source, _)| source == &entry.id) {
+                meta = source_meta;
+                if has_next && !rows.is_empty() && page < MAX_CURSOR_PAGE {
+                    next_state = Some(CursorState {
+                        version: CURSOR_VERSION,
+                        key: *key,
+                        page: page + 1,
+                        cursor: next_cursor,
+                    });
                 }
-                if let Some((_, key)) = target.as_ref().filter(|(source, _)| source == &entry.id) {
-                    meta = source_meta;
-                    if has_next && !rows.is_empty() && page < MAX_CURSOR_PAGE {
-                        next_state = Some(CursorState {
-                            version: CURSOR_VERSION,
-                            key: *key,
-                            page: page + 1,
-                            cursor: next_cursor,
-                        });
-                    }
-                }
-                let priority = self.entries.iter().position(|e| e.id == entry.id).unwrap();
-                for item in &mut rows { promote_episode(item); }
-                qualify_items(&entry.id, &mut rows);
-                for item in rows {
-                    if !seen.insert(item.id.clone()) { continue; }
-                    let key = GroupKey::of(&item);
-                    let candidate = Candidate { item, priority, source_id: entry.id.clone(), source_name: entry.source.name().into() };
-                    if let Some(group) = groups.iter_mut().find_map(|g| g.key.absorb(&key).then_some(g)) {
-                        group.push(candidate);
-                    } else {
-                        groups.push(Group::new(key, candidate));
-                    }
+            }
+            let priority = self.entries.iter().position(|e| e.id == entry.id).unwrap();
+            for item in &mut rows { promote_episode(item); }
+            qualify_items(&entry.id, &mut rows);
+            for item in rows {
+                if !seen.insert(item.id.clone()) { continue; }
+                let key = GroupKey::of(&item);
+                let candidate = Candidate { item, priority, source_id: entry.id.clone(), source_name: entry.source.name().into() };
+                if let Some(group) = groups.iter_mut().find_map(|g| g.key.absorb(&key).then_some(g)) {
+                    group.push(candidate);
+                } else {
+                    groups.push(Group::new(key, candidate));
                 }
             }
         }
@@ -354,17 +359,52 @@ impl MediaHub {
             candidates[0].progress = live_progress(own.source.as_ref(), raw).unwrap_or(0.0);
         }
         let mut seen = HashSet::new();
-        let mut rows = Vec::new();
+        // 候选源的版本探测互不依赖：Movie 先拿好每个候选的行，再并发查
+        // PlaybackInfo（最多 COLLECT_CONCURRENCY 路），输出顺序仍按候选顺序。
+        let mut pending: Vec<(ItemSource, Option<(&Entry, String)>)> = Vec::new();
         for mut row in candidates {
             if !seen.insert(row.item_id.clone()) { continue; }
             let (entry, raw) = self.route(&row.item_id)?;
-            if entry.cloud() && row.label.is_none() { row.label = file_label(raw); }
+            let raw = raw.to_string();
+            if entry.cloud() && row.label.is_none() { row.label = file_label(&raw); }
             if entry.offline {
                 row.available = false;
                 row.label = Some("离线，请重新连接".into());
             }
-            if detail.kind == MediaKind::Movie && !entry.offline {
-                match self.version_rows(entry, raw, row.progress) {
+            let lookup = (detail.kind == MediaKind::Movie && !entry.offline)
+                .then_some((entry, raw));
+            pending.push((row, lookup));
+        }
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        let lookups: Vec<Option<Result<Vec<ItemSource>>>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = pending
+                .iter()
+                .map(|(row, lookup)| {
+                    let gate = &gate;
+                    lookup.as_ref().map(|(entry, raw)| {
+                        let progress = row.progress;
+                        scope.spawn(move || {
+                            let _permit = gate.enter();
+                            self.version_rows(entry, raw, progress)
+                        })
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.map(|handle| {
+                        handle
+                            .join()
+                            .unwrap_or_else(|_| Err(MediaError::Other("版本查询内部错误".into())))
+                    })
+                })
+                .collect()
+        });
+        let mut rows = Vec::new();
+        for ((mut row, _), lookup) in pending.into_iter().zip(lookups) {
+            if let Some(lookup) = lookup {
+                match lookup {
                     Ok(versions) if !versions.is_empty() => { rows.extend(versions); continue; }
                     Err(_) => { row.available = false; row.label = Some("无法读取版本，请重试".into()); }
                     _ => {}
@@ -406,29 +446,73 @@ impl MediaHub {
                     progress:if detail.is_watched==Some(true) {1.0} else {0.0},available:!own.offline });
             }
         }
-        for show in shows.into_iter().filter(|s| s.available && s.item_id != parent).take(32) {
-            for page in 1..=8 {
-                let Ok(batch) = self.children(&show.item_id,page,200,&query) else { break; };
-                let more = batch.has_more();
-                let mut matched = false;
-                for item in batch.items {
-                    if episode_coordinates(&item) != Some(coords) { continue; }
-                    matched = true;
-                    if !seen.insert(item.id.clone()) { continue; }
-                    let route_id = item.id.clone();
-                    let Ok((entry,raw)) = self.route(&route_id) else { continue; };
-                    let label = file_label(raw);
-                    match self.version_rows(entry,raw,item.progress) {
-                        Ok(extra) if extra.is_empty() => rows.push(ItemSource { source_id:entry.id.clone(),
-                            source_name:entry.source.name().into(),label,item_id:item.id,
-                            progress:item.progress,resolution:item.resolution,available:!entry.offline }),
-                        Ok(extra) => rows.extend(extra),
-                        Err(_) => rows.push(ItemSource { source_id:entry.id.clone(),source_name:entry.source.name().into(),
-                            label:Some("暂时无法读取此集版本".into()),item_id:item.id,progress:item.progress,
-                            resolution:item.resolution,available:false }),
-                    }
+        let shows: Vec<_> = shows
+            .into_iter()
+            .filter(|s| s.available && s.item_id != parent)
+            .take(32)
+            .collect();
+        // 各候选剧集互不依赖：并行翻页找同季同集号（最多 COLLECT_CONCURRENCY
+        // 路），结果按剧集原顺序合并；以前逐剧串行，每部再逐页串行。
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        let looked_up: Vec<Vec<(String, std::result::Result<Vec<ItemSource>, ItemSource>)>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = shows
+                    .iter()
+                    .map(|show| {
+                        let gate = &gate;
+                        let query = &query;
+                        scope.spawn(move || {
+                            let _permit = gate.enter();
+                            let mut matches = Vec::new();
+                            for page in 1..=8 {
+                                let Ok(batch) = self.children(&show.item_id, page, 200, query) else {
+                                    break;
+                                };
+                                let more = batch.has_more();
+                                let mut matched = false;
+                                for item in batch.items {
+                                    if episode_coordinates(&item) != Some(coords) { continue; }
+                                    matched = true;
+                                    let matched_id = item.id.clone();
+                                    let route_id = item.id.clone();
+                                    let Ok((entry, raw)) = self.route(&route_id) else { continue; };
+                                    let label = file_label(raw);
+                                    let outcome = match self.version_rows(entry, raw, item.progress) {
+                                        Ok(extra) if extra.is_empty() => Ok(vec![ItemSource {
+                                            source_id: entry.id.clone(),
+                                            source_name: entry.source.name().into(), label,
+                                            item_id: item.id, progress: item.progress,
+                                            resolution: item.resolution, available: !entry.offline,
+                                        }]),
+                                        Ok(extra) => Ok(extra),
+                                        Err(_) => Err(ItemSource {
+                                            source_id: entry.id.clone(),
+                                            source_name: entry.source.name().into(),
+                                            label: Some("暂时无法读取此集版本".into()),
+                                            item_id: item.id, progress: item.progress,
+                                            resolution: item.resolution, available: false,
+                                        }),
+                                    };
+                                    matches.push((matched_id, outcome));
+                                }
+                                if matched || !more { break; }
+                            }
+                            matches
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap_or_default())
+                    .collect()
+            });
+        for matched in looked_up {
+            for (matched_id, outcome) in matched {
+                if !seen.insert(matched_id) { continue; }
+                match outcome {
+                    Ok(extra) => rows.extend(extra),
+                    Err(row) => rows.push(row),
                 }
-                if matched || !more { break; }
             }
         }
         rows

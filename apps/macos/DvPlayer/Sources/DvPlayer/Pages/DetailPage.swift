@@ -186,6 +186,10 @@ struct DetailPage: View {
     /// 其它源「同一集」的最大进度（0–1）。剧集在「资源」里只有整剧进度，
     /// 要按季 + 集号找到同一集再比。
     @State private var crossEpisodeProgress: Double?
+    /// 上次跨源同集扫描的输入指纹：loadSources 与 load() 会对同一版本各调
+    /// 一次，相同指纹直接复用结果，不再重扫各源 children/playSource。
+    /// 无续播集 / 无核心等提前返回路径会清空它，避免留下「已扫过」的假象。
+    @State private var crossEpisodeProgressKey = ""
     /// 同一部片在各源的条目（详情页「资源」）。
     @State private var sources: [ItemSource] = []
     /// 当前播放目标的版本行（label / available）与运行期缓存。
@@ -2177,6 +2181,7 @@ struct DetailPage: View {
             mergedStart = nil
             traktProgress = nil
             crossEpisodeProgress = nil
+            crossEpisodeProgressKey = ""
             selectedRangeStart = 0
             collapsedRangeStart = 0
             jumpEpisodeID = nil
@@ -2266,10 +2271,9 @@ struct DetailPage: View {
         guard version == loadVersion else { return }
         detail = loaded
 
-        // 演职人员对整部剧取，和 Windows 一致。
-        let loadedPeople = (try? await core.people(requestedId)) ?? []
-        guard version == loadVersion else { return }
-        people = loadedPeople
+        // 演职人员对整部剧取，和 Windows 一致。与下面的选集 / 资源并行，
+        // 以前串行 await 把演职人员的一轮 RTT 叠在首屏关键路径上。
+        let peopleTask = Task { (try? await core.people(requestedId)) ?? [] }
 
         // 「资源」要跨源再搜一遍，慢一点，别挡首屏。
         Task { await loadSources(version: version) }
@@ -2277,6 +2281,8 @@ struct DetailPage: View {
 
         guard let kind = detail?.kind.lowercased(),
               ["series", "tv", "season", "folder"].contains(kind) else {
+            people = await peopleTask.value
+            guard version == loadVersion else { return }
             await loadMediaInfo(version: version)
             await loadCrossSourceEpisodeProgress(version: version)
             guard version == loadVersion else { return }
@@ -2313,6 +2319,8 @@ struct DetailPage: View {
             }
         }
 
+        people = await peopleTask.value
+        guard version == loadVersion else { return }
         await loadMediaInfo(version: version)
         await loadCrossSourceEpisodeProgress(version: version)
         guard version == loadVersion else { return }
@@ -2627,24 +2635,60 @@ struct DetailPage: View {
         guard let resume = resumeEpisode, sources.count > 1 else {
             guard version == loadVersion else { return }
             crossEpisodeProgress = nil
+            crossEpisodeProgressKey = ""
             applyMergedResume()
             return
         }
+        guard version == loadVersion else { return }
 
         let season = currentSeasonNumber
         let number = resume.number
         let target = playTargetId
+        // 源进度 / 可用性也进指纹：标记看完后同一 version 会重取 sources，
+        // 不带上它们就会复用旧扫描结果。
+        let sourceFingerprint = sources
+            .map { "\($0.itemId):\($0.progress):\($0.available)" }
+            .joined(separator: ",")
+        let scanKey = [String(version), effectiveId, resume.id, String(season ?? -1),
+                       String(number), sourceFingerprint]
+            .joined(separator: "|")
+        if crossEpisodeProgressKey == scanKey { return }
+        crossEpisodeProgressKey = scanKey
         var best: Double?
 
-        for source in sources
-        where source.itemId != effectiveId && source.itemId != target {
-            if let value = await episodeProgress(
-                in: source.itemId, season: season, number: number) {
-                best = max(best ?? 0, value)
+        // 各候选源并发探测：以前逐源串行 children(+playSource)，源多时
+        // 耗时线性叠加，而且这里只是一笔后台合并参考值，不该拖住详情。
+        // 把 core 与源类型表取成不可变值传给静态方法，task group 不捕获 self。
+        guard let core = state.core else {
+            if crossEpisodeProgressKey == scanKey { crossEpisodeProgressKey = "" }
+            crossEpisodeProgress = nil
+            applyMergedResume()
+            return
+        }
+        let ownerKinds = Dictionary(
+            state.settings.sources.map { ($0.id, $0.kind) },
+            uniquingKeysWith: { first, _ in first })
+        let candidates = sources.filter { $0.itemId != effectiveId && $0.itemId != target }
+        await withTaskGroup(of: Double?.self) { group in
+            for source in candidates {
+                let sourceId = source.itemId
+                group.addTask {
+                    await Self.episodeProgress(
+                        core: core, ownerKinds: ownerKinds,
+                        in: sourceId, season: season, number: number)
+                }
+            }
+            for await value in group {
+                if let value { best = max(best ?? 0, value) }
             }
         }
 
-        guard version == loadVersion else { return }
+        guard version == loadVersion else {
+            if crossEpisodeProgressKey == scanKey { crossEpisodeProgressKey = "" }
+            return
+        }
+        // 切季 / 新一轮扫描已经接管结果时，旧扫描晚到不能再覆盖。
+        guard crossEpisodeProgressKey == scanKey else { return }
         crossEpisodeProgress = best
         if let best {
             NSLog("[Detail] 跨源同集 E%d 最大进度 %.0f%%", number, best * 100)
@@ -2656,10 +2700,9 @@ struct DetailPage: View {
 
     /// 另一个源的同一部剧里找同季同集号的那一集，返回它的播放进度（0–1）。
     /// 只认 1%–99.5%：另一源已看完的集不拿来覆盖，免得把这一集从 0 重播。
-    private func episodeProgress(in sourceItemId: String, season: Int?,
-                                 number: Int) async -> Double? {
-        guard let core = state.core else { return nil }
-
+    private static func episodeProgress(core: Core, ownerKinds: [String: String],
+                                        in sourceItemId: String, season: Int?,
+                                        number: Int) async -> Double? {
         var episode: MediaItem?
         let first = try? await core.children(sourceItemId, pageSize: 300)
         let kids = first?.items ?? []
@@ -2684,7 +2727,7 @@ struct DetailPage: View {
         guard let episode else { return nil }
         // 网盘条目的直链只在用户明确点播放时解析；跨源进度用索引里的进度字段。
         let owner = episode.id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
-        let ownerKind = state.settings.sources.first { $0.id == owner }?.kind ?? ""
+        let ownerKind = ownerKinds[owner] ?? ""
         if ownerKind == "p115" || ownerKind == "quark" {
             return episode.progress > 0.01 && episode.progress < 0.995 ? episode.progress : nil
         }

@@ -120,6 +120,7 @@ fun TvSourceManagerDialogs(
         TvCustomSourceDialog(
             initial = target.initial,
             onDismiss = { manager.custom = null },
+            onReconnect = { id -> scope.launch { repo.reconnect(id) } },
         )
     }
 

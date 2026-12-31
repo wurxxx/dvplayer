@@ -173,7 +173,6 @@ class HomeFeed(
             if (repo.libraryErrors.isNotEmpty()) {
                 runCatchingNoCancellation { repo.refreshLibraries() }
             }
-            val resume = loadResume()
             // 源顺序跟着 connections 的顺序，交错合并也按这个顺序。
             // 当前源（TV 手动切源）非空时只留它；id 不在配置里（被删）退回全部。
             val active = resolveActive()
@@ -197,7 +196,16 @@ class HomeFeed(
             // 失败原因（源 id → 错误文本）：库列表读取失败 / items 取数失败都记，
             // 轮末给 [loadError] 取用（当前源优先）。
             val failureReasons = mutableMapOf<String, String>()
+            // 继续观看（全源 records）与各源最近添加并行取：以前先串行等
+            // records 回来才发每源 items，慢源记录会拖住整个首屏。两边谁先
+            // 回来谁先 publish，最后再合并一次。
+            val resumeRef = java.util.concurrent.atomic.AtomicReference<List<HomeCard>>(emptyList())
             coroutineScope {
+                launch {
+                    val cards = loadResume()
+                    resumeRef.set(cards)
+                    publish(cards, bySource)
+                }
                 sources.forEach { sid ->
                     launch {
                         val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" }
@@ -235,11 +243,11 @@ class HomeFeed(
                             bySource[sid] = page.items.take(RECENT_ROW_SIZE).map(::recentCard)
                         }
                         synchronized(heroPages) { heroPages[sid] = page.items }
-                        publish(resume, bySource)
+                        publish(resumeRef.get(), bySource)
                     }
                 }
             }
-            publish(resume, bySource)
+            publish(resumeRef.get(), bySource)
             // 空手而归判定：没有任何可聚合的源（全部源没连上 / 当前源未连上），
             // 或所有可聚合的源 items 取数都失败（含库列表读取失败）。源连上了
             // 但没有可见库且没有错误不算失败（合法空态，行区照走「暂无内容」占位）。
@@ -252,6 +260,9 @@ class HomeFeed(
             } else {
                 null
             }
+            // 首屏行已经落地，loading 先收；hero 是更重的后台补全（含分批详情），
+            // 不再让加载胶囊陪它等预算跑完。
+            loading = false
             // 行不等 hero：hero 取数更重（含分批详情），放后面单独跑。
             loadHeroes(sources, heroPages)
         } finally {

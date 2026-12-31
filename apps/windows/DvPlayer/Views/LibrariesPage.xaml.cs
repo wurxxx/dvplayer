@@ -1024,15 +1024,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         // 详情补齐横版图和简介，不挡首屏。
         _ = UpgradeHeroAsync(snapshots, sourceId, version);
 
-        // 库卡片与分组里的海报最后补，先把结构画出来。
-        var all = sections.SelectMany(s2 => s2.Items).ToList();
-        await Task.WhenAll(all.Select(c => c.ApplyPosterAsync(c.PosterPath))).ConfigureAwait(true);
-        await Task.WhenAll(_libraryCards
-            .SelectMany(c => c.Arts)
-            .Where(a => !string.IsNullOrWhiteSpace(a.Path))
-            .Select(a => a.ApplyPosterAsync(a.Path))).ConfigureAwait(true);
-        Trace("首屏海报下载完成");
-
+        // 快照不等海报：结构 / 列表 / 记录已经齐了就先落盘，下次启动直接铺出来；
+        // 以前要等全部海报（含慢图 / 超时）下完才写，慢图会把快照写盘一起拖住。
         var snapshotRecords = recordsResult.Ok && recordsResult.Data is not null
             ? recordsResult.Data
                 .Where(r => isPrivateSession
@@ -1041,6 +1034,15 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                 .ToList()
             : null;
         WriteSnapshot(sourceId, snapshots, _heroPool, snapshotRecords);
+
+        // 库卡片与分组里的海报最后补，先把结构画出来。
+        var all = sections.SelectMany(s2 => s2.Items).ToList();
+        await Task.WhenAll(all.Select(c => c.ApplyPosterAsync(c.PosterPath))).ConfigureAwait(true);
+        await Task.WhenAll(_libraryCards
+            .SelectMany(c => c.Arts)
+            .Where(a => !string.IsNullOrWhiteSpace(a.Path))
+            .Select(a => a.ApplyPosterAsync(a.Path))).ConfigureAwait(true);
+        Trace("首屏海报下载完成");
     }
 
     // —— 首页媒体库配置（顺序 / 别名 / 隐藏）——
@@ -1564,8 +1566,8 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                             await Task.WhenAll(posterTask, backdropTask)
                                 .WaitAsync(cancellation).ConfigureAwait(true);
                             if (!Current()) return;
-                            var validPosters = posterTask.Result.OfType<BitmapSource>().ToList();
-                            var validBackdrops = backdropTask.Result.OfType<BitmapSource>().ToList();
+                            var validPosters = (await posterTask).OfType<BitmapSource>().ToList();
+                            var validBackdrops = (await backdropTask).OfType<BitmapSource>().ToList();
                             collage = Services.LibraryCollage.Compose(validPosters, validBackdrops,
                                 title, options.Style);
                             if (collage is not null && validPosters.Count == posters.Count &&

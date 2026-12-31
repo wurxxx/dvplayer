@@ -1003,20 +1003,24 @@ impl JellyfinSource {
     }
 
     pub fn play_source(&self, item_id: &str) -> Result<PlaySource> {
-        let (item_id, selector) = routing::split(item_id);
-        let item = self.item(item_id)?;
-        let user = self.user_id()?;
-        let info: PlaybackInfoDto = self
-            .post_json(
-                &format!("/Items/{item_id}/PlaybackInfo"),
-                &serde_json::json!({ "UserId": user }),
-            )
-            .map_err(|err| {
-                // 以前 `unwrap_or_default()` 把错误吞掉，返回一个没有 MediaSourceId、
-                // 没有轨道、时长 0 的「成功」，播放器只能黑屏。
-                MediaError::Other(format!("读取播放信息失败：{err}"))
-            })?;
+        let (base, selector) = routing::split(item_id);
+        let (item, playback) = self.fetch_detail_raw(base)?;
+        let info = playback.map_err(|err| {
+            // 以前 `unwrap_or_default()` 把错误吞掉，返回一个没有 MediaSourceId、
+            // 没有轨道、时长 0 的「成功」，播放器只能黑屏。
+            MediaError::Other(format!("读取播放信息失败：{err}"))
+        })?;
+        Ok(self.build_play_source(base, selector, &item, &info))
+    }
 
+    /// 用已经取到的条目详情 + PlaybackInfo 拼播放源；`media_bundle` 复用同一份响应。
+    fn build_play_source(
+        &self,
+        item_id: &str,
+        selector: Option<&str>,
+        item: &ItemDto,
+        info: &PlaybackInfoDto,
+    ) -> PlaySource {
         let wanted = routing::field(selector, "media");
         let media = wanted
             .as_deref()
@@ -1116,7 +1120,7 @@ impl JellyfinSource {
             .map(|t| (t.max(0) / TICKS_PER_SECOND) as u64)
             .unwrap_or(0);
 
-        Ok(PlaySource {
+        PlaySource {
             item_id: item_id.to_string(),
             title: item.name.clone(),
             url,
@@ -1149,7 +1153,7 @@ impl JellyfinSource {
             proxy: self.proxy.clone(),
             audio_url: String::new(),
             decryption_key: String::new(),
-        })
+        }
     }
 
     /// 演职人员：条目详情里的 `People` 字段。
@@ -1197,15 +1201,17 @@ impl JellyfinSource {
     /// 详情页「媒体信息」：一次 `PlaybackInfo` 就带全部轨道属性。
     pub fn media_info(&self, item_id: &str) -> Result<MediaInfo> {
         let (base, selector) = routing::split(item_id);
-        let item = self.item(base)?;
-        let user = self.user_id()?;
-        let info: PlaybackInfoDto = self
-            .post_json(
-                &format!("/Items/{base}/PlaybackInfo"),
-                &serde_json::json!({ "UserId": user }),
-            )
-            .unwrap_or_default();
+        let (item, playback) = self.fetch_detail_raw(base)?;
+        let info = playback.unwrap_or_default();
+        Ok(Self::build_media_info(selector, &item, &info))
+    }
 
+    /// 用已经取到的条目详情 + PlaybackInfo 拼媒体信息；`media_bundle` 复用同一份响应。
+    fn build_media_info(
+        selector: Option<&str>,
+        item: &ItemDto,
+        info: &PlaybackInfoDto,
+    ) -> MediaInfo {
         let wanted = routing::field(selector, "media");
         let media = wanted
             .as_deref()
@@ -1296,14 +1302,14 @@ impl JellyfinSource {
         let size_bytes = media.size.or(item.size).filter(|v| *v > 0);
         let added_at = item.date_created.as_deref().and_then(iso8601_to_unix);
 
-        Ok(MediaInfo {
+        MediaInfo {
             path,
             size_bytes,
             added_at,
             video,
             audios,
             subtitles,
-        })
+        }
     }
 
     /// 图片：`path` 形如 `{itemId}/Primary`、`{itemId}/Backdrop/0`、`{itemId}/Logo`。
@@ -1339,6 +1345,19 @@ impl JellyfinSource {
             proxy: self.proxy.clone(),
             object_id: None,
         })
+    }
+
+    fn fetch_detail_raw(
+        &self,
+        item_id: &str,
+    ) -> Result<(ItemDto, Result<PlaybackInfoDto>)> {
+        let item = self.item(item_id)?;
+        let user = self.user_id()?;
+        let playback: Result<PlaybackInfoDto> = self.post_json(
+            &format!("/Items/{item_id}/PlaybackInfo"),
+            &serde_json::json!({ "UserId": user }),
+        );
+        Ok((item, playback))
     }
 
     fn item(&self, item_id: &str) -> Result<ItemDto> {
@@ -1828,6 +1847,25 @@ impl MediaSource for JellyfinSource {
 
     fn media_info(&self, item_id: &str) -> Result<MediaInfo> {
         JellyfinSource::media_info(self, item_id)
+    }
+
+    /// 详情页一次取全：条目详情 + PlaybackInfo 只发一轮，轨道和播放源共用同一份响应
+    /// （以前默认实现并发调 media_info / play_source，同一部片请求两遍）。
+    fn media_bundle(&self, item_id: &str) -> Result<crate::models::MediaBundle> {
+        let (base, selector) = routing::split(item_id);
+        let Ok((item, playback)) = self.fetch_detail_raw(base) else {
+            return Ok(crate::models::MediaBundle { info: None, play: None });
+        };
+        let fallback = PlaybackInfoDto::default();
+        let info = Some(Self::build_media_info(
+            selector,
+            &item,
+            playback.as_ref().unwrap_or(&fallback),
+        ));
+        let play = playback
+            .ok()
+            .map(|info| self.build_play_source(base, selector, &item, &info));
+        Ok(crate::models::MediaBundle { info, play })
     }
 
     fn people(&self, item_id: &str) -> Result<Vec<Person>> {
@@ -2827,7 +2865,7 @@ mod tests {
 
     // —— 季集专用接口 `GET /Shows/{series}/Episodes?SeasonId=` ——
 
-    /// 按脚本依次应答的迷你 HTTP 服务器（全部 GET，无需读请求体）。
+    /// 按脚本依次应答的迷你 HTTP 服务器（读取完整请求头与 Content-Length 请求体）。
     fn mock_server(
         responses: Vec<(&'static str, String)>,
     ) -> (std::net::SocketAddr, std::sync::mpsc::Receiver<Vec<String>>) {
@@ -2847,7 +2885,22 @@ mod tests {
                     let read = stream.read(&mut buffer).unwrap();
                     assert!(read > 0, "请求没读完连接就断了");
                     request.extend_from_slice(&buffer[..read]);
-                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..end]);
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        let total = end + 4 + content_length;
+                        while request.len() < total {
+                            let read = stream.read(&mut buffer).unwrap();
+                            assert!(read > 0, "请求体没读完连接就断了");
+                            request.extend_from_slice(&buffer[..read]);
+                        }
                         break;
                     }
                 }
@@ -3285,5 +3338,89 @@ mod tests {
         let cache = src.season_series.lock().unwrap();
         assert_eq!(cache.get("season-1").map(String::as_str), Some("series-1"));
         assert_eq!(cache.get("season-2").map(String::as_str), Some("series-1"));
+    }
+
+    // —— media_bundle：详情 + PlaybackInfo 只发一轮 ——
+
+    fn bundle_source(address: &std::net::SocketAddr) -> JellyfinSource {
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.user_id = Some("user-1".into());
+        src.auth.set("test-key".into());
+        src
+    }
+
+    #[test]
+    fn media_bundle_shares_one_detail_roundtrip() {
+        let item = serde_json::json!({
+            "Id": "m1",
+            "Name": "某电影",
+            "Type": "Movie",
+            "RunTimeTicks": 72000000000i64
+        })
+        .to_string();
+        let playback = serde_json::json!({
+            "MediaSources": [{
+                "Id": "s1",
+                "Name": "1080p",
+                "Container": "mkv",
+                "RunTimeTicks": 72000000000i64,
+                "MediaStreams": [
+                    { "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
+                    { "Type": "Audio", "Codec": "aac", "Channels": 2 }
+                ]
+            }]
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![("200 OK", item), ("200 OK", playback)]);
+        let src = bundle_source(&address);
+
+        let bundle = crate::sources::MediaSource::media_bundle(&src, "m1").unwrap();
+        let requests = wait_requests(rx);
+
+        assert_eq!(requests.len(), 2, "详情 + PlaybackInfo 只应各请求一次");
+        assert!(requests[0].starts_with("GET /Items/m1?"));
+        assert!(requests[1].starts_with("POST /Items/m1/PlaybackInfo"));
+        let info = bundle.info.expect("应返回媒体信息");
+        assert_eq!(info.video.and_then(|v| v.height), Some(1080));
+        let play = bundle.play.expect("应返回播放源");
+        assert!(play.url.contains("/Videos/m1/stream"));
+    }
+
+    #[test]
+    fn media_bundle_keeps_info_when_playback_info_fails() {
+        let item = serde_json::json!({
+            "Id": "m1",
+            "Name": "某电影",
+            "Type": "Movie"
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![
+            ("200 OK", item),
+            ("500 Internal Server Error", "{\"Error\":\"boom\"}".into()),
+        ]);
+        let src = bundle_source(&address);
+
+        let bundle = crate::sources::MediaSource::media_bundle(&src, "m1").unwrap();
+        let requests = wait_requests(rx);
+
+        assert_eq!(requests.len(), 2);
+        assert!(bundle.info.is_some(), "PlaybackInfo 失败时仍应返回详情媒体信息");
+        assert!(bundle.play.is_none(), "PlaybackInfo 失败时没有播放源");
+    }
+
+    #[test]
+    fn media_bundle_returns_empty_bundle_when_detail_fails() {
+        let (address, rx) = mock_server(vec![
+            ("500 Internal Server Error", "{\"Error\":\"boom\"}".into()),
+        ]);
+        let src = bundle_source(&address);
+
+        let bundle = crate::sources::MediaSource::media_bundle(&src, "m1").unwrap();
+        let requests = wait_requests(rx);
+
+        assert_eq!(requests.len(), 1, "详情失败后不应再发 PlaybackInfo");
+        assert!(bundle.info.is_none());
+        assert!(bundle.play.is_none());
     }
 }

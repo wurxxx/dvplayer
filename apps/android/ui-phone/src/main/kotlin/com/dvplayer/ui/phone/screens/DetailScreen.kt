@@ -112,6 +112,8 @@ import com.dvplayer.ui.phone.ui.cleanTitle
 import com.dvplayer.ui.phone.ui.WatchedBadge
 import com.dvplayer.ui.phone.ui.isItemWatched
 import com.dvplayer.ui.phone.ui.showsEpisodeProgress
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import com.dvplayer.data.runCatchingNoCancellation
 
@@ -564,11 +566,17 @@ private fun DetailBody(
             return@LaunchedEffect
         }
         val target = currentPlayableTarget()
-        var best: Double? = null
-        for (src in seriesRows) {
-            if (src.itemId == effectiveId || src.itemId == target) continue
-            val p = crossEpisodeProgress(repo, src.itemId, season, number)
-            if (p != null && (best == null || p > best)) best = p
+        // 各候选源并行探测同集进度：以前逐源串行，每个源 childrenAll(+playSource)
+        // 都是一串 RTT，源多时线性放大。
+        val best = coroutineScope {
+            seriesRows
+                .filter { it.itemId != effectiveId && it.itemId != target }
+                .map { src ->
+                    async { crossEpisodeProgress(repo, src.itemId, season, number) }
+                }
+                .map { it.await() }
+                .filterNotNull()
+                .maxOrNull()
         }
         crossEpisodeBest = best
     }
@@ -611,68 +619,79 @@ private fun DetailBody(
             favorite = d.isFavorite == true
             watched = d.isWatched == true
 
-            // 选集：先列季，再拿选中那一季的集；单季（singleChildId）少走一步。
-            // 每次都重取：播放结束后集的 progress 变了，续播集要跟着换。
-            // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
-            // 只取第一页会静默丢集。
-            val kids = runCatchingNoCancellation {
-                repo.childrenAll(d.singleChildId ?: d.id, pageSize = 200)
-            }.getOrDefault(emptyList())
-            if (kids.any { it.kind == "season" }) {
-                // 多季：按季号排，默认停在入口那一季（从继续观看进来时是 S02）。
-                val sorted = kids.sortedBy { it.seasonNumber ?: 0 }
-                seasons = sorted
-                val chosen = selectedSeasonId?.takeIf { id -> sorted.any { it.id == id } }
-                    ?: pendingSeasonId?.takeIf { id -> sorted.any { it.id == id } }
-                    ?: sorted.firstOrNull()?.id
-                selectedSeasonId = chosen
-                pendingSeasonId = null
-                didAutoJumpEpisode = false
-                episodes = chosen?.let { id ->
-                    // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
-                    runCatchingNoCancellation { repo.childrenAll(id) }.getOrDefault(emptyList())
-                } ?: emptyList()
-            } else {
-                seasons = emptyList()
-                selectedSeasonId = null
-                pendingSeasonId = null
-                episodes = kids
+            // 选集 / 续播记录 / 演职人员互不依赖，全部并行取：以前
+            // records（全源）与 people 串在选集之后，每多一步就多一份 RTT。
+            coroutineScope {
+                val recordsDeferred = async {
+                    runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+                }
+                val peopleDeferred = async {
+                    runCatchingNoCancellation { repo.people(d.id) }.getOrDefault(emptyList())
+                }
+
+                // 选集：先列季，再拿选中那一季的集；单季（singleChildId）少走一步。
+                // 每次都重取：播放结束后集的 progress 变了，续播集要跟着换。
+                // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
+                // 只取第一页会静默丢集。
+                val kids = runCatchingNoCancellation {
+                    repo.childrenAll(d.singleChildId ?: d.id, pageSize = 200)
+                }.getOrDefault(emptyList())
+                if (kids.any { it.kind == "season" }) {
+                    // 多季：按季号排，默认停在入口那一季（从继续观看进来时是 S02）。
+                    val sorted = kids.sortedBy { it.seasonNumber ?: 0 }
+                    seasons = sorted
+                    val chosen = selectedSeasonId?.takeIf { id -> sorted.any { it.id == id } }
+                        ?: pendingSeasonId?.takeIf { id -> sorted.any { it.id == id } }
+                        ?: sorted.firstOrNull()?.id
+                    selectedSeasonId = chosen
+                    pendingSeasonId = null
+                    didAutoJumpEpisode = false
+                    episodes = chosen?.let { id ->
+                        // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+                        runCatchingNoCancellation { repo.childrenAll(id) }.getOrDefault(emptyList())
+                    } ?: emptyList()
+                } else {
+                    seasons = emptyList()
+                    selectedSeasonId = null
+                    pendingSeasonId = null
+                    episodes = kids
+                }
+                // 按集号升序：接口多半按「最近添加」倒序给，直接摆出来是 E13、E12…
+                episodes = episodes
+                    .filter { ep -> ep.kind == "episode" || ep.isPlayable }
+                    .sortedBy { ep -> ep.episodeNumber ?: Int.MAX_VALUE }
+
+                // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
+                // 选哪一集的顺序见 [pickResumeEpisode]（和桌面端一致）。
+                val records = recordsDeferred.await()
+                playRecords = records
+                val resumeEp = pickResumeEpisode(episodes, records, itemId)
+                resumeEpisode = resumeEp?.episodeNumber
+                resumeEpisodeId = resumeEp?.id
+
+                // 演职人员：源不支持时返回空表，不弹错。
+                people = peopleDeferred.await()
+
+                // 选中集：单击选中、双击播放，媒体信息跟着选中集走。
+                // 播放结束回来时优先「刚播的那集」——续播挑选会跳过已看完（≥99.5%）
+                // 的集，跟着它挑会让媒体信息停在不一致的旧集上。
+                val cameFromPlayback = playbackRevision > lastPlaybackRevision
+                lastPlaybackRevision = playbackRevision
+                selectedEpisodeId = resolveSelectedEpisode(
+                    episodes = episodes,
+                    resumeEpisodeId = resumeEp?.id,
+                    fallbackId = d.playItemId ?: d.id,
+                    keptSelectionId = selectedEpisodeId,
+                    cameFromPlayback = cameFromPlayback,
+                    lastPlayedItemId = PlaybackEvents.lastPlayedItemId.value,
+                )
+
+                // 成功才推进守卫指纹（失败下次进入再试）；修订记的是请求时快照。
+                state.loaded = true
+                state.loadedPlaybackRevision = revisionAtRequest
+                state.loadedSeasonTick = seasonAtRequest
+                state.loadedWatchedRevision = watchedAtRequest
             }
-            // 按集号升序：接口多半按「最近添加」倒序给，直接摆出来是 E13、E12…
-            episodes = episodes
-                .filter { ep -> ep.kind == "episode" || ep.isPlayable }
-                .sortedBy { ep -> ep.episodeNumber ?: Int.MAX_VALUE }
-
-            // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
-            // 选哪一集的顺序见 [pickResumeEpisode]（和桌面端一致）。
-            val records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
-            playRecords = records
-            val resumeEp = pickResumeEpisode(episodes, records, itemId)
-            resumeEpisode = resumeEp?.episodeNumber
-            resumeEpisodeId = resumeEp?.id
-
-            // 演职人员：源不支持时返回空表，不弹错。
-            people = repo.people(d.id)
-
-            // 选中集：单击选中、双击播放，媒体信息跟着选中集走。
-            // 播放结束回来时优先「刚播的那集」——续播挑选会跳过已看完（≥99.5%）
-            // 的集，跟着它挑会让媒体信息停在不一致的旧集上。
-            val cameFromPlayback = playbackRevision > lastPlaybackRevision
-            lastPlaybackRevision = playbackRevision
-            selectedEpisodeId = resolveSelectedEpisode(
-                episodes = episodes,
-                resumeEpisodeId = resumeEp?.id,
-                fallbackId = d.playItemId ?: d.id,
-                keptSelectionId = selectedEpisodeId,
-                cameFromPlayback = cameFromPlayback,
-                lastPlayedItemId = PlaybackEvents.lastPlayedItemId.value,
-            )
-
-            // 成功才推进守卫指纹（失败下次进入再试）；修订记的是请求时快照。
-            state.loaded = true
-            state.loadedPlaybackRevision = revisionAtRequest
-            state.loadedSeasonTick = seasonAtRequest
-            state.loadedWatchedRevision = watchedAtRequest
         }
             .onFailure { error = it.message }
     }

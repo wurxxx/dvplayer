@@ -481,11 +481,18 @@ fun TvDetailScreen(
             crossEpisodeBest = null
             return@LaunchedEffect
         }
-        var best: Double? = null
-        for (src in seriesRows) {
-            if (src.itemId == currentId || src.itemId == sel) continue
-            val p = crossEpisodeProgress(repo, src.itemId, season, number)
-            if (p != null && (best == null || p > best)) best = p
+        // 各候选源并行探测同集进度（与手机详情页同口径），别逐源串行叠 RTT。
+        val best = kotlinx.coroutines.coroutineScope {
+            seriesRows
+                .filter { it.itemId != currentId && it.itemId != sel }
+                .map { src ->
+                    kotlinx.coroutines.async {
+                        crossEpisodeProgress(repo, src.itemId, season, number)
+                    }
+                }
+                .map { it.await() }
+                .filterNotNull()
+                .maxOrNull()
         }
         crossEpisodeBest = best
     }

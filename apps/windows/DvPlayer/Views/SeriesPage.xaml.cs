@@ -191,6 +191,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// <summary>跨源同集进度查询代次：切季 / 重载后在飞的旧查询直接作废。</summary>
     private int _crossEpisodeSeq;
 
+    /// <summary>当前一轮跨源同集探测的取消源：切集 / 重载时取消，避免旧探测继续发请求。</summary>
+    private CancellationTokenSource? _crossEpisodeCts;
+
     private MediaInfoDto? _tracks;
     private long _resumeSeconds;
     private bool _watched;
@@ -566,6 +569,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         _traktProgress = null;
         _crossEpisodeProgress = null;
         _crossEpisodeSeq++;
+        _crossEpisodeCts?.Cancel();
+        _crossEpisodeCts = null;
         _sourceRows = new();
 
         var core = AppServices.Instance.Core;
@@ -1277,18 +1282,21 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             ? Visibility.Collapsed
             : Visibility.Visible;
 
-        await Task.WhenAll(fresh.Select(t => t.ApplyPosterAsync(t.PosterPath)));
-        _ = LoadMediaInfoAsync();
-
-        // 集列表到了（含切季 / 播放回来重铺）：跨源同集进度按新的选中集重算。
-        _ = LoadCrossEpisodeProgressAsync();
-
+        // 快照不等海报：集列表 / 选中集 / 状态已定，先把详情缓存写上，
+        // 海报（含慢图）在后台铺，别让它们拖住缓存落盘和详情后的后台请求。
         // 集列表这次没读出来就别写缓存：缓存里只有空列表、没有错误标记，
         // 下次命中会把「加载失败」当成「没有子项」，播放按钮又会指向容器 id。
         if (_episodesError is null)
         {
             SaveCache();
         }
+
+        _ = LoadMediaInfoAsync();
+
+        // 集列表到了（含切季 / 播放回来重铺）：跨源同集进度按新的选中集重算。
+        _ = LoadCrossEpisodeProgressAsync();
+
+        await Task.WhenAll(fresh.Select(t => t.ApplyPosterAsync(t.PosterPath)));
     }
 
     /// <summary>
@@ -2478,8 +2486,13 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// </summary>
     private async Task LoadCrossEpisodeProgressAsync()
     {
-        // 代次先加：切季 / 重载后还在飞的旧查询回来直接作废。
+        // 代次先加并取消旧一轮探测：切季 / 重载后还在飞的旧查询直接作废，
+        // 不再把候选源的 children / playSource 全部发完。
         var seq = ++_crossEpisodeSeq;
+        _crossEpisodeCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _crossEpisodeCts = cts;
+        var token = cts.Token;
         var tile = _episodeTiles.FirstOrDefault(t => t.Id == _playTargetId);
         if (tile is null || _playTargetId != _resumeTargetId || _sourceRows.Count <= 1)
         {
@@ -2494,25 +2507,27 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
         try
         {
-            foreach (var row in _sourceRows)
+            // 各候选源并行探测同集进度：以前逐源串行 children(+playSource)，
+            // 源多时耗时线性叠加。
+            var probes = await Task.WhenAll(_sourceRows
+                    .Where(row => row.ItemId != _itemId && row.ItemId != current)
+                    .Select(row => EpisodeProgressAsync(row.ItemId, season, number, token)))
+                .ConfigureAwait(true);
+            if (seq != _crossEpisodeSeq)
             {
-                if (row.ItemId == _itemId || row.ItemId == current)
-                {
-                    continue;
-                }
-
-                var probe = await EpisodeProgressAsync(row.ItemId, season, number)
-                    .ConfigureAwait(true);
-                if (seq != _crossEpisodeSeq)
-                {
-                    return;
-                }
-
+                return;
+            }
+            foreach (var probe in probes)
+            {
                 if (probe is { } progress)
                 {
                     best = Math.Max(best ?? 0, progress);
                 }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch (Exception ex)
         {
@@ -2538,15 +2553,17 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// 只认 1%–99.5%：另一源已看完的集不拿来覆盖，免得把这一集从 0 重播。
     /// </summary>
     private static async Task<double?> EpisodeProgressAsync(string sourceItemId, int season,
-        int number)
+        int number, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (AppServices.Instance.Core is not { } core)
         {
             return null;
         }
 
-        var first = await Task.Run(() => core.Children(sourceItemId, 1, 300))
+        var first = await Task.Run(() => core.Children(sourceItemId, 1, 300), token)
             .ConfigureAwait(true);
+        token.ThrowIfCancellationRequested();
         var kids = first.Ok ? first.Data?.Items ?? new List<MediaItemDto>()
                             : new List<MediaItemDto>();
 
@@ -2556,8 +2573,10 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             var seasonItem = kids.FirstOrDefault(k => (k.SeasonNumber ?? 0) == season);
             if (seasonItem is not null)
             {
-                var paged = await Task.Run(() => core.Children(seasonItem.Id, 1, 600))
+                token.ThrowIfCancellationRequested();
+                var paged = await Task.Run(() => core.Children(seasonItem.Id, 1, 600), token)
                     .ConfigureAwait(true);
+                token.ThrowIfCancellationRequested();
                 var items = paged.Ok ? paged.Data?.Items ?? new List<MediaItemDto>()
                                      : new List<MediaItemDto>();
                 // 集号优先；未刮削目录里常没有集号，按顺序补第 N 集。
@@ -2588,7 +2607,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return episode.Progress is > 0.01 and < 0.995 ? episode.Progress : null;
         }
 
-        var play = await Task.Run(() => core.PlaySource(episode.Id)).ConfigureAwait(true);
+        token.ThrowIfCancellationRequested();
+        var play = await Task.Run(() => core.PlaySource(episode.Id), token).ConfigureAwait(true);
+        token.ThrowIfCancellationRequested();
         if (!play.Ok || play.Data is not { } source)
         {
             return null;

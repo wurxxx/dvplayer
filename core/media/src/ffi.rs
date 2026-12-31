@@ -572,6 +572,12 @@ impl HubHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// 读锁内只复制浅快照（entries + 共享缓存句柄），立刻放锁。
+    /// 后续所有联网 / 磁盘工作都在快照上做，不再让读锁覆盖网络 I/O。
+    fn snapshot(&self) -> MediaHub {
+        self.read().snapshot()
+    }
+
     fn set_data_dir(&self, dir: &str) {
         if dir.trim().is_empty() {
             return;
@@ -611,7 +617,8 @@ impl HubHandle {
         }
         let (source, _) = item_id.split_once(':').unwrap_or(("", item_id));
         // 服务端媒体源以服务器进度为准，不写本地统一观看记录。
-        let kind = self.read().source_kind(source);
+        let hub = self.snapshot();
+        let kind = hub.source_kind(source);
         if !kind.is_some_and(crate::hub::local_progress_kind) {
             return;
         }
@@ -621,7 +628,7 @@ impl HubHandle {
         // 合并回列表（记录「复活」）。
         let qualified = play_unit_qualified(item_id, kind);
         let (_, unit) = qualified.split_once(':').unwrap_or(("", qualified.as_ref()));
-        let identity = self.read().content_identity(&qualified);
+        let identity = hub.content_identity(&qualified);
         let duration_ms = (duration.max(0) as u64).saturating_mul(1000);
         let record = crate::sync::watch::WatchUpdate {
             content_key: identity.content_key,
@@ -652,14 +659,14 @@ impl HubHandle {
             return;
         }
         let (source, _) = item_id.split_once(':').unwrap_or(("", item_id));
-        if !self
-            .read()
+        let hub = self.snapshot();
+        if !hub
             .source_kind(source)
             .is_some_and(crate::hub::local_progress_kind)
         {
             return;
         }
-        let detail = self.read().detail(item_id).ok();
+        let detail = hub.detail(item_id).ok();
         let Some(detail) = detail else { return };
         let Some(tmdb) = detail.tmdb_id.as_deref().map(str::trim).filter(|value| !value.is_empty()) else {
             return;
@@ -701,7 +708,7 @@ impl HubHandle {
         }
         let source_id = item_id.split_once(':').map(|(source, _)| source).unwrap_or("");
         let (identity, local_source) = {
-            let hub = self.read();
+            let hub = self.snapshot();
             let kind = hub.source_kind(source_id);
             (
                 // 自定义源按播放单元查续播点：进度写入与删除都去掉了线路后缀，
@@ -748,7 +755,7 @@ impl HubHandle {
         let Ok(watches) = crate::sync::watch::list(std::path::Path::new(&dir)) else {
             return;
         };
-        let hub = self.read();
+        let hub = self.snapshot();
         for record in watches {
             if record.origin_source_uid.is_empty() || record.origin_item_id.is_empty() {
                 continue;
@@ -1121,7 +1128,8 @@ pub extern "C" fn dv_hub_source_libraries(handle: *const HubHandle, source_id: *
             return reply::<Vec<MediaLibrary>>(Err(MediaError::Other("null source id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().source_libraries(&id))
+        let hub = h.snapshot();
+        reply(hub.source_libraries(&id))
     })
 }
 
@@ -1181,7 +1189,8 @@ pub extern "C" fn dv_hub_items(
         };
         let opts = read_query(query);
         let _gate = h.lists.enter();
-        reply(h.read().items(&id, page, page_size, &opts))
+        let hub = h.snapshot();
+        reply(hub.items(&id, page, page_size, &opts))
     })
 }
 
@@ -1199,7 +1208,8 @@ pub extern "C" fn dv_hub_shuffle_pick(
             return reply::<MediaItem>(Err(MediaError::Other("null library id".into())));
         };
         let _gate = h.lists.enter();
-        reply(h.read().shuffle_pick(&id))
+        let hub = h.snapshot();
+        reply(hub.shuffle_pick(&id))
     })
 }
 
@@ -1213,7 +1223,8 @@ pub extern "C" fn dv_hub_discover(handle: *const HubHandle, payload: *const c_ch
             return reply::<serde_json::Value>(Err(MediaError::Other("null query".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().discover(&q))
+        let hub = h.snapshot();
+        reply(hub.discover(&q))
     })
 }
 
@@ -1227,7 +1238,8 @@ pub extern "C" fn dv_hub_search(handle: *const HubHandle, query: *const c_char) 
             return reply::<Vec<MediaItem>>(Err(MediaError::Other("null query".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().search(&q))
+        let hub = h.snapshot();
+        reply(hub.search(&q))
     })
 }
 
@@ -1241,7 +1253,8 @@ pub extern "C" fn dv_hub_current_versions(handle: *const HubHandle, item_id: *co
             return reply::<Vec<ItemSource>>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().current_versions(&id))
+        let hub = h.snapshot();
+        reply(hub.current_versions(&id))
     })
 }
 
@@ -1258,7 +1271,8 @@ pub extern "C" fn dv_hub_item_sources(
             return reply::<Vec<ItemSource>>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().item_sources(&id))
+        let hub = h.snapshot();
+        reply(hub.item_sources(&id))
     })
 }
 
@@ -1279,7 +1293,8 @@ pub extern "C" fn dv_hub_children(
         };
         let opts = read_query(query);
         let _gate = h.lists.enter();
-        reply(h.read().children(&id, page, page_size, &opts))
+        let hub = h.snapshot();
+        reply(hub.children(&id, page, page_size, &opts))
     })
 }
 
@@ -1297,7 +1312,8 @@ pub extern "C" fn dv_hub_live_programmes(
             return reply::<Vec<crate::models::LiveProgramme>>(Err(MediaError::Other("null channel id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().live_programmes(&id, refresh != 0))
+        let hub = h.snapshot();
+        reply(hub.live_programmes(&id, refresh != 0))
     })
 }
 
@@ -1311,7 +1327,8 @@ pub extern "C" fn dv_hub_genres(handle: *const HubHandle, scope_id: *const c_cha
             return reply::<Vec<Genre>>(Err(MediaError::Other("null scope id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().genres(&id))
+        let hub = h.snapshot();
+        reply(hub.genres(&id))
     })
 }
 
@@ -1326,7 +1343,8 @@ pub extern "C" fn dv_hub_custom_home(handle: *const HubHandle, source_id: *const
             return reply::<crate::models::HomeFeed>(Err(MediaError::Other("null source id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().custom_home(&id))
+        let hub = h.snapshot();
+        reply(hub.custom_home(&id))
     })
 }
 
@@ -1341,7 +1359,8 @@ pub extern "C" fn dv_hub_custom_filters(handle: *const HubHandle, source_id: *co
             return reply::<Vec<crate::models::FilterDefinition>>(Err(MediaError::Other("null source id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().custom_filters(&id))
+        let hub = h.snapshot();
+        reply(hub.custom_filters(&id))
     })
 }
 
@@ -1366,7 +1385,8 @@ pub extern "C" fn dv_hub_custom_filters_scoped(
             Err(err) => return reply::<Vec<crate::models::FilterDefinition>>(Err(err)),
         };
         let _gate = h.queries.enter();
-        reply(h.read().custom_filters_scoped(&id, scope.as_deref(), &opts))
+        let hub = h.snapshot();
+        reply(hub.custom_filters_scoped(&id, scope.as_deref(), &opts))
     })
 }
 
@@ -1380,7 +1400,8 @@ pub extern "C" fn dv_hub_detail(handle: *const HubHandle, item_id: *const c_char
             return reply::<MediaDetail>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().detail(&id))
+        let hub = h.snapshot();
+        reply(hub.detail(&id))
     })
 }
 
@@ -1397,7 +1418,8 @@ pub extern "C" fn dv_hub_person_works(
             return reply::<Vec<MediaItem>>(Err(MediaError::Other("null person id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().person_works(&id))
+        let hub = h.snapshot();
+        reply(hub.person_works(&id))
     })
 }
 
@@ -1414,7 +1436,8 @@ pub extern "C" fn dv_hub_people(
             return reply::<Vec<Person>>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().people(&id))
+        let hub = h.snapshot();
+        reply(hub.people(&id))
     })
 }
 
@@ -1431,7 +1454,8 @@ pub extern "C" fn dv_hub_media_info(
             return reply::<MediaInfo>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().media_info(&id))
+        let hub = h.snapshot();
+        reply(hub.media_info(&id))
     })
 }
 
@@ -1449,7 +1473,8 @@ pub extern "C" fn dv_hub_media_bundle(
             return reply::<MediaBundle>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().media_bundle(&id))
+        let hub = h.snapshot();
+        reply(hub.media_bundle(&id))
     })
 }
 
@@ -1466,7 +1491,8 @@ pub extern "C" fn dv_hub_play_source(
             return reply::<PlaySource>(Err(MediaError::Other("null item id".into())));
         };
         let _gate = h.queries.enter();
-        let mut play = h.read().play_source(&id);
+        let hub = h.snapshot();
+        let mut play = hub.play_source(&id);
         if let Ok(source) = play.as_mut() {
             h.apply_watch_resume(&id, source);
         }
@@ -1491,7 +1517,8 @@ pub extern "C" fn dv_hub_report_progress(
         let finished = duration > 0
             && position.max(0).saturating_mul(100) >= duration.saturating_mul(95);
         h.record_watch(&id, position, duration, finished, false, finished);
-        let result = h.read().report_progress(&id, position, duration);
+        let hub = h.snapshot();
+        let result = hub.report_progress(&id, position, duration);
         reply(result)
     })
 }
@@ -1513,7 +1540,8 @@ pub extern "C" fn dv_hub_report_stopped(
         let finished = duration > 0
             && position.max(0).saturating_mul(100) >= duration.saturating_mul(95);
         h.record_watch(&id, position, duration, finished, false, true);
-        let result = h.read().report_stopped(&id, position, duration);
+        let hub = h.snapshot();
+        let result = hub.report_stopped(&id, position, duration);
         reply(result)
     })
 }
@@ -1531,7 +1559,8 @@ pub extern "C" fn dv_hub_set_favorite(
         let Some(id) = read_cstr(item_id) else {
             return reply::<()>(Err(MediaError::Other("null item id".into())));
         };
-        reply(h.read().set_favorite(&id, favorite != 0))
+        let hub = h.snapshot();
+        reply(hub.set_favorite(&id, favorite != 0))
     })
 }
 
@@ -1551,7 +1580,8 @@ pub extern "C" fn dv_hub_set_watched(
         let watched = watched != 0;
         h.record_watch(&id, 0, 0, watched, !watched, true);
         h.mark_watch_watched(&id, watched);
-        let result = h.read().set_watched(&id, watched);
+        let hub = h.snapshot();
+        let result = hub.set_watched(&id, watched);
         reply(result)
     })
 }
@@ -1569,7 +1599,8 @@ pub extern "C" fn dv_hub_remove_record(
             return reply::<()>(Err(MediaError::Other("null item id".into())));
         };
         h.record_watch(&id, 0, 0, false, true, true);
-        let result = h.read().remove_play_record(&id);
+        let hub = h.snapshot();
+        let result = hub.remove_play_record(&id);
         reply(result)
     })
 }
@@ -1627,7 +1658,8 @@ pub extern "C" fn dv_hub_image_source_w(
             return reply::<ImageSource>(Err(MediaError::Other("null image path".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().image_source_sized(&p, width.max(0) as u32))
+        let hub = h.snapshot();
+        reply(hub.image_source_sized(&p, width.max(0) as u32))
     })
 }
 
@@ -1644,7 +1676,8 @@ pub extern "C" fn dv_hub_image_source(
             return reply::<ImageSource>(Err(MediaError::Other("null image path".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().image_source(&p))
+        let hub = h.snapshot();
+        reply(hub.image_source(&p))
     })
 }
 

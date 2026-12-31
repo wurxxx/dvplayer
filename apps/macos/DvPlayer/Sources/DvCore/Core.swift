@@ -46,6 +46,11 @@ private final class ConnectCallbackBox: @unchecked Sendable {
     }
 }
 
+/// itemSources 在途单飞：同一批等待者共享一次跨源发现结果。
+private final class ItemSourcesFlight {
+    var waiters: [(Result<[ItemSource], Error>) -> Void] = []
+}
+
 /// Dolby Vision P7 的增强层类型：`elType` 是 "fel" / "mel"。
 public struct DoviProbe: Decodable, Sendable {
     public let profile: Int
@@ -58,6 +63,9 @@ public final class Core: @unchecked Sendable {
     private let hub: DVHub?
     private let queue = DispatchQueue(label: "com.dvplayer.core", qos: .userInitiated,
                                       attributes: .concurrent)
+    /// itemSources 跨源发现的在途单飞表（见 `itemSources`）。
+    private let itemSourcesLock = NSLock()
+    private var itemSourcesInflight: [String: ItemSourcesFlight] = [:]
     /// 建连单独一条队列：慢源可能几十秒才超时，不能占着 `queue`，
     /// 否则已经连上的源连首页都读不了（库 / 条目查询全排在它后面）。
     /// 并发队列：逐源管线里每个源各发一次 `addManyStream`（单源数组），
@@ -328,9 +336,64 @@ public final class Core: @unchecked Sendable {
 
     /// 详情页「资源」：同一部片在各源的条目（第一项是该片的最佳来源）。
     /// `currentOnly` 走 `current_versions`（不跨源；关闭跨源搜索时用）。
+    ///
+    /// 同一 itemId 的在途请求单飞合并：详情页 `loadSources` 与 `loadVersions`
+    /// 会同时发这份重型跨源发现（当前源 detail + 全源 search + 版本探测），
+    /// 以前并发跑两份，既重复耗时又把核心查询闸门挤满。
     public func itemSources(_ itemId: String, currentOnly: Bool = false) async throws -> [ItemSource] {
         if currentOnly { return try await currentVersions(itemId) }
-        return try await perform { hub in itemId.withCString { dv_hub_item_sources(hub, $0) } }
+        let key = itemId
+        return try await withCheckedThrowingContinuation { continuation in
+            var isLeader = false
+            let flight: ItemSourcesFlight
+            itemSourcesLock.lock()
+            if let existing = itemSourcesInflight[key] {
+                flight = existing
+            } else {
+                flight = ItemSourcesFlight()
+                itemSourcesInflight[key] = flight
+                isLeader = true
+            }
+            flight.waiters.append { result in
+                switch result {
+                case .success(let rows): continuation.resume(returning: rows)
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
+            itemSourcesLock.unlock()
+            guard isLeader else { return }
+            Task {
+                let result: Result<[ItemSource], Error>
+                do {
+                    let rows: [ItemSource] = try await self.perform { hub in
+                        itemId.withCString { dv_hub_item_sources(hub, $0) }
+                    }
+                    result = .success(rows)
+                } catch {
+                    result = .failure(error)
+                }
+                self.itemSourcesLock.lock()
+                if self.itemSourcesInflight[key] === flight {
+                    self.itemSourcesInflight.removeValue(forKey: key)
+                }
+                let pending = flight.waiters
+                flight.waiters = []
+                self.itemSourcesLock.unlock()
+                for resume in pending { resume(result) }
+            }
+        }
+    }
+
+    /// 进度 / 收藏 / 标记看完写入后让在途 itemSources 失效：下次必须重新发现，
+    /// 不再把写入前发出的旧结果（旧 watched / progress）分给后续调用。
+    /// 核心没有「集 → 所属剧」的父级映射，写入集的进度会让整部剧的「资源」行
+    /// 过期，拿不准受影响的是哪个 key，所以直接清空在途表；旧 flight 完成后
+    /// 因对象身份不再相等，也不会误删新建的 flight。
+    private func discardItemSourcesInflight(_ itemId: String) {
+        _ = itemId
+        itemSourcesLock.lock()
+        itemSourcesInflight.removeAll()
+        itemSourcesLock.unlock()
     }
 
     public func people(_ itemId: String) async throws -> [Person] {
@@ -385,6 +448,7 @@ public final class Core: @unchecked Sendable {
                 dv_hub_report_progress(hub, $0, Int64(position), Int64(duration))
             }
         }
+        discardItemSourcesInflight(itemId)
     }
 
     /// 播放结束 / 关窗：Emby 要 Stopped 才会把位置写进 UserData。
@@ -394,6 +458,7 @@ public final class Core: @unchecked Sendable {
                 dv_hub_report_stopped(hub, $0, Int64(position), Int64(duration))
             }
         }
+        discardItemSourcesInflight(itemId)
     }
 
     /// 退出前的最后一次上报：**同步**等它发完。
@@ -417,6 +482,7 @@ public final class Core: @unchecked Sendable {
             if let pointer {
                 dv_string_free(pointer)
             }
+            self?.discardItemSourcesInflight(itemId)
         }
 
         return done.wait(timeout: .now() + timeout) == .success
@@ -469,18 +535,21 @@ public final class Core: @unchecked Sendable {
         try await performVoid { hub in
             itemId.withCString { dv_hub_set_favorite(hub, $0, favorite ? 1 : 0) }
         }
+        discardItemSourcesInflight(itemId)
     }
 
     public func setWatched(_ itemId: String, watched: Bool) async throws {
         try await performVoid { hub in
             itemId.withCString { dv_hub_set_watched(hub, $0, watched ? 1 : 0) }
         }
+        discardItemSourcesInflight(itemId)
     }
 
     public func removeRecord(_ itemId: String) async throws {
         try await performVoid { hub in
             itemId.withCString { dv_hub_remove_record(hub, $0) }
         }
+        discardItemSourcesInflight(itemId)
     }
 
     public func favorites(page: Int = 1, pageSize: Int = 60) async throws -> Paged<MediaItem> {

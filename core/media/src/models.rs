@@ -709,7 +709,7 @@ pub struct MediaInfo {
 /// 详情页一次要的两样：轨道清单（媒体信息）+ 播放源（续播点）。
 ///
 /// 飞牛两者读的是同一对 `/play/info` + `/stream`（核心内合并成一轮）；
-/// Emby / Jellyfin 仍是两次取数，但核心会并行发。界面用一次 `mediaBundle` 拿全。
+/// Emby / Jellyfin 从同一份条目详情 + PlaybackInfo 响应拼出两份结果（一轮取全）。界面用一次 `mediaBundle` 拿全。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaBundle {

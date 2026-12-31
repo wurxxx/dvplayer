@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -255,7 +256,13 @@ private fun CustomHintText(text: String) {
 }
 
 @Composable
-private fun CustomToggleRow(title: String, hint: String, on: Boolean, onChange: (Boolean) -> Unit) {
+private fun CustomToggleRow(
+    title: String,
+    hint: String,
+    on: Boolean,
+    onChange: (Boolean) -> Unit,
+    tag: String? = null,
+) {
     val p = DvTheme.palette
     Row(
         Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -267,7 +274,9 @@ private fun CustomToggleRow(title: String, hint: String, on: Boolean, onChange: 
                 Text(hint, style = DvType.Micro, color = p.faint, modifier = Modifier.padding(top = 1.dp))
             }
         }
-        DvToggle(on, onChange)
+        Box(if (tag != null) Modifier.testTag(tag) else Modifier) {
+            DvToggle(on, onChange)
+        }
     }
 }
 
@@ -893,7 +902,12 @@ private fun CustomHttpConfirmCard(
 
 private data class PendingReplace(
     val stagingId: String,
-    val changes: List<String>,
+    val fileName: String,
+    val displayName: String,
+    val version: String,
+    val format: String,
+    /// 核心 diff_manifests 返回的变更；非空表示用户已看到变更，再次保存才带确认提交。
+    val changes: List<String> = emptyList(),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -915,21 +929,34 @@ fun CustomSourceManageSheet(
     var manifest by remember(config.id) { mutableStateOf<CustomManifest?>(null) }
     var loadError by remember(config.id) { mutableStateOf<String?>(null) }
     var settings by remember(config.id) { mutableStateOf<Map<String, JsonElement>>(emptyMap()) }
+    var savedSettings by remember(config.id) { mutableStateOf<Map<String, JsonElement>>(emptyMap()) }
     var enabledSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
+    var savedEnabledSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
     var defaultSite by remember(config.id) { mutableStateOf<String?>(null) }
+    var savedDefaultSite by remember(config.id) { mutableStateOf<String?>(null) }
     var hiddenSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
+    var savedHiddenSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
     var instanceSummary by remember(config.id) { mutableStateOf("") }
     var allowHttp by remember(config.id) { mutableStateOf(false) }
+    var savedAllowHttp by remember(config.id) { mutableStateOf(false) }
+    /// 源级显示名称：存本机源配置（SourceConfig.name），和代理一起由底部保存按钮统一落盘。
+    var nameDraft by remember(config.id) { mutableStateOf(config.name) }
+    var savedName by remember(config.id) { mutableStateOf(config.name) }
     /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
     var proxyDraft by remember(config.id) { mutableStateOf(config.proxy) }
+    var savedProxy by remember(config.id) { mutableStateOf(config.proxy.trim()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmHosts by remember { mutableStateOf<String?>(null) }
     var refreshConfirm by remember { mutableStateOf<CustomRefreshResult?>(null) }
-    var replaceConfirm by remember { mutableStateOf<PendingReplace?>(null) }
+    var pendingReplace by remember(config.id) { mutableStateOf<PendingReplace?>(null) }
+    var initialPrivacyOn by remember(config.id) { mutableStateOf(repo.isPrivateSource(config.id)) }
     var privacyOn by remember(config.id) { mutableStateOf(repo.isPrivateSource(config.id)) }
     var privacyPassword by remember { mutableStateOf("") }
+    var clearPrivacyPassword by remember { mutableStateOf(false) }
+    /// 任一步已落盘但整次保存尚未成功完成：关闭或再次保存时补发重连。
+    var hasPersistedChanges by remember(config.id) { mutableStateOf(false) }
 
     val connError = repo.connections[config.id]?.error
 
@@ -944,11 +971,17 @@ fun CustomSourceManageSheet(
         result.onSuccess { (found, info) ->
             manifest = found
             // 当前合并值覆盖声明默认值，保存时才不会把已有配置冲回默认。
-            settings = CustomSourceApi.initialSettings(found.settingsFields) + info.settings
+            val loaded = CustomSourceApi.initialSettings(found.settingsFields) + info.settings
+            settings = loaded
+            savedSettings = loaded
             allowHttp = info.allowHttpConfirmed
+            savedAllowHttp = info.allowHttpConfirmed
             enabledSites = info.enabledSites
+            savedEnabledSites = info.enabledSites
             defaultSite = info.defaultSite
+            savedDefaultSite = info.defaultSite
             hiddenSites = info.hiddenSites
+            savedHiddenSites = info.hiddenSites
             instanceSummary = buildString {
                 if (info.tvbox != null) {
                     append("已启用站点 ${info.enabledSites.size}")
@@ -966,8 +999,11 @@ fun CustomSourceManageSheet(
                 val found = assets.firstOrNull { it.assetId == config.base }
                 manifest = found
                 if (found != null) {
-                    settings = CustomSourceApi.initialSettings(found.settingsFields)
+                    val loaded = CustomSourceApi.initialSettings(found.settingsFields)
+                    settings = loaded
+                    savedSettings = loaded
                     allowHttp = found.permissions.http
+                    savedAllowHttp = found.permissions.http
                 } else {
                     loadError = CustomSourceErrors.message(primaryErr)
                 }
@@ -975,14 +1011,6 @@ fun CustomSourceManageSheet(
                 loadError = CustomSourceErrors.message(primaryErr)
             }
         }
-    }
-
-    fun applyAssetUpdated(updated: CustomUpdateAssetResult) {
-        manifest = updated.manifest ?: manifest
-        message = "来源内容已替换"
-        error = null
-        replaceConfirm = null
-        onReconnect(cfg.id)
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -1001,83 +1029,246 @@ fun CustomSourceManageSheet(
                         source = "file",
                         name = picked.name,
                         contentBase64 = picked.base64,
-                        allowHttp = false,
+                        allowHttp = allowHttp,
                     )
                     if (preview.locked) {
                         throw IllegalStateException("新文件无法解封")
                     }
-                    val updated = CustomSourceApi.updateAsset(
-                        dataDir = dataDir,
-                        assetId = cfg.base,
-                        stagingId = preview.stagingId,
-                        confirmChanges = false,
-                    )
-                    updated to preview.stagingId
+                    if (preview.stagingId.isBlank()) {
+                        throw IllegalStateException("该文件无法替换自定义源")
+                    }
+                    Triple(picked.name, preview, preview.stagingId)
                 }
             }
             busy = false
-            result.onSuccess { (updated, stagingId) ->
-                if (updated.requiresConfirmation) {
-                    replaceConfirm = PendingReplace(stagingId, updated.changes)
-                } else {
-                    applyAssetUpdated(updated)
-                }
+            result.onSuccess { (pickedName, preview, stagingId) ->
+                pendingReplace = PendingReplace(
+                    stagingId = stagingId,
+                    fileName = pickedName,
+                    displayName = preview.displayName,
+                    version = preview.version,
+                    format = preview.format,
+                )
+                message = "已选择替换文件，保存后生效"
             }.onFailure { err ->
                 error = CustomSourceErrors.message(err)
             }
         }
     }
 
-    /// 代理写进本机源配置（与其他源的代理设置同一存储），保存后重连生效。
-    fun saveProxy() {
+    fun dismissSheet() {
         if (busy) return
-        val trimmed = proxyDraft.trim()
-        busy = true
-        error = null
-        message = null
-        val result = runCatching { repo.addSource(cfg.copy(proxy = trimmed)) }
-        busy = false
-        result.onSuccess {
-            proxyDraft = trimmed
-            message = if (trimmed.isEmpty()) "代理已清除，恢复直连" else "代理已保存"
+        if (hasPersistedChanges) {
+            hasPersistedChanges = false
             onReconnect(cfg.id)
-        }.onFailure { error = it.message ?: "保存代理失败" }
+        }
+        onDismiss()
     }
 
-    fun saveSettings(confirm: Boolean = false) {
+    fun saveAll(confirmHostsNow: Boolean = false) {
         if (busy) return
+        val name = nameDraft.trim()
+        val proxy = proxyDraft.trim()
+        if (name.isEmpty()) {
+            error = "显示名称不能为空"
+            message = null
+            return
+        }
+        val settingsDirty = settings != savedSettings ||
+            allowHttp != savedAllowHttp ||
+            enabledSites != savedEnabledSites ||
+            defaultSite != savedDefaultSite ||
+            hiddenSites != savedHiddenSites
+        val configDirty = name != savedName.trim() || proxy != savedProxy.trim()
+        val clearingPassword = privacyOn && initialPrivacyOn && clearPrivacyPassword
+        val updatingPassword = privacyOn && initialPrivacyOn && !clearPrivacyPassword && privacyPassword.isNotEmpty()
+        val privacyDirty = privacyOn != initialPrivacyOn || clearingPassword || updatingPassword
+        val replacing = pendingReplace != null
+        if (!settingsDirty && !configDirty && !privacyDirty && !replacing) {
+            error = null
+            if (hasPersistedChanges) {
+                hasPersistedChanges = false
+                onReconnect(cfg.id)
+                onDismiss()
+            } else {
+                message = "尚无改动，无需保存"
+            }
+            return
+        }
         busy = true
         error = null
         message = null
+        confirmHosts = null
         scope.launch {
-            val result = runCatchingNoCancellation {
-                withContext(Dispatchers.IO) {
-                    CustomSourceApi.updateSettings(
-                        dataDir = dataDir,
-                        assetId = cfg.base,
-                        instanceId = cfg.id,
-                        settings = settings,
-                        confirmHosts = confirm,
-                        allowHttpConfirmed = allowHttp,
-                        enabledSites = enabledSites,
-                        defaultSite = defaultSite,
-                        hiddenSites = hiddenSites,
-                    )
+            var failure: String? = null
+            var confirmRequired: String? = null
+            var replaceNeedsConfirm = false
+            var finalManifest = manifest
+            var privacyState = initialPrivacyOn
+            var persisted = false
+            val finalConfig = (repo.configs.firstOrNull { it.id == cfg.id } ?: cfg)
+                .copy(name = name, proxy = proxy)
+
+            if (failure == null && confirmRequired == null && replacing) {
+                val pending = pendingReplace!!
+                // 先不确认变更：核心能原子替换时直接完成；有域名 / 发布者 / 协议等
+                // 变更时只返回 changes 且不落盘，展示给用户后再次保存才确认提交。
+                val result = runCatchingNoCancellation {
+                    withContext(Dispatchers.IO) {
+                        CustomSourceApi.updateAsset(
+                            dataDir = dataDir,
+                            assetId = cfg.base,
+                            stagingId = pending.stagingId,
+                            confirmChanges = pending.changes.isNotEmpty(),
+                        )
+                    }
+                }
+                result.onSuccess { updated ->
+                    if (updated.requiresConfirmation) {
+                        if (updated.changes.isEmpty()) {
+                            failure = "来源内容有变化，请重新选择文件"
+                        } else {
+                            pendingReplace = pending.copy(changes = updated.changes)
+                            replaceNeedsConfirm = true
+                        }
+                    } else if (!updated.updated) {
+                        failure = "核心未完成替换"
+                    } else {
+                        finalManifest = updated.manifest ?: finalManifest
+                        manifest = finalManifest
+                        pendingReplace = null
+                        message = "来源内容已替换"
+                        persisted = true
+                    }
+                }.onFailure { err ->
+                    failure = CustomSourceErrors.message(err)
                 }
             }
-            busy = false
-            result.onSuccess { saved ->
-                manifest = saved.manifest ?: manifest
-                confirmHosts = null
-                message = "设置已保存"
-                onReconnect(cfg.id)
-            }.onFailure { err ->
-                if (CustomSourceErrors.classify(err) == CustomErrorKind.ConfirmRequired) {
-                    confirmHosts = CustomSourceErrors.message(err)
+
+            if (failure == null && confirmRequired == null && !replaceNeedsConfirm) {
+                if (settingsDirty && finalManifest == null) {
+                    failure = "来源信息尚未加载，无法保存设置"
+                } else if (settingsDirty && finalManifest != null) {
+                    val result = runCatchingNoCancellation {
+                        withContext(Dispatchers.IO) {
+                            CustomSourceApi.updateSettings(
+                                dataDir = dataDir,
+                                assetId = cfg.base,
+                                instanceId = cfg.id,
+                                settings = settings,
+                                confirmHosts = confirmHostsNow,
+                                allowHttpConfirmed = allowHttp,
+                                enabledSites = enabledSites,
+                                defaultSite = defaultSite,
+                                hiddenSites = hiddenSites,
+                            )
+                        }
+                    }
+                    result.onSuccess { saved ->
+                        finalManifest = saved.manifest ?: finalManifest
+                        savedSettings = settings
+                        savedAllowHttp = allowHttp
+                        savedEnabledSites = enabledSites
+                        savedDefaultSite = defaultSite
+                        savedHiddenSites = hiddenSites
+                        persisted = true
+                    }.onFailure { err ->
+                        if (CustomSourceErrors.classify(err) == CustomErrorKind.ConfirmRequired) {
+                            confirmRequired = CustomSourceErrors.message(err)
+                        } else {
+                            failure = CustomSourceErrors.message(err)
+                        }
+                    }
+                }
+            }
+
+            if (failure == null && confirmRequired == null && !replaceNeedsConfirm) {
+                if (privacyOn) {
+                    if (!privacyState) {
+                        val saved = repo.savePrivateSource(finalConfig, privacyPassword)
+                        val err = saved.exceptionOrNull()
+                        if (err != null) {
+                            failure = err.message ?: "保存隐私服务器失败"
+                        } else {
+                            privacyState = true
+                            initialPrivacyOn = true
+                            savedName = name
+                            savedProxy = proxy
+                            privacyPassword = ""
+                            clearPrivacyPassword = false
+                            persisted = true
+                        }
+                    } else {
+                        if (configDirty) {
+                            val saved = runCatching { repo.addSource(finalConfig) }
+                            if (saved.isFailure) {
+                                failure = saved.exceptionOrNull()?.message ?: "保存源配置失败"
+                            } else {
+                                savedName = name
+                                savedProxy = proxy
+                                persisted = true
+                            }
+                        }
+                        if (failure == null && clearingPassword) {
+                            if (!repo.clearPrivatePassword(cfg.id)) {
+                                failure = "清除隐私密码失败"
+                            } else {
+                                clearPrivacyPassword = false
+                                privacyPassword = ""
+                                persisted = true
+                            }
+                        } else if (failure == null && updatingPassword) {
+                            if (!repo.updatePrivatePassword(cfg.id, privacyPassword)) {
+                                failure = "设置隐私密码失败"
+                            } else {
+                                privacyPassword = ""
+                                persisted = true
+                            }
+                        }
+                    }
                 } else {
-                    error = CustomSourceErrors.message(err)
+                    if (configDirty) {
+                        val saved = runCatching { repo.addSource(finalConfig) }
+                        if (saved.isFailure) {
+                            failure = saved.exceptionOrNull()?.message ?: "保存源配置失败"
+                        } else {
+                            savedName = name
+                            savedProxy = proxy
+                            persisted = true
+                        }
+                    }
+                    if (failure == null && privacyState) {
+                        if (!repo.unhidePrivateSource(cfg.id)) {
+                            failure = "取消隐藏失败"
+                        } else {
+                            privacyState = false
+                            initialPrivacyOn = false
+                            privacyPassword = ""
+                            clearPrivacyPassword = false
+                            persisted = true
+                        }
+                    }
                 }
             }
+
+            finalManifest?.let { manifest = it }
+            if (persisted) hasPersistedChanges = true
+            busy = false
+            if (replaceNeedsConfirm) {
+                message = "来源内容有变化，确认变更后再次保存才会替换"
+                return@launch
+            }
+            if (confirmRequired != null) {
+                confirmHosts = confirmRequired
+                return@launch
+            }
+            if (failure != null) {
+                error = failure
+                return@launch
+            }
+            hasPersistedChanges = false
+            onReconnect(cfg.id)
+            onDismiss()
         }
     }
 
@@ -1131,7 +1322,7 @@ fun CustomSourceManageSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { dismissSheet() },
         sheetState = sheetState,
         containerColor = p.surface,
         contentColor = p.text,
@@ -1148,7 +1339,7 @@ fun CustomSourceManageSheet(
                 .padding(bottom = 24.dp),
         ) {
             CustomSheetTitle(
-                title = "管理 · ${cfg.name.ifBlank { "自定义源" }}",
+                title = "管理 · ${nameDraft.trim().ifBlank { cfg.name }.ifBlank { "自定义源" }}",
                 subtitle = "自定义源 ${cfg.base}",
             )
             val currentManifest = manifest
@@ -1167,15 +1358,20 @@ fun CustomSourceManageSheet(
             }
             CustomErrorText(connError?.let(::friendlyError))
 
+            CustomSection("显示名称")
+            SettingsField(
+                label = "显示名称",
+                value = nameDraft,
+                onChange = { nameDraft = it },
+            )
+            CustomHintText("只改本机列表里的显示名；不改来源声明名称或私有资产。")
+
             if (currentManifest != null && currentManifest.settingsFields.isNotEmpty()) {
                 CustomSettingsEditor(
                     fields = currentManifest.settingsFields,
                     values = settings,
                     onChange = { settings = it },
                 )
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CustomButton("保存设置", { saveSettings() }, Modifier.weight(1f), accent = true, enabled = !busy)
-                }
             }
 
             confirmHosts?.let { prompt ->
@@ -1185,72 +1381,59 @@ fun CustomSourceManageSheet(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CustomButton("取消", { confirmHosts = null }, enabled = !busy)
-                        CustomButton("确认授权并保存", { saveSettings(confirm = true) }, accent = true, enabled = !busy)
+                        CustomButton(
+                            "确认授权并保存",
+                            { saveAll(confirmHostsNow = true) },
+                            accent = true,
+                            enabled = !busy,
+                        )
                     }
                 }
             }
 
             CustomSection("隐私服务器")
-            if (privacyOn) {
+            if (privacyOn && initialPrivacyOn) {
                 CustomInfoRow("状态", "已设为隐私服务器")
             }
             CustomToggleRow(
                 title = "隐私服务器",
-                hint = if (privacyOn) "关闭后取消隐藏" else "开启后从常规列表隐藏",
+                hint = when {
+                    privacyOn && initialPrivacyOn -> "已设为隐私服务器；关闭并保存后取消隐藏"
+                    privacyOn -> "保存后从常规列表隐藏，需长按标题进入"
+                    else -> "开启后从常规列表隐藏，保存后生效"
+                },
                 on = privacyOn,
                 onChange = {
-                    if (it) {
-                        privacyOn = true
-                    } else {
-                        scope.launch {
-                            busy = true
-                            val ok = repo.unhidePrivateSource(config.id)
-                            busy = false
-                            if (ok) { privacyOn = false; privacyPassword = ""; message = "已取消隐藏" }
-                            else { error = "取消隐藏失败" }
-                        }
+                    privacyOn = it
+                    if (!it) {
+                        privacyPassword = ""
+                        clearPrivacyPassword = false
                     }
                 },
+                tag = "custom-manage-privacy-toggle",
             )
             if (privacyOn) {
                 SettingsField(
-                    label = "隐私访问密码（留空免密）",
+                    label = if (initialPrivacyOn) "隐私访问密码（留空保持不变）" else "隐私访问密码（留空免密）",
                     value = privacyPassword,
                     isSecret = true,
-                    onChange = { if (it.length <= 256) privacyPassword = it },
+                    onChange = {
+                        if (it.length <= 256) {
+                            privacyPassword = it
+                            if (it.isNotEmpty()) clearPrivacyPassword = false
+                        }
+                    },
                 )
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CustomButton(
-                        "设置隐私密码",
-                        {
-                            scope.launch {
-                                busy = true
-                                val ok = if (privacyPassword.isNotEmpty()) {
-                                    repo.updatePrivatePassword(config.id, privacyPassword)
-                                } else {
-                                    repo.clearPrivatePassword(config.id)
-                                }
-                                busy = false
-                                if (ok) { message = if (privacyPassword.isNotEmpty()) "隐私密码已设置" else "隐私密码已清除" }
-                                else { error = "操作失败" }
-                            }
+                if (initialPrivacyOn) {
+                    CustomToggleRow(
+                        title = "清除隐私密码",
+                        hint = "保存后改为免密进入",
+                        on = clearPrivacyPassword,
+                        onChange = {
+                            clearPrivacyPassword = it
+                            if (it) privacyPassword = ""
                         },
-                        Modifier.weight(1f),
-                        enabled = !busy && privacyPassword.isNotEmpty(),
-                    )
-                    CustomButton(
-                        "清除隐私密码",
-                        {
-                            scope.launch {
-                                busy = true
-                                val ok = repo.clearPrivatePassword(config.id)
-                                busy = false
-                                if (ok) { privacyPassword = ""; message = "隐私密码已清除，下次免密进入" }
-                                else { error = "清除失败" }
-                            }
-                        },
-                        Modifier.weight(1f),
-                        enabled = !busy,
+                        tag = "custom-manage-clear-privacy-toggle",
                     )
                 }
             }
@@ -1258,7 +1441,7 @@ fun CustomSourceManageSheet(
             CustomSection("网络")
             CustomToggleRow(
                 title = "允许明文 HTTP",
-                hint = "保存设置 / 在线刷新沿用此确认",
+                hint = "保存后生效；在线刷新沿用此确认",
                 on = allowHttp,
                 onChange = { allowHttp = it },
             )
@@ -1268,13 +1451,28 @@ fun CustomSourceManageSheet(
                 onChange = { proxyDraft = it },
             )
             CustomHintText("这个源的接口、海报和播放请求都会走这个代理；留空表示直连。")
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CustomButton(
-                    "保存代理",
-                    { saveProxy() },
-                    Modifier.weight(1f),
-                    enabled = !busy && proxyDraft.trim() != cfg.proxy.trim(),
-                )
+
+            pendingReplace?.let { pending ->
+                CustomSection("替换文件")
+                CustomCard {
+                    CustomInfoRow("文件", pending.fileName)
+                    CustomInfoRow("声明名称", pending.displayName)
+                    if (pending.version.isNotBlank()) {
+                        val ver = pending.version.trim()
+                        CustomInfoRow("版本", if (ver.startsWith('v')) ver else "v$ver")
+                    }
+                    CustomInfoRow("格式", customFormatLabel(pending.format))
+                    if (pending.changes.isNotEmpty()) {
+                        CustomHintText("来源内容有变化，确认后再次保存才会替换：")
+                        pending.changes.forEach { CustomInfoRow("变化", it) }
+                    } else {
+                        CustomHintText("保存后将用该文件替换来源内容。")
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CustomButton("取消替换", { pendingReplace = null }, enabled = !busy)
+                    }
+                }
             }
 
             refreshConfirm?.let { pending ->
@@ -1303,48 +1501,22 @@ fun CustomSourceManageSheet(
                 }
             }
 
-            replaceConfirm?.let { pending ->
-                CustomSection("替换来源需要确认")
-                CustomCard {
-                    Text("新的来源内容将替换当前资产：", style = DvType.Caption, color = p.text)
-                    pending.changes.forEach { CustomInfoRow("变化", it) }
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CustomButton("取消替换", { replaceConfirm = null }, enabled = !busy)
-                        CustomButton(
-                            "确认替换",
-                            {
-                                if (busy) return@CustomButton
-                                busy = true
-                                error = null
-                                scope.launch {
-                                    val result = runCatchingNoCancellation {
-                                        withContext(Dispatchers.IO) {
-                                            CustomSourceApi.updateAsset(
-                                                dataDir = dataDir,
-                                                assetId = cfg.base,
-                                                stagingId = pending.stagingId,
-                                                confirmChanges = true,
-                                            )
-                                        }
-                                    }
-                                    busy = false
-                                    result.onSuccess { updated -> applyAssetUpdated(updated) }
-                                        .onFailure { error = CustomSourceErrors.message(it) }
-                                }
-                            },
-                            accent = true,
-                            enabled = !busy,
-                        )
-                    }
-                }
-            }
-
             CustomErrorText(error)
             message?.let {
                 Text(it, style = DvType.Micro, color = p.accentInk, modifier = Modifier.padding(top = 6.dp))
             }
             Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CustomButton(
+                    text = if (busy) "保存中…" else "保存",
+                    onClick = { saveAll() },
+                    modifier = Modifier.weight(1f),
+                    accent = true,
+                    enabled = !busy,
+                )
+                CustomButton("关闭", { dismissSheet() }, Modifier.weight(1f), enabled = !busy)
+            }
+            Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CustomButton(
                     text = "替换文件…",
@@ -1371,8 +1543,6 @@ fun CustomSourceManageSheet(
                     enabled = !busy,
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            CustomButton("关闭", onDismiss, Modifier.fillMaxWidth(), enabled = !busy)
         }
     }
 }
