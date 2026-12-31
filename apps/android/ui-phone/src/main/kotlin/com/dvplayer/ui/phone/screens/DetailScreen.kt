@@ -4,7 +4,12 @@ import com.dvplayer.core.readableResolution
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -115,6 +121,8 @@ import com.dvplayer.ui.phone.ui.showsEpisodeProgress
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.dvplayer.data.runCatchingNoCancellation
 
 /**
@@ -126,6 +134,14 @@ import com.dvplayer.data.runCatchingNoCancellation
  * 第二条结构边。
  */
 internal const val InfoTopFraction = 0.40f
+
+/**
+ * 跨源同集进度探测的并发上限：每个候选源都要跑 childrenAll + playSource，
+ * 会占核心 queries / lists 槽位；多源同时下钻会把随后进入详情的 detail 主请求
+ * 挤出闸门（旧探测切页取消协程也打断不了原生调用）。限 2 路，探测只影响续播
+ * 时间合并，晚到不挡页面显示。开 `internal` 供单测直接钉住并发上限与取消释放。
+ */
+internal val CrossEpisodeProbeSlots = Semaphore(2)
 
 /**
  * 详情页，照 macOS 的 `DetailPage` 移植；手机路径：
@@ -433,10 +449,16 @@ private fun DetailBody(
         }
     }
 
+    // 等主详情落地后再查版本 / 跨源资源：item_sources 会跨源搜索、翻页、探测
+    // 候选版本，对尚未上溯的季 / 单集 id 更是白扫一轮；提前并发还会和主 detail
+    // 重复请求同一条目并占住核心查询槽位。详情是首屏阻塞项，版本不挡它。
+    val detailReady = detail != null
     LaunchedEffect(
+        detailReady,
         versionTargetId, currentOnly, playbackRevision, resumeEpisodeId,
         episodes.size, detail?.tmdbId, detail?.kind, selectedSeasonId, versionTick, privateSessionSourceId,
     ) {
+        if (!detailReady) return@LaunchedEffect
         // 指纹与 effect 键同一组值：全部没变（Detail→Detail 返回本页）→ 复用
         // 寄存的资源列表，不重发。失败不推进指纹，下次进入再试；失败期间
         // 旧列表留着（与列表页静默重拉失败留旧值同一口径）。
@@ -571,7 +593,11 @@ private fun DetailBody(
             seriesRows
                 .filter { it.itemId != effectiveId && it.itemId != target }
                 .map { src ->
-                    async { crossEpisodeProgress(repo, src.itemId, season, number) }
+                    async {
+                        CrossEpisodeProbeSlots.withPermit {
+                            crossEpisodeProgress(repo, src.itemId, season, number)
+                        }
+                    }
                 }
                 .map { it.await() }
                 .filterNotNull()
@@ -776,6 +802,9 @@ private fun DetailBody(
     val sheetTop = textTopPadding
 
     val d = detail
+    // 首载加载态（还没详情、也没报错）：画可见的加载背景与海报骨架，
+    // 避免海报场 path=null 时整页上半截是近黑纯色、被看成「一片黑」。
+    val loading = d == null && error == null
     // 网盘目录不是「剧集」：直接进文件浏览器，别再画空的选集行。
     if (d?.kind == "folder") {
         CloudFolderScreen(
@@ -851,15 +880,42 @@ private fun DetailBody(
                 // 清晰顶随内容上移、融合带连续变柔、糊场延续到内容底部，整页
                 // 连续场。画在滚动内容里（不再 viewport 固定）。无图条目不画。
                 if (hasHero) {
-                    val viewHeightPx = with(LocalDensity.current) {
-                        window.height.toPx().toInt()
+                    // 常驻渐变底：加载时呼吸，详情已回、位图未解出时静态铺色，
+                    // 避免从亮渐变掉回海报场的近黑底。
+                    DetailLoadingBackdrop(Modifier.matchParentSize(), animateGlow = loading)
+                    if (loading) {
+                        // 加载态：配合信息区的提亮文字骨架，首帧就有可见反馈，
+                        // 不再是死黑。
+                        if (!twoColumn) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(panelTop)
+                                    .padding(top = 20.dp, bottom = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                DvSkeleton(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(2f / 3f)
+                                        .testTag("detail-loading-poster"),
+                                    corner = DvRadius.Poster,
+                                    forceDark = true,
+                                    emphasis = 2.4f,
+                                )
+                            }
+                        }
+                    } else {
+                        val viewHeightPx = with(LocalDensity.current) {
+                            window.height.toPx().toInt()
+                        }
+                        PosterFieldBackdrop(
+                            heroPath,
+                            Modifier.matchParentSize(),
+                            contentHeight = contentHeight,
+                            viewHeight = viewHeightPx,
+                        )
                     }
-                    PosterFieldBackdrop(
-                        heroPath,
-                        Modifier.matchParentSize(),
-                        contentHeight = contentHeight,
-                        viewHeight = viewHeightPx,
-                    )
                 }
                 Column(
                     modifier = Modifier
@@ -1834,6 +1890,58 @@ internal fun DetailTraktAction(
 }
 
 /**
+ * 详情加载态的整页底色：暗色纵向渐变 + 轻微呼吸亮带。
+ *
+ * 详情页背景海报场在 path=null（详情未回 / 位图未解出）时只铺一层近黑底色，
+ * 真机上看起来就是整屏黑。这里作为海报场下方的常驻底色：加载时呼吸，图就绪后
+ * 被 PosterFieldBackdrop 覆盖；位图未解出的空窗期也能保持渐变，不会从亮渐变
+ * 突然掉回暗色。
+ *
+ * [animateGlow] 为 false 时静态铺色（详情已回、只等位图时用，省掉常驻动画）。
+ */
+@Composable
+private fun DetailLoadingBackdrop(
+    modifier: Modifier = Modifier,
+    animateGlow: Boolean = true,
+) {
+    val glow by if (animateGlow) {
+        val transition = rememberInfiniteTransition(label = "detailLoading")
+        transition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "detailLoadingGlow",
+        )
+    } else {
+        remember { mutableStateOf(1f) }
+    }
+    Box(
+        modifier.background(
+            Brush.verticalGradient(
+                0f to Color(0xFF202331),
+                0.45f to Color(0xFF14161F),
+                1f to Color(0xFF08090D),
+            ),
+        ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.55f)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.055f * glow),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+    }
+}
+
+/**
  * 详情页加载骨架：形状与真实版式一一对应——片名 / meta 行 / 风格行 /
  * 简介两行 / 播放胶囊 / 动作行（圆钮 + 标签条），全部用 [DvSkeleton]
  * 的呼吸明暗，数据回来时排版不跳（与源首页 / 观看页骨架同一口径）。
@@ -1841,6 +1949,9 @@ internal fun DetailTraktAction(
  * 防闪烁：整层 180ms 淡入——核心缓存命中、详情秒回时骨架还没到全亮
  * 就被内容替换，不硬闪；加载慢时与全 app 骨架同一节奏。错误态不走
  * 这里（调用方保留原错误文字）。
+ *
+ * 页面底色恒暗（浅色主题也保持暗底白字），骨架强制用白并提亮（[emphasis]），
+ * 否则深色主题默认 7% 白叠在近黑底上几乎不可见。
  */
 @Composable
 private fun DetailSkeleton(twoColumn: Boolean) {
@@ -1861,31 +1972,31 @@ private fun DetailSkeleton(twoColumn: Boolean) {
             .testTag("detail-skeleton"),
     ) {
         // 片名（Display 30sp / 行高 36sp）：单行占位。
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.align(align).fillMaxWidth(0.62f).height(32.dp),
             corner = 8.dp,
         )
         // meta 行（★ 评分 · 年 · 时长 · 画质 badge）。
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.padding(top = 12.dp).align(align).fillMaxWidth(0.46f).height(15.dp),
             corner = 5.dp,
         )
         // 风格行。
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.padding(top = 9.dp).align(align).fillMaxWidth(0.58f).height(15.dp),
             corner = 5.dp,
         )
         // 简介两行（第二行短一截）。
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.padding(top = 16.dp).align(align).fillMaxWidth().height(15.dp),
             corner = 5.dp,
         )
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.padding(top = 9.dp).align(align).fillMaxWidth(0.58f).height(15.dp),
             corner = 5.dp,
         )
         // 播放胶囊：与 PlayPill 同宽同高（240dp 定宽；13dp 上下 padding + 20dp 行高）。
-        DvSkeleton(
+        DetailSkeletonBlock(
             Modifier.padding(top = 20.dp).align(align).width(PlayPillWidth).height(46.dp),
             corner = 23.dp,
         )
@@ -1905,8 +2016,8 @@ private fun DetailSkeleton(twoColumn: Boolean) {
                     modifier = Modifier.width(ActionColumnWidth),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    DvSkeleton(Modifier.size(44.dp), corner = 22.dp)
-                    DvSkeleton(
+                    DetailSkeletonBlock(Modifier.size(44.dp), corner = 22.dp)
+                    DetailSkeletonBlock(
                         Modifier.padding(top = 6.dp).width(34.dp).height(10.dp),
                         corner = 4.dp,
                     )
@@ -1914,6 +2025,20 @@ private fun DetailSkeleton(twoColumn: Boolean) {
             }
         }
     }
+}
+
+/** 详情页骨架块：恒暗底上强制白 + 提亮，和全局 [DvSkeleton] 区分开。 */
+@Composable
+private fun DetailSkeletonBlock(
+    modifier: Modifier = Modifier,
+    corner: Dp = 12.dp,
+) {
+    DvSkeleton(
+        modifier = modifier,
+        corner = corner,
+        forceDark = true,
+        emphasis = 2.4f,
+    )
 }
 
 /** 选集卡：16:9 缩略图 + 第 N 集 + 标题 + 进度。 */

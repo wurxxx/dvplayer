@@ -669,6 +669,19 @@ open class DvRepository(
     /** 并发闸门：[bitmap] 的在途任务取槽后执行。lazy 建，测试子类覆写上限才生效。 */
     private val imageSlots by lazy { Semaphore(imageLoadConcurrency) }
 
+    /**
+     * 详情页后台版本发现（item_sources / current_versions）的专用并发闸门。
+     *
+     * 这类调用会跨源搜索、翻页、逐个候选探测版本（单次可能几十秒），且核心 JNI
+     * 一旦进原生栈，切页取消协程也打断不了它。不限流时多个旧扫描 / 重复调用会
+     * 一起占满核心 queries 闸门（8 路），随后打开详情的主 detail 请求只能排队，
+     * 界面表现就是「点进详情一片黑、等很久才出内容」。最多放 2 路，把槽位留给
+     * 详情 / 媒体信息 / 起播这些主链路；等槽的协程可被取消，不会再多占原生资源。
+     *
+     * 开 `internal` 供数据层单测直接钉住并发上限与取消释放。
+     */
+    internal val versionQuerySlots = Semaphore(2)
+
     /** 单飞任务的结果通道；创建与摘除都在 [imageLock] 内。 */
     private class ImageFlight {
         val result = CompletableDeferred<Bitmap?>()
@@ -1530,12 +1543,12 @@ open class DvRepository(
 
     internal open suspend fun queryHubCurrentVersions(itemId: String): List<ItemSource> {
         val h = ensureHub() ?: return emptyList()
-        return h.currentVersions(itemId)
+        return versionQuerySlots.withPermit { h.currentVersions(itemId) }
     }
 
     internal open suspend fun queryHubItemSources(itemId: String): List<ItemSource> {
         val h = ensureHub() ?: return emptyList()
-        return h.itemSources(itemId)
+        return versionQuerySlots.withPermit { h.itemSources(itemId) }
     }
 
     internal open suspend fun queryHubVersionDetail(itemId: String): MediaDetail? {

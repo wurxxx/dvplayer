@@ -645,7 +645,15 @@ private fun PosterFieldUnit(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Brush.verticalGradient(*stops.toTypedArray())),
+                // 无图（还在取图 / 取图失败）时留空：让调用方的常驻渐变底透出来。
+                // 以前这里铺近黑底色，详情位图未解出前会把上方加载渐变盖成大黑块。
+                .then(
+                    if (field == null) {
+                        Modifier
+                    } else {
+                        Modifier.background(Brush.verticalGradient(*stops.toTypedArray()))
+                    },
+                ),
         )
     }
 }

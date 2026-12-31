@@ -21,6 +21,7 @@ import com.dvplayer.data.DvRepository
 import com.dvplayer.design.DvTheme
 import com.dvplayer.ui.phone.ui.LocalRepo
 import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +50,7 @@ class DetailSkeletonUiTest {
     /** 取数替身：detail 过门控，其余取数口回空。 */
     private class FakeRepo(context: Context) : DvRepository(context) {
         val gate = CompletableDeferred<MediaDetail>()
+        val versionCalls = mutableListOf<String>()
         var failWith: String? = null
 
         override suspend fun detail(itemId: String): MediaDetail {
@@ -71,7 +73,10 @@ class DetailSkeletonUiTest {
             itemId: String,
             currentOnly: Boolean,
             privateSessionSourceId: String?,
-        ): List<ItemSource> = emptyList()
+        ): List<ItemSource> {
+            synchronized(versionCalls) { versionCalls += itemId }
+            return emptyList()
+        }
     }
 
     private fun render(repo: FakeRepo, itemId: String = "item-1") {
@@ -95,9 +100,27 @@ class DetailSkeletonUiTest {
         val repo = FakeRepo(RuntimeEnvironment.getApplication())
         render(repo)
         compose.waitForIdle()
-        // 加载态：骨架在、旧的「加载中…」纯文字撤下。
+        // 加载态：骨架在、旧的「加载中…」纯文字撤下；上半区也有可见的海报骨架
+        //（详情未回时不再只有近黑纯底）。
         compose.onNodeWithTag("detail-skeleton").assertExists()
+        compose.onNodeWithTag("detail-loading-poster").assertExists()
         compose.onNodeWithText("加载中…").assertDoesNotExist()
+    }
+
+    @Test
+    fun `version lookup waits until detail lands`() {
+        val repo = FakeRepo(RuntimeEnvironment.getApplication())
+        render(repo)
+        compose.waitForIdle()
+        // 主详情还在路上：不提前发起跨源版本发现（会重复请求并占核心查询槽位）。
+        assertTrue(repo.versionCalls.isEmpty())
+
+        repo.gate.complete(MediaDetail(id = "item-1", title = "测试电影", kind = "movie"))
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-loading-poster").assertDoesNotExist()
+        compose.onNodeWithText("测试电影").assertExists()
+        // 详情落地后才开始查版本。
+        assertTrue(repo.versionCalls.contains("item-1"))
     }
 
     @Test
@@ -123,9 +146,10 @@ class DetailSkeletonUiTest {
         }
         render(repo)
         compose.waitForIdle()
-        // 失败态保留原有错误展示，骨架只接加载态。
+        // 失败态保留原有错误展示，骨架 / 加载海报都不在。
         compose.onNodeWithText("断网").assertExists()
         compose.onNodeWithTag("detail-skeleton").assertDoesNotExist()
+        compose.onNodeWithTag("detail-loading-poster").assertDoesNotExist()
     }
 
     /**

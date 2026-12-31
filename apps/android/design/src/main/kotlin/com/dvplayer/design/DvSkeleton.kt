@@ -26,6 +26,16 @@ import androidx.compose.ui.unit.dp
 fun DvSkeleton(
     modifier: Modifier = Modifier,
     corner: Dp = 12.dp,
+    /**
+     * 所在底色恒暗（如详情页海报场，浅色主题下页面也保持暗底白字）：
+     * 强制用白骨架，不跟主题翻成黑块。默认跟随主题。
+     */
+    forceDark: Boolean = false,
+    /**
+     * 明暗强度倍数：整页底色很暗时（详情页加载态）用 > 1 提亮骨架，
+     * 避免 7% 白在近黑底上几乎看不见。默认 1 保持全 app 口径。
+     */
+    emphasis: Float = 1f,
 ) {
     val p = DvTheme.palette
     val transition = rememberInfiniteTransition(label = "skeleton")
@@ -38,8 +48,9 @@ fun DvSkeleton(
         ),
         label = "pulse",
     )
-    val base = if (p.isDark) Color.White else Color.Black
-    val alpha = (if (p.isDark) 0.07f else 0.055f) * pulse
+    val onDark = forceDark || p.isDark
+    val base = if (onDark) Color.White else Color.Black
+    val alpha = (if (onDark) 0.07f else 0.055f) * pulse * emphasis
     Box(
         modifier
             .clip(RoundedCornerShape(corner))
