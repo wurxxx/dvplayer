@@ -264,8 +264,11 @@
                     <Button Grid.Column="1" Content="选择文件" Style="{StaticResource GhostButton}"
                             Margin="8,0,0,0" Click="OnReplaceBrowseClick" />
                   </Grid>
-                  <Button x:Name="ReplaceApplyButton" Content="替换内容" Style="{StaticResource GhostButton}"
-                          HorizontalAlignment="Left" Margin="0,8,0,0" Click="OnReplaceApplyClick" />
+                  <StackPanel x:Name="ReplacePreviewPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                    <TextBlock Text="替换文件内容" FontSize="{StaticResource TokenTypeControl}"
+                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                    <StackPanel x:Name="ReplaceInfoHost" Margin="0,4,0,0" />
+                  </StackPanel>
                 </StackPanel>
 
                 <Button x:Name="DeleteCustomButton" Content="删除自定义源"

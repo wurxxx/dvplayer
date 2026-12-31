@@ -15,7 +15,7 @@ namespace DvPlayer.Dialogs;
 /// <summary>
 /// 自定义源专用导入 / 管理对话框。导入与已有源管理共用同一个深色圆角卡片窗口：
 /// 导入走「选择文件或地址 → 识别 → 选站点 / 设置 → 探测 → 添加」；
-/// 管理走「设置 / 刷新订阅 / 替换内容 / 删除」。
+/// 管理走「设置 / 刷新订阅 / 替换文件 / 删除」。
 /// 不提供开发者工具、示例站或第三方源；不把系统 MessageBox 带进深色界面。
 /// </summary>
 public partial class CustomSourceDialog : Window
@@ -44,6 +44,7 @@ public partial class CustomSourceDialog : Window
     private HashSet<string> _manageEnabledSites = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private int _previewVersion;
+    private int _replacePreviewVersion;
     private const int PrivacyIterations = 100_000;
 
     /// <summary>导入成功后新建的来源 id（实时直播导入时为空）。</summary>
@@ -205,9 +206,7 @@ public partial class CustomSourceDialog : Window
         e.Handled = true;
         if (_isManage)
         {
-            ReplacePathBox.Text = file;
-            SetStatus("已选择替换文件：" + Path.GetFileName(file));
-            UpdateManageControls();
+            SetReplaceFilePath(file);
         }
         else
         {
@@ -1736,19 +1735,16 @@ public partial class CustomSourceDialog : Window
 
         var hasManifest = _manifest is not null;
         ManageRefreshButton.IsEnabled = !_busy && hasManifest;
-        ReplaceApplyButton.IsEnabled = !_busy && hasManifest;
         DeleteCustomButton.IsEnabled = !_busy && _editing is not null;
         ManageSaveSettingsButton.IsEnabled = !_busy && hasManifest &&
                                              ManageSettingsPanel.Visibility == Visibility.Visible;
-        // 统一保存按钮：名称与代理有差异才可点；名称为空不保存。
+        // 统一保存按钮常亮：不在忙、来源仍在、名称非空就可点；有无改动不再
+        // 控制启停，无改动时点击给状态提示说明（判据见 CustomSourceSaveRules）。
         var current = _editing is null
             ? null
             : AppServices.Instance.Settings.Sources.FirstOrDefault(source => source.Id == _editing.Id);
-        var nameDraft = (ManageNameBox.Text ?? string.Empty).Trim();
-        var proxyDraft = (ManageProxyBox.Text ?? string.Empty).Trim();
-        ManageSaveButton.IsEnabled = !_busy && current is not null && nameDraft.Length > 0 &&
-                                      (nameDraft != current.Name ||
-                                       proxyDraft != (current.Proxy ?? string.Empty).Trim());
+        ManageSaveButton.IsEnabled = CustomSourceSaveRules.CanClickSave(
+            _busy, current is not null, ManageNameBox.Text);
     }
 
     private void UpdateManageAfterReconnect()
@@ -1919,9 +1915,11 @@ public partial class CustomSourceDialog : Window
     }
 
     /// <summary>
-    /// 统一保存：显示名称与 HTTP 代理一次写进本机源配置（与其他源类型编辑
-    /// 弹层同形态：一个保存按钮保存全部源级字段），保存后重连生效。
-    /// 以设置里的最新配置为基准，两个字段一次写入，不互相覆盖。
+    /// 统一保存：替换面板有已选文件时先处理替换分支（保存纳入替换，不进
+    /// 名称 / 代理保存）；否则把显示名称与 HTTP 代理一次写进本机源配置
+    /// （与其他源类型编辑弹层同形态：一个保存按钮保存全部源级字段），保存后
+    /// 重连生效。以设置里的最新配置为基准，两个字段一次写入，不互相覆盖。
+    /// 按钮常亮：无改动时点击给状态提示，不静默。
     /// </summary>
     private async void OnManageSaveClick(object sender, RoutedEventArgs e)
     {
@@ -1932,23 +1930,38 @@ public partial class CustomSourceDialog : Window
 
         var name = (ManageNameBox.Text ?? string.Empty).Trim();
         var proxy = (ManageProxyBox.Text ?? string.Empty).Trim();
-        if (name.Length == 0)
-        {
-            SetStatus("显示名称不能为空。", true);
-            return;
-        }
-
         var current = AppServices.Instance.Settings.Sources
             .FirstOrDefault(source => source.Id == _editing.Id);
-        if (current is null)
-        {
-            SetStatus("这个来源已经不存在。", true);
-            return;
-        }
+        var action = CustomSourceSaveRules.DecideSaveAction(
+            busy: _busy,
+            hasReplaceFile: _manifest is not null && !string.IsNullOrWhiteSpace(ReplacePathBox.Text),
+            nameDraft: name,
+            currentExists: current is not null,
+            fieldsChanged: current is not null &&
+                           (name != current.Name ||
+                            proxy != (current.Proxy ?? string.Empty).Trim()));
 
-        if (name == current.Name && proxy == (current.Proxy ?? string.Empty).Trim())
+        switch (action)
         {
-            return;
+            case CustomSourceSaveRules.SaveAction.Replace:
+                // 保存纳入替换：替换分支处理完即返回，不进名称 / 代理保存；
+                // 校验与反馈沿用替换流程自身链路，点保存一步完成替换。
+                await ApplyReplacementAsync();
+                return;
+            case CustomSourceSaveRules.SaveAction.EmptyName:
+                SetStatus("显示名称不能为空。", true);
+                return;
+            case CustomSourceSaveRules.SaveAction.Missing:
+                SetStatus("这个来源已经不存在。", true);
+                return;
+            case CustomSourceSaveRules.SaveAction.NoChanges:
+                // 保存门常亮：无改动时点击不静默，给状态提示说明原因。
+                SetStatus("尚无改动，无需保存。");
+                return;
+            case CustomSourceSaveRules.SaveAction.Blocked:
+                return;
+            case CustomSourceSaveRules.SaveAction.SaveFields:
+                break;
         }
 
         if (!UpdateStoredSource(source => source with { Name = name, Proxy = proxy }))
@@ -1959,15 +1972,12 @@ public partial class CustomSourceDialog : Window
         ManageNameBox.Text = name;
         ManageProxyBox.Text = proxy;
         UpdateManageControls();
-        SetStatus("已保存，正在重新连接…");
-        var (ok, error) = await ReconnectFromDialogAsync();
-        if (_closed)
-        {
-            return;
-        }
 
-        UpdateManageAfterReconnect();
-        SetStatus(ok ? "已保存并生效。" : "已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
+        // 保存成功即关闭弹层：重连仍按原链路在回调里执行，回调自身会刷新
+        // 服务器页的源列表与状态栏，保存结果在全局体现；弹层已关，不再铺
+        // 弹层内的最终状态。
+        Close();
+        await ReconnectFromDialogAsync();
     }
 
     private async void OnManageRefreshClick(object sender, RoutedEventArgs e)
@@ -2115,14 +2125,131 @@ public partial class CustomSourceDialog : Window
         if (dialog.ShowDialog(this) == true)
         {
             RememberCustomSourceFolder(dialog.FileName);
-            ReplacePathBox.Text = dialog.FileName;
-            UpdateManageControls();
+            SetReplaceFilePath(dialog.FileName);
         }
     }
 
-    private async void OnReplaceApplyClick(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 替换文件确定的公共入口：文件对话框返回与拖入路径都经这里写入路径框，
+    /// 随后自动解析文件内容做预览；重新选择时先清掉旧预览再重新解析。
+    /// </summary>
+    private void SetReplaceFilePath(string path)
     {
-        if (_busy || _editing is null || _manifest is null)
+        ReplacePathBox.Text = path;
+        SetStatus("已选择替换文件：" + Path.GetFileName(path));
+        UpdateManageControls();
+        _ = PreviewReplaceFileAsync();
+    }
+
+    /// <summary>
+    /// 清掉替换预览；版本号一并推进，在途的解析结果回来时作废，
+    /// busy 状态交给接手的新一次解析。
+    /// </summary>
+    private void ClearReplacePreview()
+    {
+        ++_replacePreviewVersion;
+        ReplacePreviewPanel.Visibility = Visibility.Collapsed;
+        ReplaceInfoHost.Children.Clear();
+    }
+
+    /// <summary>
+    /// 解析替换文件内容并展示 manifest 摘要（声明名称 / 格式协议 / 作者 /
+    /// 版本 / 指纹）；解析失败、加密占位、无法暂存走状态栏错误提示。
+    /// 这里只读不写：替换动作仍由保存触发，确认门在替换流程内。
+    /// </summary>
+    private async Task PreviewReplaceFileAsync()
+    {
+        if (_editing is null || _closed)
+        {
+            return;
+        }
+
+        ClearReplacePreview();
+        var version = _replacePreviewVersion;
+        var path = ReplacePathBox.Text.Trim();
+        if (path.Length == 0 || !File.Exists(path))
+        {
+            return;
+        }
+
+        var allowHttp = _manifest?.Permissions.Http == true && ManageAllowHttpCheck.IsChecked == true;
+        SetBusy(true);
+        SetStatus("正在解析替换文件…");
+        var preview = await CustomSourceClient.PreviewFileAsync(
+            CustomSourceClient.DataDir, path, null, allowHttp, "");
+        if (_closed || version != _replacePreviewVersion)
+        {
+            // 窗口已关闭，或已有更新的解析在途：busy 由在途的那次收尾。
+            return;
+        }
+
+        SetBusy(false);
+        if (!preview.Ok)
+        {
+            SetStatus("解析替换文件失败：" + preview.ErrorMessage, true);
+            return;
+        }
+
+        if (preview.Data!.IsEncryptedPlaceholder)
+        {
+            SetStatus("无法打开该源文件。", true);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(preview.Data.StagingId))
+        {
+            SetStatus("该文件无法暂存为可替换的来源。", true);
+            return;
+        }
+
+        ApplyReplacePreview(preview.Data);
+    }
+
+    /// <summary>把替换文件的 manifest 摘要写进预览区。</summary>
+    private void ApplyReplacePreview(CustomManifest manifest)
+    {
+        ReplaceInfoHost.Children.Clear();
+        if (manifest.DisplayName.Length > 0)
+        {
+            AddInfoRow(ReplaceInfoHost, "声明名称", manifest.DisplayName);
+        }
+
+        var typeLine = FormatLabel(manifest.Format);
+        if (manifest.Api.Length > 0)
+        {
+            typeLine += " · 协议 " + manifest.Api;
+        }
+
+        AddInfoRow(ReplaceInfoHost, "类型", typeLine);
+        if (manifest.Author.Length > 0)
+        {
+            AddInfoRow(ReplaceInfoHost, "作者", manifest.Author);
+        }
+
+        if (manifest.Version.Length > 0)
+        {
+            AddInfoRow(ReplaceInfoHost, "版本",
+                manifest.Version.StartsWith('v') ? manifest.Version : "v" + manifest.Version);
+        }
+
+        if (manifest.Fingerprint.Length > 0)
+        {
+            AddInfoRow(ReplaceInfoHost, "文件指纹", manifest.Fingerprint);
+        }
+
+        ReplacePreviewPanel.Visibility = Visibility.Visible;
+        SetStatus("文件内容已解析；保存后将用该文件替换来源内容。");
+    }
+
+    /// <summary>
+    /// 替换主体：读取替换面板选中的文件，走预览 → 应用 → 刷新重连的
+    /// 完整链路；统一保存（保存纳入替换）调用。调用方需先做好 _busy /
+    /// _editing / _manifest 守卫；核心报出待应用变更时直接应用，不弹
+    /// 用户确认对话框。
+    /// </summary>
+    private async Task ApplyReplacementAsync()
+    {
+        if (_editing is null || _manifest is null)
         {
             return;
         }
@@ -2170,10 +2297,12 @@ public partial class CustomSourceDialog : Window
             return;
         }
 
+        // 一步替换：核心一次性按已确认口径提交，核心报出待应用变更时
+        // 也不弹用户确认对话框，直接应用。
         SetBusy(true);
-        SetStatus("正在比对内容变化…");
+        SetStatus("正在替换内容…");
         var update = await CustomSourceClient.UpdateAssetAsync(
-            CustomSourceClient.DataDir, _editing.Base, stagingId, confirmChanges: false, null);
+            CustomSourceClient.DataDir, _editing.Base, stagingId, confirmChanges: true, null);
         if (_closed)
         {
             return;
@@ -2186,32 +2315,12 @@ public partial class CustomSourceDialog : Window
             return;
         }
 
-        if (update.Data!.RequiresConfirmation && update.Data.Changes.Count > 0)
+        // 防御：与 macOS 同口径——核心回报未实际替换时显式报错，
+        // 不静默走成功链误报「内容已替换」。
+        if (update.Data is { Updated: false })
         {
-            var message = "替换文件与当前内容不同：\n" +
-                          string.Join("\n", update.Data.Changes.Select(change => "· " + change)) +
-                          "\n\n确认后才会替换当前版本；播放进度与收藏保留。";
-            if (!ConfirmDialog.Ask(this, "替换自定义源内容", message, "替换", danger: true))
-            {
-                SetStatus("已取消替换，保留当前内容。");
-                return;
-            }
-
-            SetBusy(true);
-            SetStatus("正在应用替换…");
-            update = await CustomSourceClient.UpdateAssetAsync(
-                CustomSourceClient.DataDir, _editing.Base, stagingId, confirmChanges: true, null);
-            if (_closed)
-            {
-                return;
-            }
-
-            SetBusy(false);
-            if (!update.Ok)
-            {
-                SetStatus("替换失败：" + update.ErrorMessage, true);
-                return;
-            }
+            SetStatus("替换失败：核心未完成替换。", true);
+            return;
         }
 
         if (update.Data?.Manifest is { } manifest)
@@ -2221,21 +2330,57 @@ public partial class CustomSourceDialog : Window
         }
 
         ReplacePathBox.Text = string.Empty;
-        await ReloadInstanceInfoAsync();
-        if (_closed)
-        {
-            return;
-        }
+        ClearReplacePreview();
 
-        SetStatus("内容已替换，正在重新连接…");
-        var (ok, error) = await ReconnectFromDialogAsync();
-        if (_closed)
-        {
-            return;
-        }
+        // 替换已落盘：关闭弹层，后台链（实例刷新 + 重连）在弹层关闭后继续
+        // 跑、不随关闭中止；重连回调自身会刷新服务器页的源列表与状态栏，
+        // 替换结果在全局体现。变更列表随弹层关闭不再展示。
+        _ = RunReplaceFollowUpAsync();
+        Close();
+    }
 
-        UpdateManageAfterReconnect();
-        SetStatus(ok ? "内容已替换并重新连接。" : "内容已替换，但连接失败：" + (error ?? "未知错误"), error: !ok);
+    /// <summary>
+    /// 替换后的后台链：实例信息刷新 + 重连。不占 busy；弹层关闭后不随关闭
+    /// 中止——重连回调自身会刷新服务器页的源列表与状态栏，结果在全局体现；
+    /// 弹层内的局部状态更新只在弹层仍打开时铺。
+    /// </summary>
+    private async Task RunReplaceFollowUpAsync()
+    {
+        try
+        {
+            await ReloadInstanceInfoAsync();
+
+            if (_reconnect is null)
+            {
+                if (!_closed)
+                {
+                    UpdateManageAfterReconnect();
+                }
+
+                return;
+            }
+
+            // 重连不因弹层关闭而中止：关弹层在成功后会发生，这里必须跑完，
+            // 否则源状态不更新。回调自身更新服务器页，弹层关闭后结果照旧
+            // 在全局体现。
+            var (ok, error) = await _reconnect();
+            if (_closed)
+            {
+                return;
+            }
+
+            UpdateManageAfterReconnect();
+            SetStatus(ok
+                ? "内容已替换并重新连接。"
+                : "内容已替换，但连接失败：" + (error ?? "未知错误"), error: !ok);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                SetStatus("内容已替换，但后台刷新 / 重连失败：" + ex.Message, true);
+            }
+        }
     }
 
     private async void OnDeleteClick(object sender, RoutedEventArgs e)

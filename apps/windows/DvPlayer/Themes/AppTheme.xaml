@@ -656,6 +656,12 @@
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="#A82316" />
             </Trigger>
+            <!-- 自定义模板不会自动变灰：禁用态手动压暗，和 GhostButton /
+                 AccentButton 同档，避免看起来还能点。 -->
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+              <Setter Property="Cursor" Value="Arrow" />
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
