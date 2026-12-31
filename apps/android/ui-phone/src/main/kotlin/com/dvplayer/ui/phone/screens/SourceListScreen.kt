@@ -69,6 +69,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -338,9 +340,8 @@ fun SourceListScreen(
     // 连接落定后（首连 / 重连结束 / 从源首页退回本页）再后台刷 records()
     // 并回写快照。一轮建连 / 重连没结束不刷，避免逐条点亮的过程中反复拉；
     // 连接状态进 key：轮末 connecting 翻转时这里会重跑，不会漏掉刷新。
-    // 刷新失败（records() 回空表）时合并没有副作用，旧值保留、卡片不清空。
     // 快照只读一次（寄存在 state）；records 刷新是返回本页时的有意重取
-    //（播放完回来「最后播放」要跟上），保持原样不守卫。
+    //（播放完回来「最后播放」要跟上）。
     LaunchedEffect(Unit) {
         if (state.snapshotLoaded) return@LaunchedEffect
         val snapshot = withContext(Dispatchers.IO) { lastPlayedStore.load() }
@@ -350,8 +351,31 @@ fun SourceListScreen(
         }
         state.snapshotLoaded = true
     }
-    LaunchedEffect(connectedKey, repo.connecting, repo.reconnecting, repo.privacyRevision) {
-        if (repo.connecting || repo.reconnecting.isNotEmpty()) return@LaunchedEffect
+
+    // 进本页（含从其它 tab / 源首页返回）补一轮静默健康检查：圆点是启动
+    // 建连时的一次性快照，网络变好 / 变差后要能自动反映，不等用户手动
+    // 刷新。静默轮不占手动刷新的转圈 / 灰点语义；启动首组合时配置还没
+    // 加载（或启动建连在跑），会被 [DvRepository.silentRefresh] 的门跳过。
+    // 与下面的 records 刷新 effect 的协同：静默轮轮中置起
+    // [DvRepository.silentlyRefreshing]（records 让路）、落定时
+    // [DvRepository.silentRevision] +1（records 重跑的触发键）——从播放器
+    // 返回（宿主回前台补检查）与进本页两条路都收敛成静默轮落定后恰好
+    // 拉一遍 records，不会一轮之内拉两遍。触发键用单调修订号而不是旗标：
+    // 快轮次的旗标升起 / 回落可能整个发生在组合未被推进的窗口里，键值
+    // 复原、effect 不重跑，这一轮的重拉就丢了。
+    LaunchedEffect(Unit) { repo.silentRefresh() }
+
+    LaunchedEffect(
+        connectedKey,
+        repo.connecting,
+        repo.reconnecting,
+        repo.silentRevision,
+        repo.privacyRevision,
+    ) {
+        // 任何一轮在跑都不拉；静默轮落定后靠 silentRevision 键变重跑（见上）。
+        if (repo.connecting || repo.reconnecting.isNotEmpty() || repo.silentlyRefreshing) {
+            return@LaunchedEffect
+        }
         val normalIds = repo.normalConfigs.mapTo(mutableSetOf()) { it.id }
         if (normalIds.isEmpty()) {
             state.lastPlayedBySource = emptyMap()
@@ -360,13 +384,19 @@ fun SourceListScreen(
         val records = runCatching { repo.records() }.getOrDefault(emptyList())
             .filter { !repo.isPrivateSource(it.sourceId) }
         val fresh = aggregateLastPlayed(records)
+        // 「这轮有回话」= records() 返回了该源的条目。区分两种「没有新值」：
+        // 有回话但确实没有 last_played → 清掉旧快照（服务器那边的记录没了
+        // 就该跟着没，否则卡片永远停在旧值）；这轮没回话（未连接 / 失败）
+        // → 旧值照留，不在网络抖动时把已有数据刷没。
+        val answered = records.mapTo(mutableSetOf()) { it.sourceId }
         val live = normalIds
         val merged = withContext(Dispatchers.IO) {
             // 以磁盘快照为底而不是内存状态：内存那份可能还没读到快照。
-            // 这轮没回来的源（失败 / 未连接）不在 fresh 里，旧值照留；
-            // 已删除的源按存活配置剪掉。
             val base = lastPlayedStore.load()
-            val result = (base + fresh).filterKeys { it in live }
+            val stale = live.filterTo(mutableSetOf()) { id ->
+                repo.connections[id]?.ok == true && id in answered && id !in fresh
+            }
+            val result = ((base - stale) + fresh).filterKeys { it in live }
             lastPlayedStore.save(result)
             result
         }
@@ -424,11 +454,22 @@ fun SourceListScreen(
                 sourceUsable(repo.connections[it.id])
             },
             trouble = trouble,
-            connecting = repo.connecting,
+            // 转圈 / 「正在连接」覆盖两种在途：启动整表连接与手动重连。
+            // 此前只接 `connecting`，手动刷新全程零反馈（按钮不转、文案不变）。
+            busy = repo.connecting || repo.reconnecting.isNotEmpty(),
             view = prefs.view,
             sort = prefs.sort,
             onAdd = onAddSource,
-            onRefresh = { normalConfigs.forEach { onReconnect(it.id) } },
+            onRefresh = {
+                // 全量重连是明确的用户动作，结束必须给回执：此前只有圆点
+                // 灰一下，快源下瞬逝，用户感知「点了没反应」。
+                scope.launch {
+                    val result = repo.refreshAll()
+                    if (result.total > 0) {
+                        DvToasts.show("已重连 ${result.total} 源 · ${result.succeeded} 成功")
+                    }
+                }
+            },
             onToggleView = {
                 // 先清旧版式的矩形再切视图。放在点击回调里保证早于视图状态
                 // 变化、也早于新版式布局回写；若改挂声明式副作用，副作用与
@@ -516,7 +557,7 @@ private fun LibraryHeader(
     total: Int,
     connected: Int,
     trouble: Int,
-    connecting: Boolean,
+    busy: Boolean,
     view: LibraryView,
     sort: LibrarySort,
     onAdd: () -> Unit,
@@ -560,18 +601,18 @@ private fun LibraryHeader(
                     text = buildString {
                         append("$total 个源")
                         if (total > 0) append(" · $connected 个已连接")
-                        if (connecting) append(" · 正在连接")
+                        if (busy) append(" · 正在连接")
                         else if (trouble > 0) append(" · $trouble 个需要处理")
                     },
                     style = DvType.Micro,
-                    color = if (trouble > 0 && !connecting) p.warning else p.faint,
+                    color = if (trouble > 0 && !busy) p.warning else p.faint,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
             LibraryToolbar(
                 view = view,
                 sort = sort,
-                connecting = connecting,
+                busy = busy,
                 onAdd = onAdd,
                 onRefresh = onRefresh,
                 onToggleView = onToggleView,
@@ -587,7 +628,7 @@ private fun LibraryHeader(
 private fun LibraryToolbar(
     view: LibraryView,
     sort: LibrarySort,
-    connecting: Boolean,
+    busy: Boolean,
     onAdd: () -> Unit,
     onRefresh: () -> Unit,
     onToggleView: () -> Unit,
@@ -610,7 +651,7 @@ private fun LibraryToolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolbarButton(DvGlyph.Plus, "添加", onAdd)
-        ToolbarButton(DvGlyph.Refresh, "重新连接", onRefresh, spinning = connecting)
+        ToolbarButton(DvGlyph.Refresh, "重新连接", onRefresh, spinning = busy)
         Box(
             Modifier
                 .padding(horizontal = 3.dp)
@@ -668,7 +709,10 @@ private fun ToolbarButton(
                     Modifier
                 },
             )
-            .clickableNoRipple(onClick),
+            .clickableNoRipple(onClick)
+            // 图标钮此前没有任何语义标识（读屏说不出、自动化也点不中），
+            // 把已有的 label 挂成 contentDescription。
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         if (spinning) {
@@ -1198,7 +1242,6 @@ private fun SourceGridCard(
 ) {
     val p = DvTheme.palette
     val state = sourceState(conn, busy)
-    val connected = state == SourceState.Connected
     // 错误摘要在重连期间也显示：整页灰的时候也要能看到失败原因。
     val errorLine = sourceErrorLine(conn)
     val tint = sourceBrandColor(config.kind, p.accent)
@@ -1237,16 +1280,14 @@ private fun SourceGridCard(
         Row(verticalAlignment = Alignment.Top) {
             Box {
                 SourceConfigIcon(config, 30.dp)
-                CardOnlineDot(
-                    connected,
+                // 四态点（连接中琥珀色呼吸）替代旧的两态点：手动重连时点
+                // 立即有「连接中」反馈，不再只有结果出来才变。
+                StateDot(
+                    state,
                     size = 8.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .border(
-                            1.5.dp,
-                            if (p.isDark) Color(0xFF0B0F16) else p.surface,
-                            CircleShape,
-                        ),
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    ring = if (p.isDark) Color(0xFF0B0F16) else p.surface,
+                    ringWidth = 1.5.dp,
                 )
             }
             Spacer(Modifier.width(7.dp))
@@ -1420,7 +1461,6 @@ private fun SourceListRow(
 ) {
     val p = DvTheme.palette
     val state = sourceState(conn, busy)
-    val connected = state == SourceState.Connected
     // 错误摘要在重连期间也显示：整页灰的时候也要能看到失败原因。
     val errorLine = sourceErrorLine(conn)
     val tint = sourceBrandColor(config.kind, p.accent)
@@ -1563,7 +1603,7 @@ private fun SourceListRow(
             alignEnd = true,
             modifier = Modifier.padding(start = 8.dp),
         )
-        CardOnlineDot(connected, modifier = Modifier.padding(start = 6.dp))
+        StateDot(state, size = 6.dp, modifier = Modifier.padding(start = 6.dp))
         SourceMenu(
             state = state,
             hit = 32.dp,
@@ -1576,24 +1616,6 @@ private fun SourceListRow(
             onRefreshProfile = onRefreshProfile,
         )
     }
-}
-
-/** 在线点：绿 = 已连接，灰 = 未连接 / 连接中；不画红色警示。
- *  垂直落位由调用方经 [modifier] 决定：网格卡与列表卡都不传偏移，
- *  两视图都靠行内 CenterVertically 与标题 / 计数 / ⋯ 同光心线。 */
-@Composable
-private fun CardOnlineDot(
-    connected: Boolean,
-    modifier: Modifier = Modifier,
-    size: Dp = 6.dp,
-) {
-    val p = DvTheme.palette
-    Box(
-        modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(if (connected) p.success else p.faint),
-    )
 }
 
 /** 「电影:5234  剧集:859」；没有统计时默认整行不画，不放 0 占位。
@@ -1661,6 +1683,7 @@ internal fun StateDot(
     size: Dp,
     modifier: Modifier = Modifier,
     ring: Color = Color.Transparent,
+    ringWidth: Dp = 2.dp,
 ) {
     val p = DvTheme.palette
     val color = when (state) {
@@ -1689,7 +1712,7 @@ internal fun StateDot(
             .size(size)
             .clip(CircleShape)
             .background(color.copy(alpha = alpha))
-            .border(2.dp, ring, CircleShape),
+            .border(ringWidth, ring, CircleShape),
     )
 }
 

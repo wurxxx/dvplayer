@@ -398,16 +398,32 @@ fun PhoneApp(
     }
     val syncLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var syncResumed by remember { mutableStateOf(false) }
+    // 是否经历过一次 pause：区分「启动后首次 resume」（启动建连正在跑，
+    // 不用补检查）与「回前台」（圆点快照可能过期，要补一轮静默健康检查）。
+    var seenPause by remember { mutableStateOf(false) }
+    var foregroundRevision by remember { mutableIntStateOf(0) }
     androidx.compose.runtime.DisposableEffect(syncLifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> syncResumed = true
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> syncResumed = false
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    syncResumed = true
+                    if (seenPause) foregroundRevision++
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    syncResumed = false
+                    seenPause = true
+                }
                 else -> Unit
             }
         }
         syncLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { syncLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 回前台补一轮静默健康检查：源列表圆点是启动建连时的一次性快照，
+    // 网络变好 / 变差后要能自动反映，不等用户手动刷新（见
+    // DvRepository.silentRefresh：不占手动刷新的转圈 / 灰点语义）。
+    LaunchedEffect(foregroundRevision) {
+        if (foregroundRevision > 0) repo.silentRefresh()
     }
     LaunchedEffect(syncResumed) {
         if (!syncResumed) return@LaunchedEffect

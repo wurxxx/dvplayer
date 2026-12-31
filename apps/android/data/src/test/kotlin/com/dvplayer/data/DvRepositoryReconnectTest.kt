@@ -117,4 +117,64 @@ class DvRepositoryReconnectTest {
             assertEquals(42L, repo.connections["s1"]?.latencyMs)
         }
     }
+
+    /** 混合源：一个连得上、一个连不上，钉 [DvRepository.refreshAll] 的汇总口径。 */
+    private class MixedRepo(context: Context) : DvRepository(context) {
+        val attempted = mutableListOf<String>()
+
+        override suspend fun reconnectOnce(
+            cfg: SourceConfig,
+            attemptedBase: Map<String, String>,
+        ): Boolean {
+            attempted += cfg.id
+            connections[cfg.id] = if (cfg.name.endsWith("2")) {
+                SourceConnection(
+                    id = cfg.id,
+                    name = cfg.name,
+                    kind = cfg.kind,
+                    ok = false,
+                    error = "api error 401: Invalid username or password",
+                )
+            } else {
+                SourceConnection(
+                    id = cfg.id,
+                    name = cfg.name,
+                    kind = cfg.kind,
+                    ok = true,
+                    latencyMs = 9,
+                )
+            }
+            return true
+        }
+    }
+
+    @Test
+    fun refreshAllReconnectsEveryNormalSourceAndSummarizes() {
+        runBlocking {
+            val repo = MixedRepo(context)
+            repo.addSource(server("s1"))
+            repo.addSource(server("s2"))
+            repo.connections["s1"] = failedConn("s1")
+            repo.connections["s2"] = failedConn("s2")
+
+            val result = repo.refreshAll()
+
+            assertEquals("全部常规源都应各重连一轮", setOf("s1", "s2"), repo.attempted.toSet())
+            assertEquals(2, result.total)
+            assertEquals("成功口径 = 轮末源可用", 1, result.succeeded)
+            assertTrue("整轮结束后 busy 必须清空", repo.reconnecting.isEmpty())
+            assertEquals(true, repo.connections["s1"]?.ok)
+            assertEquals(false, repo.connections["s2"]?.ok)
+        }
+    }
+
+    @Test
+    fun refreshAllWithoutSourcesIsNoop() {
+        runBlocking {
+            val repo = FastRepo(context)
+            val result = repo.refreshAll()
+            assertEquals(0, result.total)
+            assertEquals(0, result.succeeded)
+        }
+    }
 }

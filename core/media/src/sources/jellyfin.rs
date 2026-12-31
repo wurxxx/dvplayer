@@ -51,7 +51,10 @@ use super::emby::null_as_default;
 const TICKS_PER_SECOND: i64 = 10_000_000;
 
 /// 列表接口要的字段：不带 MediaStreams（单集几十条，翻页会很重）。
-const LIST_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,\
+/// `UserDataLastPlayedDate` 一并显式要上：Jellyfin 没跟 Emby 的字段门控，
+/// 带不带都返回，但口径与 emby 源保持一致、也防未来跟随。
+const LIST_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,UserDataLastPlayedDate,\
+ImageTags,\
 BackdropImageTags,ParentId,SeriesId,SeriesName,IndexNumber,ParentIndexNumber,\
 ChildCount,RecursiveItemCount,CommunityRating,Status,PremiereDate,ProviderIds";
 
@@ -59,7 +62,9 @@ ChildCount,RecursiveItemCount,CommunityRating,Status,PremiereDate,ProviderIds";
 const NOT_A_SEASON_CACHE_MAX: usize = 256;
 
 /// 详情 / 播放要的字段：多出原名、轨道、文件路径。
-const DETAIL_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,\
+/// `UserDataLastPlayedDate` 的显式要求同 [LIST_FIELDS]。
+const DETAIL_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,UserDataLastPlayedDate,\
+ImageTags,\
 BackdropImageTags,ParentId,SeriesId,SeriesName,IndexNumber,ParentIndexNumber,\
 ChildCount,RecursiveItemCount,CommunityRating,OfficialRating,Status,PremiereDate,\
 OriginalTitle,MediaStreams,MediaSources,Path,Container,PrimaryImageAspectRatio,People,\
@@ -2420,6 +2425,35 @@ mod tests {
         assert_eq!(records[0].position_seconds, 900);
         assert_eq!(records[0].duration_seconds, 7200);
         assert_eq!(records[0].last_played, iso8601_to_unix("2026-12-20T12:00:00Z"));
+    }
+
+    /// 与 emby 同口径：字段表显式点名 `UserDataLastPlayedDate`。Jellyfin 没跟
+    /// Emby 的字段门控，带不带都返回，但两个源的字段表保持一致、records()
+    /// 的查询也钉住它——防未来跟随门控时漏带，或精简字段表时裁掉。
+    #[test]
+    fn records_requests_last_played_date_field() {
+        let body = serde_json::json!({"Items": [], "TotalRecordCount": 0}).to_string();
+        let (address, rx) = mock_server(vec![("200 OK", body)]);
+
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.user_id = Some("user-1".into());
+        src.auth.set("test-key".into());
+
+        assert!(src.records().unwrap().is_empty());
+        let requests = wait_requests(rx);
+        assert!(
+            requests[0].contains("UserDataLastPlayedDate"),
+            "records() 应显式请求 UserDataLastPlayedDate：{}",
+            requests[0],
+        );
+    }
+
+    /// 列表与详情两张字段表都必须显式含 `UserDataLastPlayedDate`（同 emby）。
+    #[test]
+    fn field_tables_request_last_played_date() {
+        assert!(LIST_FIELDS.contains("UserDataLastPlayedDate"));
+        assert!(DETAIL_FIELDS.contains("UserDataLastPlayedDate"));
     }
 
     /// 回归：服务器把 `LastPlayedDate` 回成带时区偏移的本地时间（如 `+08:00`）时，

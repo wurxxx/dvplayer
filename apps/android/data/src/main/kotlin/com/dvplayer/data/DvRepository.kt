@@ -42,6 +42,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -85,9 +88,10 @@ import androidx.compose.runtime.setValue
  *
  * 类与取数方法（[search] / [records] / [favorites] / [bitmap] / [libraryOf] /
  * [items] / [detail] / [itemSources] / [people] / [personWorks] /
- * [setFavorite] / [setWatched] / [reconnect]）标 `open`：UI 模块的
- * Robolectric 测试用测试侧子类替换这些取数口（核心 JNI 在 JVM 上不可用），
- * 可见性之外零行为变化。连接状态 [connecting] / [reconnecting] 的 setter
+ * [setFavorite] / [setWatched] / [reconnect] / [reconnectOnce] / [silentRefresh]）
+ * 标 `open`：UI 模块的 Robolectric 测试用测试侧子类替换这些取数口（核心 JNI
+ * 在 JVM 上不可用），可见性之外零行为变化；[hubOpener] 是同一口径的 hub
+ * 打开注入口。连接状态 [connecting] / [reconnecting] 的 setter
  * 开为 `protected` 是同一注入口径：JVM 上 connect / reconnect 绑核心 hub
  * 跑不起来，测试替身要能直接模拟它们的起止（TV 首页 feed 的重拉接线
  * 盯这两个状态决定重连结束后再拉一轮）。
@@ -292,6 +296,25 @@ open class DvRepository(
     /** 正在单独重连的源；卡片据此显示「重连中」。setter 同 [connecting] 开 `protected`。 */
     var reconnecting by mutableStateOf<Set<String>>(emptySet())
         protected set
+
+    /**
+     * 一轮静默健康检查是否正在跑（[silentRefresh] 的起止，不含被门跳过的
+     * 情况）。与 [reconnecting] 分工：这个不驱动卡片「连接中」相，只让
+     * 依赖连接结果的取数（源列表的 records 重拉）在轮中让路。
+     */
+    var silentlyRefreshing by mutableStateOf(false)
+        private set
+
+    /**
+     * 静默健康检查每落定一轮（无论成败，不含被门跳过的触发）+1。
+     *
+     * 源列表的 records 重拉盯这个修订号而不是 [silentlyRefreshing]：
+     * 旗标可能在「组合没被推进的窗口」里升起又回落（快轮次），重组读到的
+     * 键值与轮前相同、取数 effect 不会重跑，这一轮的重拉就丢了；修订号
+     * 单调递增，落定必触发一次重跑。
+     */
+    var silentRevision by mutableIntStateOf(0)
+        private set
 
     /**
      * 「已看状态变化」事件次数（每成功一次 +1）：[setWatched] 标记成功，
@@ -589,11 +612,20 @@ open class DvRepository(
         private set
 
     /**
+     * 主 hub 的打开动作。生产路径唯一（[MediaHub.open]）；JVM 测试侧覆写注入
+     * 核心行为——[MediaHub] 是 JNI 终态类，JVM 上构造不出来，覆写返回 null
+     * 即走「核心未加载」的降级路径。与 [reconnectOnce] 开 open 同一注入口径。
+     */
+    internal open val hubOpener: suspend () -> MediaHub? = {
+        withContext(Dispatchers.IO) { MediaHub.open() }
+    }
+
+    /**
      * 主 hub 重建 / 挂载单飞协调器（见 [HubRebuildCoordinator]）。
      */
     private val hubCoordinator = HubRebuildCoordinator<MediaHub>(
         close = { it.close() },
-        open = { withContext(Dispatchers.IO) { MediaHub.open() } },
+        open = { hubOpener() },
     )
 
     /**
@@ -865,28 +897,96 @@ open class DvRepository(
         }
     }
 
-    /** 重新连单个源（失败卡片点一下重试）。 */
+    /** 重新连单个源（失败卡片点一下重试；顶栏全量刷新经 [refreshAll] 走同一条）。 */
     open suspend fun reconnect(sourceId: String) {
         val cfg = configs.firstOrNull { it.id == sourceId } ?: return
         reconnecting = reconnecting + sourceId
-        val attemptedBase = mapOf(cfg.id to cfg.base)
         try {
-            // 整轮带超时预算：建连要拿核心的写锁挂适配器，后台慢查询（统计 /
-            // 列表）持读锁期间会把它 convoy 卡住。没有超时的话 `reconnecting`
-            // 一直占着——顶栏刷新后整页状态点全灰、失败原因也被「连接中」
-            // 挡掉。超时保留上一次连接状态、只解除 busy，下一轮重连再给真相。
-            val finished = withTimeoutOrNull(reconnectTimeoutMs) {
-                reconnectOnce(cfg, attemptedBase)
-            }
-            if (finished == null) {
-                Log.w(
-                    "DvSource",
-                    "重连 ${cfg.name} 超过 ${reconnectTimeoutMs}ms 未返回，保留上一次连接状态",
-                )
-            }
+            reconnectRound(cfg)
         } finally {
             reconnecting = reconnecting - sourceId
             invalidateLibraryCovers(sourceId)
+        }
+    }
+
+    /**
+     * 一轮重连的调度壳（手动 [reconnect] 与静默轮 [silentRefresh] 共用）：
+     * 整轮带超时预算：建连要拿核心的写锁挂适配器，后台慢查询（统计 /
+     * 列表）持读锁期间会把它 convoy 卡住。没有超时的话 busy 标记一直占着
+     * ——顶栏刷新后整页状态点全灰、失败原因也被「连接中」挡掉。超时保留
+     * 上一次连接状态、只解除 busy，下一轮重连再给真相。
+     */
+    private suspend fun reconnectRound(cfg: SourceConfig) {
+        val attemptedBase = mapOf(cfg.id to cfg.base)
+        val finished = withTimeoutOrNull(reconnectTimeoutMs) {
+            reconnectOnce(cfg, attemptedBase)
+        }
+        if (finished == null) {
+            Log.w(
+                "DvSource",
+                "重连 ${cfg.name} 超过 ${reconnectTimeoutMs}ms 未返回，保留上一次连接状态",
+            )
+        }
+    }
+
+    /** 一次全量刷新（顶栏「重新连接」）的结果：重连了几个源、其中几个可用。 */
+    data class RefreshResult(val total: Int, val succeeded: Int)
+
+    /**
+     * 顶栏「重新连接」按钮：全部常规源各重连一轮（并发）。与单源重试同走
+     * [reconnect]——占 [reconnecting]，卡片置「连接中」、按钮转圈；轮末按
+     * [sourceUsable]（含网盘离线索引）统计成功数，UI 据此发汇总提示。
+     */
+    suspend fun refreshAll(): RefreshResult {
+        val targets = normalConfigs
+        if (targets.isEmpty()) return RefreshResult(0, 0)
+        coroutineScope {
+            targets.map { cfg -> async { reconnect(cfg.id) } }.awaitAll()
+        }
+        return RefreshResult(
+            total = targets.size,
+            succeeded = targets.count { sourceUsable(connections[it.id]) },
+        )
+    }
+
+    /** 静默健康检查是否有一轮在跑（[silentRefresh] 单飞去重）。 */
+    private val silentRefreshBusy = AtomicBoolean(false)
+
+    /**
+     * 静默健康检查（回前台 / 进源列表页触发）：每个常规源重连一轮，只回填
+     * 连接结果。圆点是启动建连时的一次性快照，网络变好 / 变差后要能自动
+     * 反映到指示上，不等用户手动点刷新。
+     *
+     * 与手动刷新的分工：不占 [reconnecting]——刷新按钮不转圈、卡片不置
+     * 「连接中」，避免每次回前台整页闪灰；结果写回后圆点 / 延迟 / 计数
+     * 自动更新到当前状态。跑的时候置 [silentlyRefreshing]（轮中让路信号），
+     * 落定时 [silentRevision] +1（records 重拉的触发键）——同一次回前台
+     * 只重拉一遍。手动轮（启动建连 / 单源重试）在跑时整轮跳过，不跟它抢；
+     * 并发触发由单飞标志去重。开 `open` 供 UI 测试隔离本页自动触发、单测
+     * 手动刷新路径（与取数口同一注入口径）。
+     */
+    open suspend fun silentRefresh() {
+        if (connecting || reconnecting.isNotEmpty()) return
+        if (!silentRefreshBusy.compareAndSet(false, true)) return
+        silentlyRefreshing = true
+        try {
+            val targets = normalConfigs
+            if (targets.isEmpty()) return
+            // 静默轮是过路检查：核心打不开之类的失败只记日志，不向上抛——
+            // 它不该弄翻触发它的页面。
+            runCatching {
+                coroutineScope {
+                    targets.map { cfg -> async { reconnectRound(cfg) } }.awaitAll()
+                }
+            }.onFailure { err ->
+                Log.w("DvSource", "静默健康检查未完成", err)
+            }
+        } finally {
+            silentRefreshBusy.set(false)
+            silentlyRefreshing = false
+            // 落定必计一次修订（见 [silentRevision]）：records 重拉靠它触发，
+            // 不能依赖旗标的升起 / 回落被组合观察到。
+            silentRevision++
         }
     }
 
@@ -898,8 +998,10 @@ open class DvRepository(
      *
      * 从 [reconnect] 拆出来是为了让超时套在整轮上；JVM 测试侧覆写它模拟慢源
      * （核心 JNI 在 JVM 上不可用，与 [reconnect] 开 `open` 同一注入口径）。
+     * 开 public 供 UI 模块测试覆写：源列表刷新反馈的状态机要走真实
+     * [reconnect] 路径（busy 集合、超时预算都算真话），只有这一层换假。
      */
-    internal open suspend fun reconnectOnce(
+    open suspend fun reconnectOnce(
         cfg: SourceConfig,
         attemptedBase: Map<String, String>,
     ): Boolean {
@@ -929,6 +1031,16 @@ open class DvRepository(
                 Log.w("DvSource", "重连 ${cfg.name} 失败", err)
                 SourceConnection(cfg.id, cfg.name, cfg.kind, ok = false, error = err.message)
             },
+        )
+        // 与启动建连同款的逐源日志：重连的成功 / 失败与耗时在 logcat 里可见
+        // （此前重连全程无成功日志，排查只能盯着界面圆点猜）。
+        Log.d(
+            "DvSource",
+            "重连 source ${conn.name} (${conn.kind}) -> " +
+                (if (conn.ok) "ok" else "fail") + " in ${conn.ms} ms" +
+                (conn.error?.takeIf { it.isNotBlank() }?.let { ": $it" }
+                    ?: conn.latencyMs?.let { " · 延迟 ${it}ms" }
+                    ?: ""),
         )
         withContext(Dispatchers.IO) {
             connections[cfg.id] = conn

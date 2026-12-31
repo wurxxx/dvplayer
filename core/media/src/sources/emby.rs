@@ -34,7 +34,11 @@ use crate::sources::{auth, routing};
 const TICKS_PER_SECOND: i64 = 10_000_000;
 
 /// 列表接口要的字段：不带 MediaStreams（单集几十条，翻页会很重）。
-const LIST_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,\
+/// `UserDataLastPlayedDate` 必须显式要：Emby ≥ 4.8.1 起只有 Fields 里
+/// 点了名的 UserData 子字段才返回，没带它 records() 的「最后播放」恒为
+/// 空，源卡片只能停在旧快照上。
+const LIST_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,UserDataLastPlayedDate,\
+ImageTags,\
 BackdropImageTags,ParentId,SeriesId,SeriesName,IndexNumber,ParentIndexNumber,\
 ChildCount,RecursiveItemCount,CommunityRating,Status,PremiereDate,ProviderIds";
 
@@ -42,7 +46,9 @@ ChildCount,RecursiveItemCount,CommunityRating,Status,PremiereDate,ProviderIds";
 const NOT_A_SEASON_CACHE_MAX: usize = 256;
 
 /// 详情 / 播放要的字段：多出原名、轨道、文件路径。
-const DETAIL_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,\
+/// `UserDataLastPlayedDate` 的显式要求同 [LIST_FIELDS]。
+const DETAIL_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,UserDataLastPlayedDate,\
+ImageTags,\
 BackdropImageTags,ParentId,SeriesId,SeriesName,IndexNumber,ParentIndexNumber,\
 ChildCount,RecursiveItemCount,CommunityRating,OfficialRating,Status,PremiereDate,\
 OriginalTitle,MediaStreams,MediaSources,Path,Container,PrimaryImageAspectRatio,People,\
@@ -3227,6 +3233,37 @@ mod tests {
         assert_eq!(records[0].position_seconds, 900);
         assert_eq!(records[0].duration_seconds, 7200);
         assert_eq!(records[0].last_played, iso8601_to_unix("2026-12-20T12:00:00Z"));
+    }
+
+    /// Emby ≥ 4.8.1 的门控：`UserData.LastPlayedDate` 只有在请求 Fields 里
+    /// 显式点名 `UserDataLastPlayedDate` 才返回。钉住 records() 的查询带上
+    /// 它——没带的话「最后播放」恒为 None，源卡片只能停在旧快照上，显示层
+    /// 修不出服务器没给的字段。
+    #[test]
+    fn records_requests_last_played_date_field() {
+        let body = serde_json::json!({"Items": [], "TotalRecordCount": 0}).to_string();
+        let (address, rx) = mock_server(vec![("200 OK", body)]);
+
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.user_id = Some("user-1".into());
+        src.auth.set("test-key".into());
+
+        assert!(src.records().unwrap().is_empty());
+        let requests = wait_requests(rx);
+        assert!(
+            requests[0].contains("UserDataLastPlayedDate"),
+            "records() 应显式请求 UserDataLastPlayedDate：{}",
+            requests[0],
+        );
+    }
+
+    /// 列表与详情两张字段表都必须显式含 `UserDataLastPlayedDate`：防止日后
+    /// 精简字段表时把它悄悄裁掉（详情路径的「最后播放」展示也靠它）。
+    #[test]
+    fn field_tables_request_last_played_date() {
+        assert!(LIST_FIELDS.contains("UserDataLastPlayedDate"));
+        assert!(DETAIL_FIELDS.contains("UserDataLastPlayedDate"));
     }
 
     /// 回归：服务器把 `LastPlayedDate` 回成带时区偏移的本地时间（如 `+08:00`）时，
