@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "dvplayer-media"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "aes",
  "argon2",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "dvplayer-media-jni"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "dvplayer-media",
  "jni",
