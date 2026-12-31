@@ -334,6 +334,7 @@ jobs:
           cargo build -p dvplayer-media --release
 
       - name: 编 App 并打包
+        id: pack
         env:
           VERSION_INPUT: ${{ inputs.version }}
           # 弹幕（弹弹play）凭据：仓库 Settings → Secrets 里配了才会注入，
@@ -385,6 +386,10 @@ jobs:
           ./tests/playback/check-playback.sh
 
       - name: 检查产物架构
+        id: arch-check
+        # 包已经编出来了就得验：即使前面的单测 / 回归挂了也照跑，否则
+        # 「附到 Release」那一关拿不到 outcome，包也白白丢掉。
+        if: always() && steps.pack.outcome == 'success'
         run: |
           set -euo pipefail
           DMG=$(ls out/release/*.dmg | head -1)
@@ -478,6 +483,9 @@ jobs:
           exit $BAD
 
       - name: 启动冒烟测试
+        id: smoke
+        # 同上：单测挂了也要验包，坏包不能因为前面已经红了就漏验。
+        if: always() && steps.pack.outcome == 'success'
         env:
           # 校验 dmg 是否带公证票据时用（没配时跳过校验）。
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -520,6 +528,10 @@ jobs:
         run: security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
 
       - name: 上传产物
+        # 包编出来就留：以前只在前面全绿时跑，单测一挂（v0.1.27 /
+        # v0.1.28 的 x86_64 两次都是这样）runner 一销毁，刚编好的
+        # dmg / zip 就跟着没了，白等 40 分钟。
+        if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           # 两种架构的 artifact 名不同，否则会互相覆盖。
@@ -531,7 +543,9 @@ jobs:
           retention-days: 14
 
       - name: 附到 Release（tag 触发，或显式指定了 release_tag）
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        # 单测红了也照发（跟包无关），但架构校验和冒烟测试必须过：
+        # 没验过的包不能发给用户。
+        if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && steps.arch-check.outcome == 'success' && steps.smoke.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
           # 手工补产物时在别的分支/commit 上重跑，不能靠

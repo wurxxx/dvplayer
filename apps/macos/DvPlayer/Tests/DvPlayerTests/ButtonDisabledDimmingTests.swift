@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import Metal
 @testable import DvPlayer
 
 /// 按钮禁用态压暗的渲染守卫：`.disabled(true)` 拦点击不拦外观，自定义
@@ -9,6 +10,19 @@ import AppKit
 /// （向白色靠拢），且幅度接近 0.45 的压暗档。
 @MainActor
 final class ButtonDisabledDimmingTests: XCTestCase {
+    /// `ImageRenderer` 走 Metal 后端编着色器。非 Apple GPU（Intel Mac、
+    /// CI 的 macos-15-intel runner）拿不到 `MTLDevice.architecture`，
+    /// MTLLoader 会 `assert("Target device architecture is nil")` 直接
+    /// SIGABRT 打死整个 xctest 进程——不是断言失败，跳不过去，只能提前跳过。
+    private func skipUnlessMetalRenderingUsable() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("当前环境没有 Metal 设备，跳过离屏渲染校验")
+        }
+        guard device.architecture != nil else {
+            throw XCTSkip("Metal 设备不报 architecture（Intel GPU / 无 GPU 的 runner），ImageRenderer 会 abort，跳过离屏渲染校验")
+        }
+    }
+
     private func renderPrimary(disabled: Bool) -> NSBitmapImageRep? {
         let view = Button("保存") {}
             .buttonStyle(PrimaryButtonStyle())
@@ -45,7 +59,8 @@ final class ButtonDisabledDimmingTests: XCTestCase {
         return count > 0 ? total / count : -1
     }
 
-    func testDisabledPrimaryButtonRendersDimmerThanEnabled() {
+    func testDisabledPrimaryButtonRendersDimmerThanEnabled() throws {
+        try skipUnlessMetalRenderingUsable()
         guard let enabled = renderPrimary(disabled: false),
               let disabled = renderPrimary(disabled: true) else {
             XCTFail("ImageRenderer 没渲出图")
