@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
@@ -83,6 +83,69 @@ impl Engine {
     }
 }
 
+/// 进程内在用实例的引擎登记。删除实例前要把本进程的脚本线程关掉：DVPlayer
+/// 格式源的 JS 缓存（实例目录里的 cache.sqlite 及 WAL 附属文件）由脚本线程
+/// 常驻持有，Windows 上句柄不关 remove_dir_all 会因文件被占用失败。
+/// 只存 Weak：实例随 hub 重建被替换或释放后登记自然失效，不阻止回收。
+struct InstanceRegistration {
+    engine: Weak<Mutex<Option<Engine>>>,
+    sessions: Weak<Mutex<BTreeMap<String, MediaProxy>>>,
+}
+
+static LIVE_INSTANCES: Mutex<BTreeMap<(String, String), Vec<InstanceRegistration>>> =
+    Mutex::new(BTreeMap::new());
+
+fn register_live_instance(
+    data_dir: &str,
+    instance_id: &str,
+    engine: &Arc<Mutex<Option<Engine>>>,
+    sessions: &Arc<Mutex<BTreeMap<String, MediaProxy>>>,
+) {
+    let mut live = LIVE_INSTANCES.lock().unwrap_or_else(|p| p.into_inner());
+    let entries = live.entry(store::instance_key(data_dir, instance_id)).or_default();
+    entries.retain(|r| r.engine.strong_count() > 0 || r.sessions.strong_count() > 0);
+    entries.push(InstanceRegistration {
+        engine: Arc::downgrade(engine),
+        sessions: Arc::downgrade(sessions),
+    });
+}
+
+/// 关掉本进程内该实例的在用引擎与媒体会话：脚本线程随之退出，它占着的实例
+/// 目录文件（SQLite 缓存）才释放。返回是否有关到东西。其它进程的占用关不掉，
+/// 由删除侧的重试与提示兜底。
+pub fn shutdown_instance(data_dir: &str, instance_id: &str) -> bool {
+    let registrations: Vec<InstanceRegistration> = {
+        let mut live = LIVE_INSTANCES.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entries) = live.get_mut(&store::instance_key(data_dir, instance_id)) else {
+            return false;
+        };
+        entries.retain(|r| r.engine.strong_count() > 0 || r.sessions.strong_count() > 0);
+        if entries.is_empty() {
+            live.remove(&store::instance_key(data_dir, instance_id));
+            return false;
+        }
+        std::mem::take(entries)
+    };
+    let mut shut = false;
+    for reg in registrations {
+        // 先取走再释放：避免在锁内做析构，也不让并发调用拿到半个引擎。
+        if let Some(engine) = reg.engine.upgrade() {
+            let mut guard = engine.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.take().is_some() {
+                shut = true;
+            }
+        }
+        if let Some(sessions) = reg.sessions.upgrade() {
+            let mut guard = sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if !guard.is_empty() {
+                guard.clear();
+                shut = true;
+            }
+        }
+    }
+    shut
+}
+
 pub struct CustomSource {
     id: String,
     name: String,
@@ -91,8 +154,9 @@ pub struct CustomSource {
     proxy: String,
     manifest: Mutex<Option<AssetManifest>>,
     state: Arc<Mutex<InstanceState>>,
-    engine: Mutex<Option<Engine>>,
-    sessions: Mutex<BTreeMap<String, MediaProxy>>,
+    /// Arc 包裹以便删除实例时能从进程内登记表拿到同一个槽位置空。
+    engine: Arc<Mutex<Option<Engine>>>,
+    sessions: Arc<Mutex<BTreeMap<String, MediaProxy>>>,
     logged_in: AtomicBool,
     /// 平台从安全存储注入的导入密钥（只在本进程内存在，不落普通配置）。
     config_key: Option<Zeroizing<String>>,
@@ -100,6 +164,9 @@ pub struct CustomSource {
 
 impl CustomSource {
     pub fn new(config: &SourceConfig) -> Self {
+        let engine = Arc::new(Mutex::new(None));
+        let sessions = Arc::new(Mutex::new(BTreeMap::new()));
+        register_live_instance(&config.data_dir, &config.id, &engine, &sessions);
         Self {
             id: config.id.clone(),
             name: if config.name.trim().is_empty() {
@@ -112,8 +179,8 @@ impl CustomSource {
             proxy: config.proxy.clone(),
             manifest: Mutex::new(None),
             state: Arc::new(Mutex::new(InstanceState::default())),
-            engine: Mutex::new(None),
-            sessions: Mutex::new(BTreeMap::new()),
+            engine,
+            sessions,
             logged_in: AtomicBool::new(false),
             config_key: key_from_config(config),
         }
@@ -204,6 +271,14 @@ impl MediaSource for CustomSource {
     fn login(&mut self) -> Result<()> {
         if self.data_dir.trim().is_empty() {
             return Err(MediaError::Other("自定义源缺少数据目录".into()));
+        }
+        // 实例已在删除流程里登记：不再重建实例目录（bind / 状态落盘都会建目录）。
+        if store::instance_deleted(&self.data_dir, &self.id) {
+            return Err(MediaError::Custom {
+                code: "NOT_CONNECTED".into(),
+                message: "自定义源尚未连接".into(),
+                retryable: false,
+            });
         }
         let manifest = store::read_manifest(&self.data_dir, &self.asset_id)?;
         let package = store::read_package(&self.data_dir, &self.asset_id)?;

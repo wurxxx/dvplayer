@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -1088,14 +1088,74 @@ pub fn instance_asset_id(data_dir: &str, instance_id: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+/// 实例的登记键：登录配置与删除入参来自同一应用配置，这里只做轻量归一；
+/// Windows 路径大小写不敏感。
+pub(crate) fn instance_key(data_dir: &str, instance_id: &str) -> (String, String) {
+    let dir = data_dir.trim();
+    #[cfg(windows)]
+    let dir = dir.to_lowercase();
+    (dir.to_string(), instance_id.trim().to_string())
+}
+
+/// 已删除实例名单：删除进行中或成功后，进程内残留的旧引擎收尾落盘
+/// （Drop、并发刷新）不能再把刚删掉的实例目录重建回来。删除失败会撤销。
+static DELETED_INSTANCES: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+pub fn mark_instance_deleted(data_dir: &str, instance_id: &str) {
+    DELETED_INSTANCES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(instance_key(data_dir, instance_id));
+}
+
+pub fn unmark_instance_deleted(data_dir: &str, instance_id: &str) {
+    DELETED_INSTANCES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&instance_key(data_dir, instance_id));
+}
+
+pub fn instance_deleted(data_dir: &str, instance_id: &str) -> bool {
+    DELETED_INSTANCES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&instance_key(data_dir, instance_id))
+}
+
 pub fn delete_instance(data_dir: &str, instance_id: &str) -> Result<()> {
     let lock = store_lock(data_dir);
     let _guard = lock.enter()?;
     let dir = instance_dir(data_dir, instance_id);
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|err| MediaError::Other(format!("删除实例失败：{err}")))?;
+        remove_instance_dir(&dir)?;
     }
     Ok(())
+}
+
+/// Windows 上实例目录里的文件被句柄占用时（共享冲突等），remove_dir_all 会
+/// 失败。调用方已先关掉本进程的在用引擎，这里再给脚本线程退出一点时间做
+/// 有界重试；其它进程的占用重试也救不回来，超时后给出可操作的提示。
+fn remove_instance_dir(dir: &Path) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_busy_error(&err) => {
+                if Instant::now() >= deadline {
+                    return Err(MediaError::Other(format!(
+                        "删除实例失败：文件被占用（{err}）。请先关闭其它打开同一数据目录的 DVPlayer 窗口后重试。"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(err) => return Err(MediaError::Other(format!("删除实例失败：{err}"))),
+        }
+    }
+}
+
+/// Windows 句柄未关的几种表现：32 共享冲突、5 拒绝访问、145 目录非空。
+fn is_busy_error(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32) | Some(5) | Some(145))
 }
 
 pub fn load_state(data_dir: &str, instance_id: &str) -> Result<InstanceState> {
@@ -1117,6 +1177,11 @@ pub fn save_state(data_dir: &str, instance_id: &str, state: &InstanceState) -> R
 pub(super) fn flush_state(data_dir: &str, instance_id: &str, state: &Mutex<InstanceState>) -> Result<()> {
     if data_dir.trim().is_empty() {
         return Err(MediaError::Other("自定义源缺少数据目录".into()));
+    }
+    // 实例已删除：残留引擎的收尾落盘不再重建实例目录。脏标记不动，
+    // 删除被撤销后下一次落盘还能补写。
+    if instance_deleted(data_dir, instance_id) {
+        return Ok(());
     }
     flush_with(state, |snapshot| {
         let bytes = serde_json::to_vec(&snapshot).map_err(|_| MediaError::Other("存储序列化失败".into()))?;

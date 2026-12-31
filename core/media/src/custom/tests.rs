@@ -2229,3 +2229,78 @@ fn hub_remove_record_normalizes_legacy_line_event() {
 
     crate::ffi::dv_hub_free(hub);
 }
+
+/// 删除回归：实例在用（引擎已连接）时 removeInstance 要先关掉本进程引擎，
+/// 否则 Windows 上实例目录里的 SQLite 缓存句柄会让 remove_dir_all 删不掉；
+/// 删除成功后，残留引擎的收尾落盘也不能把实例目录重建回来。
+#[test]
+fn remove_instance_closes_live_engine_and_blocks_resurrection() {
+    let script = r#"
+dvplayer.registerSource({
+  schema: 2, id: "dvplayer.test.remove", name: "删除回归", version: "1",
+  features: ["libraries"],
+  permissions: { domains: [], imageDomains: [], mediaDomains: [], capabilities: [] },
+  libraries: async () => [],
+  list: async () => ({ items: [] }),
+  detail: async () => ({}),
+  play: async () => ({ sources: [] })
+});
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let manifest = AssetManifest {
+        asset_id: "cs-remove".into(),
+        format: "dvplayer".into(),
+        display_name: "删除回归".into(),
+        version: "1".into(),
+        definition_id: "dvplayer.test.remove".into(),
+        ..AssetManifest::default()
+    };
+    let state = InstanceState::default();
+    write_asset(&data_dir, "rm1", &manifest, script.as_bytes(), &state);
+
+    let mut source = CustomSource::new(&asset_config(&data_dir, "rm1", "cs-remove"));
+    source.login().unwrap();
+    let instance_dir = store::instance_dir(&data_dir, "rm1");
+    assert!(instance_dir.exists());
+
+    let removed = api::call(
+        "removeInstance",
+        &json!({ "dataDir": data_dir, "instanceId": "rm1", "assetId": "cs-remove" }).to_string(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert_eq!(removed["assetRemoved"], true, "{removed}");
+    assert!(!instance_dir.exists(), "实例目录应已删除");
+
+    // 引擎已关：源不可用，重新登录被删除登记挡住，不再重建实例目录。
+    assert!(source.libraries().is_err(), "删除后引擎应已关闭");
+    assert!(source.login().is_err(), "已删除实例不应再登录");
+    assert!(!instance_dir.exists());
+
+    // 残留引擎的收尾落盘（Drop 里也会走）不重建实例目录。
+    drop(source);
+    assert!(!instance_dir.exists(), "删除后收尾落盘不应重建实例目录");
+}
+
+/// 删除登记单元口径：登记期间落盘不写（不重建实例目录）；撤销（删除失败）
+/// 后落盘恢复。
+#[test]
+fn instance_tombstone_suppresses_flush_until_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_string_lossy().to_string();
+    let mut state = InstanceState::default();
+    state.dirty = true;
+    let state = Mutex::new(state);
+    let instance_dir = store::instance_dir(&data_dir, "tomb1");
+
+    store::mark_instance_deleted(&data_dir, "tomb1");
+    store::flush_state(&data_dir, "tomb1", &state).unwrap();
+    assert!(!instance_dir.exists(), "登记期间落盘不应重建实例目录");
+
+    store::unmark_instance_deleted(&data_dir, "tomb1");
+    store::flush_state(&data_dir, "tomb1", &state).unwrap();
+    assert!(instance_dir.exists(), "撤销登记后落盘应恢复");
+    assert!(instance_dir.join("state.json").exists());
+}

@@ -1418,7 +1418,16 @@ fn remove_instance(value: &Value) -> Result<Value> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| store::instance_asset_id(&data_dir, &instance_id));
-    store::delete_instance(&data_dir, &instance_id)?;
+    // 本进程的脚本线程可能还连着这个实例：DVPlayer 源的 SQLite 缓存就在实例
+    // 目录里，Windows 上句柄不关 remove_dir_all 删不掉目录。先关掉引擎与会话。
+    crate::custom::source::shutdown_instance(&data_dir, &instance_id);
+    // 先登记再删：删除窗口内残留引擎的收尾落盘被抑制（脏数据保留不丢）；
+    // 删除失败则撤销登记，实例继续可用。
+    store::mark_instance_deleted(&data_dir, &instance_id);
+    if let Err(err) = store::delete_instance(&data_dir, &instance_id) {
+        store::unmark_instance_deleted(&data_dir, &instance_id);
+        return Err(err);
+    }
     let mut asset_removed = false;
     if let Some(asset_id) = asset_id {
         if !store::asset_in_use(&data_dir, &asset_id) {
