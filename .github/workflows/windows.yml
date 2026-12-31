@@ -156,25 +156,27 @@ jobs:
       - name: 装 MSYS2 工具链
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          # MINGW64 已弃用，MSYS2 仓库已陆续移除 libdovi / lcms2 / freetype 等包，
+          # 统一迁到 UCRT64（包名前缀 mingw-w64-ucrt-x86_64-）。
+          msystem: UCRT64
           update: true
           install: >-
             make git patch
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-meson
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-nasm
-            mingw-w64-x86_64-spirv-cross
-            mingw-w64-x86_64-shaderc
-            mingw-w64-x86_64-libdovi
-            mingw-w64-x86_64-lcms2
-            mingw-w64-x86_64-freetype
-            mingw-w64-x86_64-harfbuzz
-            mingw-w64-x86_64-fribidi
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-libjpeg-turbo
-            mingw-w64-x86_64-dav1d
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-spirv-cross
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-libdovi
+            mingw-w64-ucrt-x86_64-lcms2
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-fribidi
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-dav1d
 
       - name: 缓存 mpv 依赖栈（还原）
         id: mpv-cache

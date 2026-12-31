@@ -9,12 +9,12 @@
 #   FFmpeg n9.0.2 / libplacebo v7.387.0 / libass 0.17.4 / libbluray 1.5.0 /
 #   libudfread 1.2.0 / mpv 1eb941f（gpu-next render API）。
 # Windows 额外要：
-#   libdvdcss 1.6.0  —— DVD CSS 解密（libdvdread 依赖；MSYS2 mingw64 仓库没有，自建）
+#   libdvdcss 1.6.0  —— DVD CSS 解密（libdvdread 依赖，固定版本自建）
 #   libdvdnav 7.0.0  —— 盘内 DVD 菜单（dvdnav://，GPL）
 #   libdovi          —— libplacebo 的 DV 元数据（MSYS2 包）
 #   Lua 5.2.4        —— mpv 的 --script（原盘章节探测用），静态链接
 #
-# 用法（MSYS2 MINGW64，路径是 MSYS 风格）：
+# 用法（MSYS2 UCRT64，路径是 MSYS 风格）：
 #   /d/msys64/usr/bin/bash -lc "/d/dvplayer/scripts/windows/build-mpv-shared.sh"
 #
 # 环境变量：ROOT / PREFIX / SRC / DL / OUT / JOBS。
@@ -28,8 +28,8 @@ DL=${DL:-$ROOT/build/dl}
 OUT=${OUT:-$ROOT/out/mpv-shared}
 JOBS=${JOBS:-$(nproc)}
 
-# MSYS2 的 mingw64 工具链固定在 PATH 最前面；/usr/bin 给 make / tar / awk。
-export PATH="/mingw64/bin:/usr/bin:/bin:${PATH:-}"
+# MSYS2 的 UCRT64 工具链固定在 PATH 最前面；/usr/bin 给 make / tar / awk。
+export PATH="/ucrt64/bin:/usr/bin:/bin:${PATH:-}"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
 unset PKG_CONFIG_LIBDIR 2>/dev/null || true
 
@@ -165,7 +165,7 @@ fi
 # lcms 必须开：编掉了 libplacebo 的 ICC 分支，运行期每次播放都打 ERROR
 # 「libplacebo compiled without LittleCMS 2 support!」（mpv gpu-next 经
 # update_icc_opts 必调一次 pl_icc_update）。lcms2 由 MSYS2 的
-# mingw-w64-x86_64-lcms2 提供（见 .github/workflows/windows.yml 的安装清单），
+# mingw-w64-ucrt-x86_64-lcms2 提供（见 .github/workflows/windows.yml 的安装清单），
 # libplacebo.dll 链上后，下面 collect 的 ldd 扫描会自动把 lcms2.dll 收进产物。
 # 守卫不能只看 .pc 在不在：老 prefix 是 -Dlcms=disabled 编的，.pc 也在，照旧
 # 跳过就让新的 -Dlcms=enabled 不生效，运行期每次播放照旧刷 LittleCMS ERROR。
@@ -254,10 +254,9 @@ else
 fi
 
 # ------------------------------------------------------------- libdvdcss
-# MSYS2 的 mingw64 仓库没有 libdvdcss（1.6.0 起只剩 ucrt64 / clang64 /
-# clangarm64 变体），和下面的 libdvdread / libdvdnav 一样自己编。装出来的
-# libdvdcss.pc 在 $PREFIX 里，供 libdvdread 的 -Dlibdvdcss=enabled 经
-# pkg-config 找到。
+# libdvdcss / libdvdread / libdvdnav 固定版本自编（与 macOS 版本组对齐）。
+# 装出来的 libdvdcss.pc 在 $PREFIX 里，供 libdvdread 的
+# -Dlibdvdcss=enabled 经 pkg-config 找到。
 if [ -f "$PREFIX/lib/pkgconfig/libdvdcss.pc" ]; then
   step "libdvdcss 已安装，跳过"
 else
@@ -275,7 +274,7 @@ else
 fi
 
 # ------------------------------------------------- libdvdread / libdvdnav
-# MSYS2 的 mingw64 仓库里没有这两个包（只有 clang64 / ucrt64），自己编。
+# 固定版本自编，与 macOS 版本组对齐。
 # DVD 的盘内菜单走 dvdnav（mpv 的 dvdnav://），需要 GPL 构建。
 if [ -f "$PREFIX/lib/pkgconfig/dvdnav.pc" ]; then
   step "libdvdnav 已安装，跳过"
@@ -306,7 +305,7 @@ else
 fi
 
 # ------------------------------------------------------------------- Lua
-# mpv 只认 5.1 / 5.2 / LuaJIT；MSYS2 的 mingw64 只有 5.4。静态链进 mpv.exe，
+# mpv 只认 5.1 / 5.2 / LuaJIT；MSYS2 的 UCRT64 只有 5.4。静态链进 mpv.exe，
 # 不额外带 lua52.dll。
 if [ -f "$PREFIX/lib/liblua52.a" ]; then
   step "Lua 已安装，跳过"
@@ -418,7 +417,7 @@ else
 fi
 
 # ------------------------------------------------------------ 收集运行时
-# 把 mpv.exe 依赖的 mingw64 DLL 递归拷到一个目录，运行时和 mpv.exe 在一起，
+# 把 mpv.exe 依赖的 UCRT64 DLL 递归拷到一个目录，运行时和 mpv.exe 在一起，
 # 不需要用户装 MSYS2。系统 DLL（kernel32 / d3d11 / dxgi…）不拷。
 step "收集运行时到 $OUT"
 rm -rf "$OUT"
@@ -442,7 +441,7 @@ collect() {
       seen="$seen$base "
       [ "$dll" = "$OUT/$base" ] || cp -f "$dll" "$OUT/$base"
       queue+=("$OUT/$base")
-    done < <(PATH="$OUT:$PREFIX/bin:/mingw64/bin:/usr/bin:/bin" \
+    done < <(PATH="$OUT:$PREFIX/bin:/ucrt64/bin:/usr/bin:/bin" \
              ldd "$bin" 2>/dev/null | awk '$3 ~ /\.dll$/ && $3 !~ /^\/c\// {print $3}')
   done
 }

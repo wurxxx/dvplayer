@@ -2,7 +2,7 @@
 
 ## 自建 mpv（发布包用的那份）
 
-`build-mpv-shared.sh` 在 MSYS2 MINGW64 里从源码编一套**共享链接**的 mpv
+`build-mpv-shared.sh` 在 MSYS2 UCRT64 里从源码编一套**共享链接**的 mpv
 （FFmpeg + libplacebo + libass + libbluray + libdvdnav + Lua + mpv），产物在
 `out\mpv-shared\`：`mpv.exe` 3.3 MB + 37 个 DLL，整个目录 65.8 MB。构建细节、
 版本组和踩过的坑见 `docs/BUILD-WINDOWS.md`。

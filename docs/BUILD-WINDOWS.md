@@ -119,7 +119,7 @@ exe 的图标来自 `Assets/DvPlayer.ico`（`ApplicationIcon`），侧栏左上�
 发布包里的 `mpv\` 不是上游的静态构建，而是本仓库自己编的共享链接版本：
 
 ```bash
-# 在 MSYS2 MINGW64 里跑（脚本自己把 /mingw64/bin 放到 PATH 最前面）
+# 在 MSYS2 UCRT64 里跑（脚本自己把 /ucrt64/bin 放到 PATH 最前面）
 /d/msys64/usr/bin/bash -lc "/d/dvplayer/scripts/windows/build-mpv-shared.sh"
 ```
 
