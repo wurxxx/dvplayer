@@ -392,46 +392,44 @@ private fun DetailBody(
             return
         }
         val playTargetId = resolvedTarget
-        scope.launch {
-            // 双击的新选集可能还没经过 LaunchedEffect 载入版本列表，按目标现取一次。
-            val rows = if (playTargetId == versionTargetId) sources else emptyList()
-            val loaded = if (rows.isNotEmpty()) {
-                rows
-            } else {
-                runCatchingNoCancellation {
-                    if (privateSessionSourceId == null) repo.detailVersions(playTargetId, currentOnly)
-                    else repo.detailVersions(playTargetId, currentOnly, privateSessionSourceId)
-                }
-                    .getOrDefault(emptyList())
-            }
-            if (loaded.isEmpty()) {
-                onPlay(playTargetId, parentId, fromStart, title, resumeOpinion(fromStart))
-                return@launch
-            }
-            val picked = pickedVersionId?.let { id ->
-                loaded.firstOrNull { it.itemId == id && it.available }
-            }
-            val pick = repo.versionPrefs.resolve(
-                rows = loaded,
-                scope = versionScopeFor(playTargetId),
-                currentItemId = playTargetId,
-                resumeItemId = resumeIdForVersion(playTargetId),
-                explicitPick = picked,
+        // 只用已经为「当前这个目标」加载好的版本行解析版本偏好；版本列表还在路上
+        //（跨源扫描可能很慢）或还是上一个目标的旧行时，不等也不重发跨源请求：
+        // 直接按当前目标起播，避免详情刚打开时点播放很久没反应。
+        // 与 macOS / Windows / TV 播放按钮同一口径：起播不等版本发现。
+        val rows = if (
+            playTargetId == versionTargetId &&
+            state.sourcesTargetId == versionTargetId
+        ) {
+            sources
+        } else {
+            emptyList()
+        }
+        if (rows.isEmpty()) {
+            onPlay(playTargetId, parentId, fromStart, title, resumeOpinion(fromStart))
+            return
+        }
+        val picked = pickedVersionId?.let { id ->
+            rows.firstOrNull { it.itemId == id && it.available }
+        }
+        val pick = repo.versionPrefs.resolve(
+            rows = rows,
+            scope = versionScopeFor(playTargetId),
+            currentItemId = playTargetId,
+            resumeItemId = resumeIdForVersion(playTargetId),
+            explicitPick = picked,
+        )
+        if (pick.ask) {
+            playAfterVersionPick = true
+            playFromStartAfterPick = fromStart
+            showVersionMenu = true
+        } else {
+            onPlay(
+                pick.row.takeIf { it.available }?.itemId ?: playTargetId,
+                parentId,
+                fromStart,
+                title,
+                resumeOpinion(fromStart),
             )
-            if (pick.ask) {
-                sources = loaded
-                playAfterVersionPick = true
-                playFromStartAfterPick = fromStart
-                showVersionMenu = true
-            } else {
-                onPlay(
-                    pick.row.takeIf { it.available }?.itemId ?: playTargetId,
-                    parentId,
-                    fromStart,
-                    title,
-                    resumeOpinion(fromStart),
-                )
-            }
         }
     }
 
@@ -455,6 +453,7 @@ private fun DetailBody(
             else repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
         }.onSuccess { rows ->
             sources = rows
+            state.sourcesTargetId = versionTargetId
             if (rows.isNotEmpty()) {
                 val picked = pickedVersionId?.let { id ->
                     rows.firstOrNull { it.itemId == id && it.available }
@@ -2839,6 +2838,12 @@ internal class DetailState {
 
     /** 资源列表上次成功拉取时的键（与版本 effect 的键同一组值）。 */
     var versionsLoadedKey: String? = null
+
+    /**
+     * [sources] 当前对应的版本目标（versionTargetId 快照）。切集 / 切季 / 详情
+     * 落地后目标已变、新版本行还没回来时，旧行不能拿来给新目标解析版本。
+     */
+    var sourcesTargetId: String? = null
 
     /** 媒体信息已成功取到的选中集 id；取不到不记，下次进入再试。 */
     var mediaInfoLoadedFor: String? = null
