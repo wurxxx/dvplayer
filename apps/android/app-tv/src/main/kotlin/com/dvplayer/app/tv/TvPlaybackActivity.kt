@@ -47,6 +47,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
 import com.dvplayer.core.HttpHeader
 import com.dvplayer.core.MediaDetail
+import com.dvplayer.core.DvUserAgent
 import com.dvplayer.core.MediaInfo
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.PlayRecord
@@ -1813,9 +1814,14 @@ private suspend fun load(
                         null
                     } else {
                         runCatching {
+                            // 与播放器同口径的身份头：飞牛等源按 UA 识别客户端，探测
+                            // 缺统一 UA 时可能被挡（403）→ 容器误判未知拖到 mpv embed。
+                            val probeHeaders = DvUserAgent
+                                .withDefault(play.headers, DvUserAgent.of(context))
+                                .map { it.name to it.value }
                             MatroskaProbe.probeInfo(
                                 play.url,
-                                play.headers.map { it.name to it.value },
+                                probeHeaders,
                                 cfg?.allowSelfSigned ?: true,
                             )
                         }.getOrNull()

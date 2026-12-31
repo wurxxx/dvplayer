@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,7 @@ import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvColors
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
+import kotlinx.coroutines.async
 
 /**
  * TV 详情页的剧集列表（选集 / 季切换）：数据口径与手机详情页同一条管线，
@@ -189,7 +192,7 @@ internal suspend fun loadDetailEpisodes(
     // 续播记录（全源）与选集列表并行取：以前等选集全部翻完页才发 records，
     // 慢源记录会拖住首屏选集就绪。
     return kotlinx.coroutines.coroutineScope {
-        val recordsDeferred = kotlinx.coroutines.async {
+        val recordsDeferred = async {
             runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
         }
         // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页，
@@ -341,6 +344,7 @@ internal fun TvEpisodeStrip(
     trailing: String,
     selectedEpisodeId: String?,
     listState: LazyListState,
+    episodeFocusRequester: (String) -> FocusRequester,
     onPlayEpisode: (MediaItem) -> Unit,
 ) {
     val palette = DvTheme.palette
@@ -372,6 +376,7 @@ internal fun TvEpisodeStrip(
                     ep = ep,
                     index = index,
                     selected = ep.id == selectedEpisodeId,
+                    focusRequester = episodeFocusRequester(ep.id),
                     onClick = { onPlayEpisode(ep) },
                 )
             }
@@ -390,6 +395,7 @@ private fun TvEpisodeCard(
     ep: MediaItem,
     index: Int,
     selected: Boolean,
+    focusRequester: FocusRequester,
     onClick: () -> Unit,
 ) {
     val palette = DvTheme.palette
@@ -400,6 +406,7 @@ private fun TvEpisodeCard(
     Column(
         Modifier
             .width(160.dp)
+            .focusRequester(focusRequester)
             .tvFocusScale(focused)
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),

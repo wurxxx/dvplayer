@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.media3.common.text.CueGroup
+import com.dvplayer.core.DvUserAgent
 import com.dvplayer.core.HttpHeader
 import com.dvplayer.core.PlaySource
 import com.dvplayer.core.SubtitleStyle
@@ -134,6 +135,7 @@ class PlaybackSession(
     }
 
     private val appContext = context.applicationContext
+    private val userAgent = DvUserAgent.of(appContext)
     private val memory = PlaybackMemory(appContext)
     private val subtitleStylePrefs = SubtitleStylePrefs(appContext)
 
@@ -649,7 +651,7 @@ class PlaybackSession(
      */
     private fun applySourceHeaders() {
         if (engine is MpvPlayer) {
-            val fields = source.headers.joinToString(",") {
+            val fields = DvUserAgent.withDefault(source.headers, userAgent).joinToString(",") {
                 "${it.name}: ${mpvListValue(it.value)}"
             }
             engine.setProperty("http-header-fields", fields)

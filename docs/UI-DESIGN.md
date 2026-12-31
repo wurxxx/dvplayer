@@ -658,7 +658,8 @@ DvPlayer.exe --window-test
 - **genre 行**（meta 行下、简介上）：点分隔的风格名（`genreLabel` 映射中文，
   没收录的原样显示）；per-item genres 由 core 各源提取（Emby / Jellyfin
   `Genres`、Plex `Genre`、飞牛 `genres`、本地 NFO `<genre>`），源没给数据时
-  整行隐藏、不留空行 / 占位。三端（手机 / macOS / Windows）同款；TV 不做中文映射、原样展示源数据。
+  整行隐藏、不留空行 / 占位。三端（手机 / macOS / Windows）与 TV 同款中文映射（TV 首页 hero 类型
+  chips 与详情类型行同一张表，映射表落在 Android :design 共用）。
 - **整页氛围色**（平板双栏；手机背景改预糊场层、不再用 wash）：从详情图（backdrop 缺省海报）
   提一张主色——32×32 取样、均值提亮 1.28、发灰借最饱和取样点、饱和度 ×2、
   亮度封顶 0.60，与桌面 `AmbientTint.Sample` 同一策略，只混图里自己的颜色、

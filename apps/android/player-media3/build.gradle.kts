@@ -8,6 +8,7 @@ android {
 
 dependencies {
     api(project(":player"))
+    implementation(project(":core"))
     api(libs.androidx.media3.exoplayer)
     // HLS：media3-exoplayer 不打包 HlsMediaSource，缺了它所有 .m3u8 起播
     // 直接 ClassNotFoundException（Android 真机实测）。

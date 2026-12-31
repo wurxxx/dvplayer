@@ -8,6 +8,7 @@ import android.util.LruCache
 import com.dvplayer.core.CoreException
 import com.dvplayer.core.CustomSourceApi
 import com.dvplayer.core.DvCore
+import com.dvplayer.core.DvUserAgent
 import com.dvplayer.core.FilterDefinition
 import com.dvplayer.core.Genre
 import com.dvplayer.core.HomeFeed
@@ -1843,12 +1844,7 @@ open class DvRepository(
     /// 和共享核心的 authenticated_http_client 用同一个身份头。飞牛 / Emby
     /// 前面的反代或 WAF 会拦截空 UA（403），核心接口能过、海报却全挂就是这里漏了。
     /// 版本从安装包读，取不到时退回 DVPlayer 通用标识。
-    private val imageUserAgent: String by lazy {
-        val version = runCatching {
-            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
-        }.getOrNull().orEmpty().trim()
-        if (version.isEmpty()) "DVPlayer" else "DVPlayer/$version"
-    }
+    private val imageUserAgent: String by lazy { DvUserAgent.of(appContext) }
 
     private val imageClient by lazy {
         OkHttpClient.Builder()

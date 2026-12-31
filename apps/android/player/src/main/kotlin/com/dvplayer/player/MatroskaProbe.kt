@@ -267,7 +267,10 @@ object MatroskaProbe {
                 try {
                     conn.setRequestProperty("Range", "bytes=0-${HEAD_BYTES - 1}")
                     val code = conn.responseCode
-                    if (code != 206 && code != 200) return Info(null, null)
+                    if (code != 206 && code != 200) {
+                        Log.w(TAG, "探测失败：HTTP $code $url")
+                        return Info(null, null)
+                    }
                     val buf = ByteArray(HEAD_BYTES)
                     var done = 0
                     conn.inputStream.use { input ->

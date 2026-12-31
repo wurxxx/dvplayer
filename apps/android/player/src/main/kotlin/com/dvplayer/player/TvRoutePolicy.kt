@@ -74,8 +74,9 @@ object TvRoutePolicy {
          */
         val media3Seekable: Boolean? = null,
         /**
-         * 片源带字幕轨（内嵌或服务端外挂）。MKV 走 mpv embed 时字幕画不出来，
-         * 所以可 seek 且带字幕的 MKV 自动路由到 Media3（字幕 / 选轨可用）。
+         * 片源带字幕轨（内嵌或服务端外挂）。老盒子 mpv 走 embed 直出时字幕画不出来，
+         * 所以带字幕的片源（MKV 有 Cues、容器 / 索引未知）自动路由到 Media3
+         * （字幕 / 选轨可用）；只有确认 MKV 缺 Cues 时才为了 seek 留 mpv。
          */
         val hasSubtitles: Boolean = false,
         /** mpv 是否支持 `vo=mediacodec_embed` 硬解直出（设备能力探测）。 */
@@ -275,10 +276,10 @@ object TvRoutePolicy {
         }
         if (hasHw) {
             // 设备有该编码硬解：交 Media3 硬解（DV 规则已先判）。
-            val note = if (device.matroska == true && device.hasSubtitles) {
-                "MKV 字幕 → Media3 硬解"
-            } else {
-                "${codec!!.label} → Media3 硬解"
+            val note = when {
+                device.matroska == true && device.hasSubtitles -> "MKV 字幕 → Media3 硬解"
+                device.matroska == null && device.hasSubtitles -> "字幕 → Media3 硬解"
+                else -> "${codec!!.label} → Media3 硬解"
             }
             return Decision(EngineId.MEDIA3, mode = DecodeMode.MEDIA3, note = note)
         }
@@ -299,16 +300,19 @@ object TvRoutePolicy {
 
     /**
      * 片源是否优先走 mpv：
-     * - MKV 容器、容器探测失败（matroska=null，保守按未知 → mpv），或 Media3
-     *   seek 明确不可靠（缺 Cues，media3Seekable=false）；
-     * - MKV 带字幕且确认有 Cues 时例外：交给 Media3 才能渲染字幕 / 选轨；
-     *   无字幕的 MKV 维持 mpv embed（实测 seek / 直出更稳）。
-     * 探明是非 MKV（matroska=false）且 seek 无异常时不触发这里。
+     * - Media3 seek 明确不可靠（MKV 缺 Cues，media3Seekable=false）→ 留 mpv 保 seek；
+     * - 带字幕且 seek 没被判死：交 Media3 才能渲染字幕 / 选轨。RK3528 这类设备
+     *   mpv 走 embed 直出时完全不渲染字幕；MKV 有 Cues、容器 / 索引未知探测失败
+     *   都按这条走（当前播放项就是 H.264 + 字幕 + 容器探测失败，之前落到 mpv
+     *   embed 导致字幕不可用）；
+     * - 无字幕时维持原口径：MKV（有/无 Cues）/ 容器未知（matroska=null，保守）
+     *   优先 mpv；探明是非 MKV（matroska=false）且 seek 无异常则交 Media3。
      */
-    private fun isMpvPreferred(device: Device): Boolean =
-        device.media3Seekable == false ||
-            device.matroska == null ||
-            (device.matroska == true && (!device.hasSubtitles || device.media3Seekable != true))
+    private fun isMpvPreferred(device: Device): Boolean {
+        if (device.media3Seekable == false) return true
+        if (device.hasSubtitles) return false
+        return device.matroska == null || device.matroska == true
+    }
 
     /**
      * mpv 侧的决策：硬解优先；设备有 embed 能力且允许 embed 且硬解可用时用

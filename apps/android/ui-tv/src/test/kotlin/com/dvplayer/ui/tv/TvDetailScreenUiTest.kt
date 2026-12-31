@@ -144,8 +144,12 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         renderDetail(repo)
         awaitText("某片")
         compose.onNodeWithText("电影").assertExists()
-        compose.onNodeWithText("★ 8.5 · 2024").assertExists()
-        compose.onNodeWithText("剧情 · 犯罪").assertExists()
+        compose.onNodeWithText("★ 8.5").assertExists()
+        compose.onNodeWithText("2024").assertExists()
+        // 类型走透明标签片（逐个渲染，不再用 · 拼成一行）。
+        compose.onNodeWithText("剧情").assertExists()
+        compose.onNodeWithText("犯罪").assertExists()
+        compose.onNodeWithText("剧情 · 犯罪").assertDoesNotExist()
         compose.onNodeWithText("一段简介。").assertExists()
         compose.onNodeWithText("播放").assertExists()
     }

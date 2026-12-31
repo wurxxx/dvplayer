@@ -60,14 +60,15 @@ class TvDetailTest {
             colorRange = "HDR",
             status = "已上映",
         )
-        assertEquals("★ 8.5 · 2024 · 2 小时 · 4K · HDR · 已上映", detailMeta(d))
+        // 评分走独立胶囊，meta 行只留年份 / 时长 / 技术信息等。
+        assertEquals("2024 · 2 小时 · 4K · HDR · 已上映", detailMeta(d))
     }
 
     @Test
     fun `detailMeta 缺哪项跳哪项`() {
         // 全空：空串，不摆空连接点。
         assertEquals("", detailMeta(MediaDetail(id = "m2", title = "电影", kind = "movie")))
-        // 评分 0、空日期、0 时长、空白分辨率 / 色彩范围、0 季集、空白状态都跳。
+        // 评分 0、空日期、0 时长、空白分辨率 / 色彩范围、0 季集、空白状态都跳（评分不在 meta 里）。
         val d = MediaDetail(
             id = "m3",
             title = "电影",

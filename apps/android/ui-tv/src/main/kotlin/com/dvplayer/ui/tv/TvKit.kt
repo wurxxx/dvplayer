@@ -207,6 +207,44 @@ fun TvPill(
     }
 }
 
+/**
+ * 透明标签片（首页 hero 与详情页共用）：白 13% 玻璃底 + 16% 发丝描边、6dp 圆角。
+ * 压在剧照上仍能透出图色，和详情动作钮的磨砂玻璃同一语言。
+ */
+@Composable
+fun TvGenreChip(text: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(6.dp)
+    Text(
+        text,
+        color = Color.White,
+        fontSize = 12.5.sp,
+        maxLines = 1,
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.13f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+    )
+}
+
+/** 评分胶囊（首页 hero 与详情页共用）：★ 数字，50% 圆角透明标签。 */
+@Composable
+fun TvRatingBadge(rating: Double, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(percent = 50)
+    Text(
+        "★ %.1f".format(rating),
+        color = Color.White,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.13f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+    )
+}
+
 /** 空态提示：图标 + 标题 + 一句话说明（文案对齐手机侧 EmptyHint）。 */
 @Composable
 fun TvEmptyHint(glyph: DvGlyph, title: String, message: String) {

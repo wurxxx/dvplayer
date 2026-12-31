@@ -566,7 +566,7 @@ class TvRoutePolicyTest {
 
     @Test
     fun `容器探测失败未知时保守优先 mpv`() {
-        // 读取失败 / 头部被截断：matroska=null（未知）→ mpv embed 硬解，note 写容器未知。
+        // 读取失败 / 头部被截断：matroska=null（未知）→ 无字幕时保守 mpv embed。
         val unknown = hevcDevice.copy(matroska = null, media3Seekable = null)
         val d = decide(device = unknown, videoCodec = "HEVC")
         assertEquals(EngineId.MPV, d.engine)
@@ -577,6 +577,30 @@ class TvRoutePolicyTest {
         // 确认非 MKV（matroska=false）且索引探测失败（null）不影响路由：交 Media3。
         val nonMkv = hevcDevice.copy(matroska = false, media3Seekable = null, mpvEmbed = false)
         assertEquals(EngineId.MEDIA3, decide(device = nonMkv, videoCodec = "HEVC").engine)
+    }
+
+    @Test
+    fun `容器或索引未知但带字幕且有平台硬解时交 Media3 渲染字幕`() {
+        // 飞牛直链无扩展名且 Range 探测失败：matroska=null 但片源带字幕。
+        // RK3528 的 mpv embed 完全不渲染字幕，自动模式必须交 Media3。
+        val unknownContainer = hevcDevice.copy(
+            matroska = null,
+            media3Seekable = null,
+            hasSubtitles = true,
+        )
+        val d = decide(device = unknownContainer, videoCodec = "H265")
+        assertEquals(EngineId.MEDIA3, d.engine)
+        assertFalse(d.mpvEmbed)
+        assertEquals(DecodeMode.MEDIA3, d.mode)
+        assertEquals("字幕 → Media3 硬解", d.note)
+
+        // MKV 带字幕但 Cues 探测失败（头部截断，未知而非确认缺失）：同样交 Media3。
+        val unknownCues = hevcDevice.copy(
+            matroska = true,
+            media3Seekable = null,
+            hasSubtitles = true,
+        )
+        assertEquals(EngineId.MEDIA3, decide(device = unknownCues, videoCodec = "HEVC").engine)
     }
 
     // ---- 手动解码方式 ----

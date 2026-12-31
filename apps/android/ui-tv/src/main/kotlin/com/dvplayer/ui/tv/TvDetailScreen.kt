@@ -3,6 +3,7 @@ package com.dvplayer.ui.tv
 import com.dvplayer.core.readableResolution
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -60,9 +61,9 @@ import com.dvplayer.core.Person
 import com.dvplayer.core.PlayRecord
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.design.DvGlyph
-import com.dvplayer.design.DvPalette
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToasts
+import com.dvplayer.design.genreLabel
 import com.dvplayer.data.episodeSectionTrailing
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.data.trakt.ResumeMerge
@@ -73,6 +74,7 @@ import com.dvplayer.data.trakt.isTraktSeriesKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -81,7 +83,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 播放源行与演职人员行。
  *
  * 信息区层级对齐手机详情页 hero 文案区：类型徽标 / 标题 / 英文
- * 原名 / meta（含 ★ 评分）/ 类型行（点分隔）/ 简介 / 播放按钮；缺数据的行
+ * 原名 / meta / 评分胶囊 + 类型透明标签 / 简介 / 播放按钮；缺数据的行
  * 不渲染。底部压暗的终点色吃氛围主色（取色同手机详情页氛围 wash 机制，
  * 见 [rememberAmbientTint]），无图回退纯黑。播放按钮保留、数据一到焦点
  * 默认落播放按钮的约定不变。
@@ -154,6 +156,28 @@ fun TvDetailScreen(
     var showVersionSheet by remember(itemId) { mutableStateOf(false) }
     var showVersionPrefs by remember(itemId) { mutableStateOf(false) }
     var playAfterVersionPick by remember(itemId) { mutableStateOf(false) }
+    // 版本弹层关闭后把焦点还给打开它的按钮：弹层是页面内覆盖层而非独立
+    // Dialog 窗口，聚焦节点被移除后 Compose 会把焦点丢回页面首个可聚焦项
+    // （季切换胶囊），必须显式记住触发按钮并在弹层退出后重新聚焦。
+    var pendingVersionFocus by remember(itemId) { mutableStateOf<FocusRequester?>(null) }
+    val versionListFocus = remember(itemId) { FocusRequester() }
+    val versionPrefsFocus = remember(itemId) { FocusRequester() }
+    val playButtonFocus = remember(itemId) { FocusRequester() }
+    // 选集卡按 ep.id 取 FocusRequester：选集起播弹出「每次询问」版本弹层时，
+    // 关闭后把焦点还给刚操作的选集卡（不是页面首个可聚焦项）。
+    val episodeFocus = remember(itemId) { mutableMapOf<String, FocusRequester>() }
+    fun episodeFocusFor(id: String): FocusRequester = episodeFocus.getOrPut(id) { FocusRequester() }
+    LaunchedEffect(showVersionSheet, showVersionPrefs) {
+        if (!showVersionSheet && !showVersionPrefs) {
+            pendingVersionFocus?.let { target ->
+                pendingVersionFocus = null
+                // 等弹层节点从焦点树真正移除后再落焦，否则同步 requestFocus
+                // 会被随后到达的焦点清理覆盖掉。
+                androidx.compose.runtime.withFrameNanos { }
+                runCatching { target.requestFocus() }
+            }
+        }
+    }
     // 演职人员：源不支持时回空表，不渲染该行（同手机侧）。
     var people by remember(itemId) { mutableStateOf<List<Person>>(emptyList()) }
     // 演职人员作品弹层：选中的人 + 取回的作品；worksLoading 防重复进入。
@@ -290,21 +314,33 @@ fun TvDetailScreen(
         val rows = runCatchingNoCancellation {
             repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
         }.getOrDefault(emptyList())
-        sources = if (rows.isNotEmpty()) {
+        // 剧集在部分源（如飞牛）上 item_sources 找不到集坐标会回空；退到
+        // current_versions 至少保留当前源这一行（core 对电影 / 单集保证有
+        // 自身行），再不行才退剧级 itemSources。否则整条「播放源」区消失，
+        // 用户看不到当前片来自哪个库、也没法从源卡起播。
+        val resolved = if (rows.isNotEmpty()) {
             rows
-        } else if (currentOnly) {
-            emptyList()
         } else {
-            runCatching {
-                repo.itemSources(itemId, privateSessionSourceId)
+            val current = runCatchingNoCancellation {
+                repo.detailVersions(versionTargetId, true, privateSessionSourceId)
             }.getOrDefault(emptyList())
+            current.ifEmpty {
+                if (currentOnly) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        repo.itemSources(resolvedId ?: itemId, privateSessionSourceId)
+                    }.getOrDefault(emptyList())
+                }
+            }
         }
-        if (rows.isNotEmpty()) {
+        sources = resolved
+        if (resolved.isNotEmpty()) {
             val picked = pickedVersionId?.let { id ->
-                rows.firstOrNull { it.itemId == id && it.available }
+                resolved.firstOrNull { it.itemId == id && it.available }
             }
             val pick = repo.versionPrefs.resolve(
-                rows = rows,
+                rows = resolved,
                 scope = versionScopeFor(versionTargetId),
                 currentItemId = versionTargetId,
                 resumeItemId = detail?.playItemId?.takeIf { it == versionTargetId },
@@ -486,7 +522,7 @@ fun TvDetailScreen(
             seriesRows
                 .filter { it.itemId != currentId && it.itemId != sel }
                 .map { src ->
-                    kotlinx.coroutines.async {
+                    async {
                         crossEpisodeProgress(repo, src.itemId, season, number)
                     }
                 }
@@ -559,6 +595,7 @@ fun TvDetailScreen(
                 // 弹层里的「当前」标与弹层收起后的源行都随 versionTargetId
                 // 重取自愈（上面 effect 的键带着它）。
                 sources = available
+                pendingVersionFocus = episodeFocusFor(ep.id)
                 playAfterVersionPick = true
                 showVersionSheet = true
             } else {
@@ -594,16 +631,34 @@ fun TvDetailScreen(
                     shape = RectangleShape,
                     widthPx = 1280,
                 )
-                // 底部压暗：亮剧照上白字也读得清（同首页 Hero 的渐变思路）。
+                // 底部压暗 + 左侧渐晕：详情页内容信息量大，原单层线性透明→82%
+                // 在亮剧照中段仍很透，标题 / 简介 / 选集都压在亮图上发虚。
+                // 改成两段叠加：纵向早压暗、约 60% 屏高起收进近乎不透明的氛围
+                // 暗底（下方季 / 选集 / 播放源 / 演职人员落在实底上）；左侧再叠
+                // 一层横向渐晕托住左对齐的标题 / 原名 / meta，右侧仍保留剧照。
+                val scrimEnd = detailScrimEnd(ambient)
                 Box(
                     Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    detailScrimEnd(ambient).copy(alpha = 0.82f),
-                                ),
+                                0f to scrimEnd.copy(alpha = 0.22f),
+                                0.25f to scrimEnd.copy(alpha = 0.44f),
+                                0.45f to scrimEnd.copy(alpha = 0.70f),
+                                0.60f to scrimEnd.copy(alpha = 0.90f),
+                                0.72f to scrimEnd.copy(alpha = 0.98f),
+                                1f to scrimEnd.copy(alpha = 1f),
+                            ),
+                        ),
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to scrimEnd.copy(alpha = 0.52f),
+                                0.45f to scrimEnd.copy(alpha = 0.30f),
+                                0.78f to Color.Transparent,
                             ),
                         ),
                 )
@@ -699,6 +754,7 @@ fun TvDetailScreen(
                                             explicitPick = picked,
                                         )
                                         if (pick.ask) {
+                                            pendingVersionFocus = playButtonFocus
                                             playAfterVersionPick = true
                                             showVersionSheet = true
                                         } else {
@@ -715,6 +771,7 @@ fun TvDetailScreen(
                                     // 完整显示（同首页 Hero 动作钮 / 源胶囊口径）。
                                     if (hasFocus) scope.launch { scrollState.scrollTo(0) }
                                 },
+                                playFocusRequester = playButtonFocus,
                             )
                         }
                     }
@@ -745,6 +802,7 @@ fun TvDetailScreen(
                             trailing = episodeSectionTrailing(seasons, selectedSeasonId, episodes.size),
                             selectedEpisodeId = selectedEpisodeId,
                             listState = episodeListState,
+                            episodeFocusRequester = ::episodeFocusFor,
                             onPlayEpisode = ::playEpisode,
                         )
                     }
@@ -762,7 +820,9 @@ fun TvDetailScreen(
                         TvPill(
                             text = "版本列表",
                             selected = false,
+                            modifier = Modifier.focusRequester(versionListFocus),
                             onClick = {
+                                pendingVersionFocus = versionListFocus
                                 playAfterVersionPick = false
                                 showVersionSheet = true
                             },
@@ -771,7 +831,11 @@ fun TvDetailScreen(
                         TvPill(
                             text = "版本偏好",
                             selected = false,
-                            onClick = { showVersionPrefs = true },
+                            modifier = Modifier.focusRequester(versionPrefsFocus),
+                            onClick = {
+                                pendingVersionFocus = versionPrefsFocus
+                                showVersionPrefs = true
+                            },
                         )
                     }
                     if (sources.isNotEmpty()) {
@@ -867,6 +931,7 @@ private fun CenterHint(text: String, color: Color, hint: String? = null) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailInfo(
     modifier: Modifier,
@@ -886,9 +951,12 @@ internal fun DetailInfo(
     traktLoggedIn: Boolean,
     /** 顶部控制行（播放 / 收藏 / 标记已看 / Trakt）焦点态变化：落到其上时上层复位滚动回顶。 */
     onControlsFocusChange: (Boolean) -> Unit = {},
+    /** 播放按钮的 FocusRequester：版本弹层关闭后把焦点还回这里。 */
+    playFocusRequester: FocusRequester? = null,
 ) {
     val palette = DvTheme.palette
-    val playFocus = remember { FocusRequester() }
+    val fallbackPlayFocus = remember { FocusRequester() }
+    val playFocus = playFocusRequester ?: fallbackPlayFocus
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(999.dp)
@@ -935,18 +1003,19 @@ internal fun DetailInfo(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // 类型行：点分隔（同手机详情 hero 文案区，meta 行下、简介上）；
-        // 源没给 genres 就整行不渲染，不留空位。
+        // 评分 + 类型透明标签（同首页 Hero：★ 评分胶囊 + 类型 chips，换行排）；
+        // 源没给评分与 genres 就整行不渲染，不留空位。
         val genres = d.genres.filter { it.isNotBlank() }
-        if (genres.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                genres.joinToString(" · "),
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 13.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        val rating = d.rating?.takeIf { it > 0 }
+        if (rating != null || genres.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (rating != null) TvRatingBadge(rating)
+                genres.forEach { genre -> TvGenreChip(genreLabel(genre)) }
+            }
         }
         val overview = d.overview?.takeIf { it.isNotBlank() }
         if (overview != null) {
@@ -974,7 +1043,7 @@ internal fun DetailInfo(
                         android.util.Log.i("DvTvPlayback", "detail onPlay=$playDefaultId")
                         onPlay(playDefaultId)
                     }
-                    .tvGlassOverImage(palette, shape, if (focused) palette.glassPill else palette.glass)
+                    .tvGlassOverImage(shape, focused)
                     .tvFocusRing(focused, shape)
                     .padding(horizontal = 30.dp, vertical = 11.dp),
             ) {
@@ -1041,7 +1110,7 @@ private fun TvFavoriteButton(
                 onFocusChange(it.isFocused)
             }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .tvGlassOverImage(palette, shape, if (focused) palette.glassPill else palette.glass)
+            .tvGlassOverImage(shape, focused)
             .tvFocusRing(focused, shape)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1083,7 +1152,7 @@ private fun TvWatchedButton(
                 onFocusChange(it.isFocused)
             }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .tvGlassOverImage(palette, shape, if (watched) palette.glassPill else palette.glass)
+            .tvGlassOverImage(shape, watched || focused)
             .tvFocusRing(focused, shape)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1129,7 +1198,7 @@ private fun TvTraktButton(
                 onFocusChange(it.isFocused)
             }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .tvGlassOverImage(palette, shape, if (focused) palette.glassPill else palette.glass)
+            .tvGlassOverImage(shape, focused)
             .tvFocusRing(focused, shape)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1232,7 +1301,7 @@ private fun TvSourceCard(
                 enabled = available,
                 onClick = onClick,
             )
-            .tvGlassOverImage(palette, shape, if (active) palette.glassPill else palette.glass)
+            .tvGlassOverImage(shape, active)
             .tvFocusRing(focused, shape)
             // 定宽：行内两端摆放（名左 / 标右、分辨率左 / 进度右）要有确定
             // 宽度才拉得开，窄内容不随字缩。260dp 比旧 208dp 加宽：源名与
@@ -1310,17 +1379,17 @@ private fun TvSourceCard(
 }
 
 /**
- * 剧照上的玻璃底：玻璃下再垫一层页面底色压暗。手机详情页低 alpha 玻璃
- * 读得住是因为场恒暗；TV 详情首屏是清晰剧照，纯玻璃会透成隐形、文字发虚。
- * 底色保可读，玻璃层 / 焦点环 / 放大语言保留。
+ * 剧照上的磨砂玻璃底：半透深色 + 白色薄罩 + 1dp 白色发丝描边（同首页 hero
+ * 透明标签语言）。旧版垫 82% 不透明页面底色形成实心黑块，压在亮剧照上很生硬；
+ * 现在底色透出、按焦点 / 选中态略提亮，白字靠深色半透层保持可读。
  */
 private fun Modifier.tvGlassOverImage(
-    palette: DvPalette,
     shape: RoundedCornerShape,
-    fill: Color,
+    active: Boolean,
 ): Modifier = this
-    .background(palette.background.copy(alpha = 0.82f), shape)
-    .background(fill, shape)
+    .background(Color.Black.copy(alpha = if (active) 0.30f else 0.40f), shape)
+    .background(Color.White.copy(alpha = if (active) 0.16f else 0.10f), shape)
+    .border(1.dp, Color.White.copy(alpha = if (active) 0.30f else 0.20f), shape)
 
 /** 源进度文字（纯逻辑）：同手机侧 SourceCard 口径——看过给百分比、否则未看。 */
 internal fun sourceProgressLabel(progress: Double): String =
@@ -1417,9 +1486,8 @@ private fun TvCastCard(person: Person, onClick: () -> Unit) {
 internal fun personRoleLabel(person: Person): String? =
     person.role?.takeIf { it.isNotBlank() } ?: person.job?.takeIf { it.isNotBlank() }
 
-/** 元信息一行：评分 · 年份 · 时长 · 分辨率 · HDR · 季集 · 状态，缺哪项跳哪项。 */
+/** 元信息一行：年份 · 时长 · 分辨率 · HDR · 季集 · 状态，缺哪项跳哪项；评分走独立胶囊。 */
 internal fun detailMeta(d: MediaDetail): String = listOfNotNull(
-    d.rating?.takeIf { it > 0 }?.let { "★ ${"%.1f".format(it)}" },
     d.releaseDate?.take(4)?.takeIf { it.isNotBlank() },
     d.runtimeSeconds?.takeIf { it > 0 }?.let(::runtimeLabel),
     readableResolution(d.resolution),

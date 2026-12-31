@@ -69,6 +69,7 @@ import com.dvplayer.data.HomeHero
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
+import com.dvplayer.design.genreLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -840,19 +841,29 @@ private fun TvHero(
                 widthPx = 1280,
             )
         }
-        // 底部渐隐：上半留清晰图色，下半沉到 wash(0.5) 合成色——与视口锚定的
-        // 氛围 wash 层顶同值零缝（image→wash 直连，同手机 hero 渐隐口径）；白字
-        // 可读性由标题暗影承担（同手机深档口径）。
+        // 底部渐隐：从 30% 起用 smoothstep 逐段沉到 wash(0.5) 合成色——渐变带
+        // 占 hero 高度 70%（原 45% 起线性淡出偏短、下沿像一刀切），前段留图色、
+        // 中段慢沉、末段收进与视口氛围 wash 层顶同值零缝（image→wash 直连）。
+        // 白字可读性由标题暗影承担（同手机深档口径）。
+        val fadeBrush = remember(fadeEnd) {
+            val fadeStart = 0.30f
+            val steps = 12
+            val stops = buildList {
+                add(0f to fadeEnd.copy(alpha = 0f))
+                add(fadeStart to fadeEnd.copy(alpha = 0f))
+                for (i in 1..steps) {
+                    val t = i / steps.toFloat()
+                    val y = fadeStart + (1f - fadeStart) * t
+                    val ease = t * t * (3f - 2f * t)
+                    add(y to fadeEnd.copy(alpha = ease))
+                }
+            }
+            Brush.verticalGradient(*stops.toTypedArray())
+        }
         Box(
             Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.45f to Color.Transparent,
-                        1f to fadeEnd,
-                    ),
-                ),
+                .background(fadeBrush),
         )
         // 信息区（左下）：构成对齐手机首页 Hero；缺数据的行不渲染、不留空位。
         // 信息块自身不聚焦、不可点击：焦点落点在下方的播放 / 详情按钮
@@ -936,31 +947,10 @@ private fun TvHero(
                 ) {
                     if (hero.rating > 0) {
                         // 评分徽章：星 + 数值胶囊（同手机 / 桌面）；星与数字同色。
-                        val badgeShape = RoundedCornerShape(percent = 50)
-                        Text(
-                            "★ %.1f".format(hero.rating),
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(badgeShape)
-                                .background(Color.White.copy(alpha = 0.13f))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), badgeShape)
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                        )
+                        TvRatingBadge(hero.rating)
                     }
                     hero.chips.take(3).forEach { genre ->
-                        val chipShape = RoundedCornerShape(6.dp)
-                        Text(
-                            genre,
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier
-                                .clip(chipShape)
-                                .background(Color.White.copy(alpha = 0.13f))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), chipShape)
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                        )
+                        TvGenreChip(genreLabel(genre))
                     }
                 }
             }

@@ -49,6 +49,7 @@ import io.github.peerless2012.ass.media.factory.AssRenderersFactory
 import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
 import io.github.peerless2012.ass.media.widget.AssSubtitleView
+import com.dvplayer.core.DvUserAgent
 import com.dvplayer.player.AudioPassthrough
 import com.dvplayer.player.CacheBudget
 import com.dvplayer.player.ChapterInfo
@@ -134,11 +135,19 @@ class Media3Player(
         runCatching { DisplayHdrProbe.probe(appContext) }.getOrElse { DisplayHdr() }
     }
 
+    /** 统一身份头：源自带 User-Agent 优先，缺省时 Media3 不再落回 Dalvik 默认 UA。 */
+    private val userAgent = DvUserAgent.of(appContext)
+
+    private fun withDefaultUserAgent(headers: List<Pair<String, String>>): List<Pair<String, String>> =
+        if (headers.any { it.first.equals(DvUserAgent.Name, ignoreCase = true) }) headers
+        else headers + (DvUserAgent.Name to userAgent)
+
     /**
      * HTTP(S) 数据源。WebDAV / 局域网 NAS 需要认证时把 Authorization 头挂在
      * 这里；否则 Media3 只能播匿名可读的地址（mpv 走 `http-header-fields`）。
      */
     private val httpDataSource = DefaultHttpDataSource.Factory()
+        .setDefaultRequestProperties(mapOf(DvUserAgent.Name to userAgent))
 
     /**
      * 不能直接把 [httpDataSource] 交给 MediaSourceFactory：那样本地 `file://`
@@ -582,9 +591,11 @@ class Media3Player(
             "$user:${password.orEmpty()}".toByteArray(Charsets.UTF_8),
             android.util.Base64.NO_WRAP,
         )
-        val headers = mapOf("Authorization" to "Basic $token")
-        httpDataSource.setDefaultRequestProperties(headers)
-        httpProbeHeaders = headers.toList()
+        val headers = withDefaultUserAgent(
+            listOf("Authorization" to "Basic $token"),
+        )
+        httpDataSource.setDefaultRequestProperties(headers.toMap())
+        httpProbeHeaders = headers
     }
 
     /**
@@ -600,8 +611,9 @@ class Media3Player(
      */
     fun setHttpHeaders(headers: List<Pair<String, String>>) {
         if (headers.isEmpty()) return
-        httpDataSource.setDefaultRequestProperties(headers.toMap())
-        httpProbeHeaders = headers
+        val effective = withDefaultUserAgent(headers)
+        httpDataSource.setDefaultRequestProperties(effective.toMap())
+        httpProbeHeaders = effective
     }
 
     override fun attach(surface: Surface, width: Int, height: Int) {
@@ -699,7 +711,9 @@ class Media3Player(
 
     /** 网络源后台探测旋转：不阻塞 [load]，结果回来再重算显示比例。 */
     private fun probeContainerRotationAsync(url: String) {
-        val headers = httpProbeHeaders
+        // 直链源没有自定义头时 httpProbeHeaders 为空，补统一 UA（与播放链路同口径），
+        // 避免 HttpURLConnection 落回 Dalvik 默认 UA 被源站挡掉 / 误识别。
+        val headers = withDefaultUserAgent(httpProbeHeaders)
         thread(name = "dv-rotation-probe", isDaemon = true) {
             val info = runCatching { Mp4RotationProbe.probe(url, headers) }.getOrNull() ?: return@thread
             applyContainerRotation(info)

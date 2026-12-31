@@ -225,43 +225,9 @@ internal fun retainValidFilterSelection(
 /**
  * 飞牛返回的是 TMDB 英文风格名，界面上按桌面端 Windows `GenreLabel` 显示中文。
  * 没收录的名字原样显示（Emby / 本地源可能直接给中文或自定义风格）。
+ * 映射表落在 :design，与 TV 端共用同一份。
  */
-internal fun genreLabel(title: String): String = when (title) {
-    "Action" -> "动作"
-    "Adventure" -> "冒险"
-    "Animation" -> "动画"
-    "Comedy" -> "喜剧"
-    "Crime" -> "犯罪"
-    "Documentary" -> "纪录"
-    "Drama" -> "剧情"
-    "Family" -> "家庭"
-    "Fantasy" -> "奇幻"
-    "History" -> "历史"
-    "Horror" -> "恐怖"
-    "Music" -> "音乐"
-    "Mystery" -> "悬疑"
-    "Romance" -> "爱情"
-    "Science Fiction" -> "科幻"
-    "TV Movie" -> "电视电影"
-    "Thriller" -> "惊悚"
-    "War" -> "战争"
-    "War & Politics" -> "战争与政治"
-    "Western" -> "西部"
-    "Action & Adventure" -> "动作冒险"
-    "Sci-Fi & Fantasy" -> "科幻奇幻"
-    "Kids" -> "儿童"
-    "News" -> "新闻"
-    "Reality" -> "真人秀"
-    "Soap" -> "肥皂剧"
-    "Talk" -> "脱口秀"
-    "Sports" -> "体育"
-    "Finance" -> "财经"
-    "Education" -> "教育"
-    "Lifestyle" -> "生活"
-    "Local" -> "本地"
-    "Others" -> "其他"
-    else -> title
-}
+internal fun genreLabel(title: String): String = com.dvplayer.design.genreLabel(title)
 
 /**
  * 分类列表：一个库里的全部条目。

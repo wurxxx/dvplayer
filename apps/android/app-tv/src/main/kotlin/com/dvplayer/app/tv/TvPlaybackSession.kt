@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.dvplayer.core.DvUserAgent
 import com.dvplayer.core.MediaInfo
 import com.dvplayer.core.PlaySource
 import com.dvplayer.data.DvRepository
@@ -118,6 +119,7 @@ class TvPlaybackSession(
     }
 
     private val appContext = context.applicationContext
+    private val userAgent = DvUserAgent.of(appContext)
 
     /**
      * 会话创建时刻（[SystemClock.elapsedRealtime]）：起播 / 轨道表打点的零点。
@@ -531,10 +533,11 @@ class TvPlaybackSession(
             // 起播前按显示能力预判 HDR：不支持 / 已关闭就在首帧前定 SDR，消掉直出窗口。
             engine.preDecideHdrOutput()
             engine.setDolbyVisionProfile(dvProfile)
-            if (source.headers.isNotEmpty()) {
+            val headers = DvUserAgent.withDefault(source.headers, userAgent)
+            if (headers.isNotEmpty()) {
                 // mpv 按 , 切列表：值里带逗号（UA 的 `(KHTML, like Gecko)`、
                 // Jellyfin 的 Authorization）必须转义，否则会拼出半行非法头。
-                val fields = source.headers.joinToString(",") {
+                val fields = headers.joinToString(",") {
                     "${it.name}: ${mpvListValue(it.value)}"
                 }
                 engine.setProperty("http-header-fields", fields)
@@ -797,7 +800,7 @@ class TvPlaybackSession(
 
     private fun applySourceHeaders(current: PlaySource) {
         if (engine is MpvPlayer) {
-            val fields = current.headers.joinToString(",") {
+            val fields = DvUserAgent.withDefault(current.headers, userAgent).joinToString(",") {
                 "${it.name}: ${mpvListValue(it.value)}"
             }
             engine.setProperty("http-header-fields", fields)
