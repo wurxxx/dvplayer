@@ -336,6 +336,70 @@ struct SettingsDivider: View {
     }
 }
 
+/// 按钮禁用态的整体不透明度。
+///
+/// 自定义 ButtonStyle 不会自动变灰：`.disabled(true)` 只拦点击，外观与启用态
+/// 一模一样，用户看着像能点、点了又没反应。三个全局按钮样式统一按此压暗，
+/// 与 Windows 端 GhostButton / AccentButton 模板的 `IsEnabled=False` 触发器
+/// 同档（0.45），两端「不可点」一眼可辨。
+private let buttonDisabledOpacity: Double = 0.45
+
+/// 按钮 hover 高亮强度：整颗按钮盖一层白色提亮。
+///
+/// SwiftUI 按钮默认没有 hover 高亮，不符桌面惯例（Windows 端 Ghost / Accent /
+/// Danger 模板都有 IsMouseOver 档；本端源卡片悬停走 surfaceHover 档）。提亮
+/// 方向与 Windows Danger 悬停变亮、macOS 原生惯例一致；淡入淡出时长与项目
+/// 既有 hover 动画同档（0.12s easeOut）。
+private let buttonHoverHighlightOpacity: Double = 0.10
+
+/// 禁用态整体压暗。
+///
+/// `ButtonStyle.Configuration` 不暴露启用状态；`.disabled(_:)` 靠 `isEnabled`
+/// 环境值向下传播，这里读环境把按钮整体（底色 + 文字）压暗。
+private struct DisabledDimmingModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View {
+        content.opacity(isEnabled ? 1 : buttonDisabledOpacity)
+    }
+}
+
+/// hover 高亮层：按 hover 不透明度填白色圆角矩形。
+///
+/// 独立成视图供渲染守卫直接比像素亮度；禁用态不亮——hover 反馈承诺可点，
+/// 禁用按钮点不了，给光会重新制造「看着可点」的歧义，压暗禁用态已足够表意。
+struct ButtonHoverHighlight: View {
+    let hovering: Bool
+    let enabled: Bool
+    let cornerRadius: CGFloat
+
+    /// 实际套用的提亮不透明度：禁用态恒为 0。
+    static func opacity(hovering: Bool, enabled: Bool) -> Double {
+        hovering && enabled ? buttonHoverHighlightOpacity : 0
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(Color.white.opacity(Self.opacity(hovering: hovering, enabled: enabled)))
+            .allowsHitTesting(false)
+    }
+}
+
+/// 按钮 hover 高亮：持 hover 状态并在禁用态关掉高亮。
+private struct HoverHighlightModifier: ViewModifier {
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(ButtonHoverHighlight(hovering: hovering,
+                                          enabled: isEnabled,
+                                          cornerRadius: cornerRadius))
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
 /// 主按钮（琥珀底黑字）。
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -346,6 +410,8 @@ struct PrimaryButtonStyle: ButtonStyle {
             .padding(.vertical, 8)
             .background(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1),
                         in: RoundedRectangle(cornerRadius: Theme.radiusControl))
+            .modifier(HoverHighlightModifier(cornerRadius: Theme.radiusControl))
+            .modifier(DisabledDimmingModifier())
     }
 }
 
@@ -365,6 +431,8 @@ struct SecondaryButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: Theme.radiusControl)
                     .stroke(Theme.hairline, lineWidth: 1)
             )
+            .modifier(HoverHighlightModifier(cornerRadius: Theme.radiusControl))
+            .modifier(DisabledDimmingModifier())
     }
 }
 
@@ -378,6 +446,8 @@ struct DangerButtonStyle: ButtonStyle {
             .padding(.vertical, 8)
             .background(Color(hex: 0xC42B1C).opacity(configuration.isPressed ? 0.82 : 1),
                         in: RoundedRectangle(cornerRadius: Theme.radiusControl))
+            .modifier(HoverHighlightModifier(cornerRadius: Theme.radiusControl))
+            .modifier(DisabledDimmingModifier())
     }
 }
 

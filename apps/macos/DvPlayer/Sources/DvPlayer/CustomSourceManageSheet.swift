@@ -20,13 +20,9 @@ struct CustomSourceManageSheet: View {
     @State private var hasHttpSubscription = false
 
     @State private var currentName = ""
-    /// 已落盘的名称基准：保存按钮启停跟它比，保存成功后同步，不拿弹层打开时的旧快照。
-    @State private var savedName = ""
 
     /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
     @State private var proxyInput = ""
-    /// 已落盘的代理值：与 savedName 同口径的保存基准。
-    @State private var savedProxy = ""
 
     @State private var settingsValues: [String: CustomJSONValue] = [:]
     @State private var allowHttpConfirmed = false
@@ -38,14 +34,15 @@ struct CustomSourceManageSheet: View {
     @State private var busyLabel: String?
     @State private var errorMessage: String?
     @State private var noticeMessage: String?
+    /// 点击保存但无改动 / 名称为空时的即时提示（.info 通知条）。
+    /// 不用全局 toast：弹层是盖在主窗上的子窗口，toast 画在主窗里会被盖住。
+    @State private var hintMessage: String?
     @State private var hostConfirmMessage: String?
     @State private var pendingRefresh: CustomRefreshResult?
 
     @State private var replaceName = ""
     @State private var replaceData: Data?
     @State private var replacePreview: CustomPreview?
-    @State private var replaceChanges: [String] = []
-    @State private var replaceNeedsConfirm = false
     @State private var replaceDragTargeted = false
 
     @State private var maxInputBytes = CustomSourceFileGuard.fallbackMaxBytes
@@ -122,9 +119,10 @@ struct CustomSourceManageSheet: View {
                         .foregroundStyle(Theme.muted)
                 } else {
                     // 源级字段（名称 / 代理）的唯一保存入口：一次写入全部，保存后重连生效。
+                    // 常亮不置灰：禁用形态容易被读成「坏了 / 不可点」；无改动时点击
+                    // 给轻提示说明原因。忙时本就不显示保存（footer 换进度指示）。
                     Button("保存") { saveAll() }
                         .buttonStyle(PrimaryButtonStyle())
-                        .disabled(!canSaveAll)
                     Button("关闭", action: onClose)
                         .buttonStyle(SecondaryButtonStyle())
                 }
@@ -153,6 +151,9 @@ struct CustomSourceManageSheet: View {
             }
             if let noticeMessage {
                 CustomNotice(text: noticeMessage, tone: .success)
+            }
+            if let hintMessage {
+                CustomNotice(text: hintMessage, tone: .info)
             }
 
             nameSection
@@ -574,7 +575,7 @@ struct CustomSourceManageSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             CustomSectionHeader(
                 title: "替换本地文件",
-                detail: "用新的本地文件替换该来源内容：先预览校验，再确认替换；失败或取消保留旧版本与进度。")
+                detail: "用新的本地文件替换该来源内容：先预览校验，保存或点替换一步生效；失败或取消保留旧版本与进度。")
             HStack(spacing: 8) {
                 Button("选择新文件…") { chooseReplaceFile() }
                     .buttonStyle(SecondaryButtonStyle())
@@ -602,42 +603,17 @@ struct CustomSourceManageSheet: View {
                 if replacePreview.stagingId != nil {
                     VStack(alignment: .leading, spacing: 8) {
                         CustomManifestSummary(manifest: replacePreview.manifest)
-                        if !replaceChanges.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                CustomNotice(
-                                    text: "替换会带来以下变化，需要确认后才会替换；失败会保留旧版本。",
-                                    tone: .warning)
-                                ForEach(Array(replaceChanges.enumerated()), id: \.offset) { _, change in
-                                    Text("· \(change)")
-                                        .font(.system(size: Tokens.caption))
-                                        .foregroundStyle(Theme.text)
-                                }
-                            }
-                        }
                         HStack(spacing: 8) {
-                            if replaceNeedsConfirm {
-                                Button(busyLabel != nil ? "替换中…" : "确认替换") {
-                                    updateAsset(confirmChanges: true)
-                                }
-                                .buttonStyle(PrimaryButtonStyle())
-                                .disabled(busyLabel != nil)
-                                Button("取消替换") {
-                                    clearReplacement()
-                                }
-                                .buttonStyle(SecondaryButtonStyle())
-                                .disabled(busyLabel != nil)
-                            } else {
-                                Button(busyLabel != nil ? "处理中…" : "替换来源内容") {
-                                    updateAsset(confirmChanges: false)
-                                }
-                                .buttonStyle(PrimaryButtonStyle())
-                                .disabled(busyLabel != nil)
-                                Button("取消") {
-                                    clearReplacement()
-                                }
-                                .buttonStyle(SecondaryButtonStyle())
-                                .disabled(busyLabel != nil)
+                            Button(busyLabel != nil ? "处理中…" : "替换来源内容") {
+                                replaceAsset()
                             }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(busyLabel != nil)
+                            Button("取消") {
+                                clearReplacement()
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(busyLabel != nil)
                         }
                     }
                 } else {
@@ -669,9 +645,7 @@ struct CustomSourceManageSheet: View {
         loading = true
         loadError = nil
         currentName = config.name
-        savedName = config.name
         proxyInput = config.proxy ?? ""
-        savedProxy = config.proxy ?? ""
         let dir = dataDir
 
         // 优先走核心 `instanceInfo`：拿到当前实例合并后的设置值、HTTP 确认与
@@ -790,13 +764,14 @@ struct CustomSourceManageSheet: View {
         proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 保存按钮启停：不在忙、名称非空，且名称或代理至少一项与已保存基准不同
-    /// （两侧都按去空白口径比较：没动过输入框就不该启用保存）。
+    /// 点保存是否真会落笔：不在忙、名称去空白后非空，且草稿与设置里的
+    /// 最新配置有差异。按钮常亮，此判据决定点击无改动时给什么提示；
+    /// 与保存落笔前的 `hasChanges` 复核同一比较口径，不会启停各说各话。
     private var canSaveAll: Bool {
-        busyLabel == nil
-            && !trimmedName.isEmpty
-            && (trimmedName != savedName.trimmingCharacters(in: .whitespacesAndNewlines)
-                || trimmedProxy != savedProxy.trimmingCharacters(in: .whitespacesAndNewlines))
+        CustomSourceDraft.canSave(busy: busyLabel != nil,
+                                  latest: latestConfig,
+                                  name: currentName,
+                                  proxy: proxyInput)
     }
 
     /// 设置里的最新配置：弹层的 `config` 是打开时的快照，本会话保存过之后
@@ -809,27 +784,72 @@ struct CustomSourceManageSheet: View {
     /// 弹层同形态：一个保存按钮保存全部源级字段），保存后整轮重连生效。
     /// 基准始终是设置里的最新配置，名称与代理不再各拿旧快照互相覆盖。
     private func saveAll() {
-        guard canSaveAll else { return }
+        guard busyLabel == nil else { return }
+        // 保存纳入替换：选了替换文件时保存先处理替换分支，不再进名称 / 代理
+        // 保存；一步完成替换，无确认门。
+        guard replaceName.isEmpty else {
+            saveReplacement()
+            return
+        }
+        guard canSaveAll else {
+            // 常亮：无改动时点击不能静默，当场给轻提示。
+            hintMessage = trimmedName.isEmpty ? "名称不能为空" : "尚无改动，无需保存"
+            return
+        }
         let name = trimmedName
         let proxy = trimmedProxy
         busyLabel = "正在保存…"
         errorMessage = nil
         noticeMessage = nil
+        hintMessage = nil
         Task { @MainActor in
             defer { busyLabel = nil }
             let latest = latestConfig
-            guard CustomSourceDraft.hasChanges(latest, name: name, proxy: proxy) else { return }
+            guard CustomSourceDraft.hasChanges(latest, name: name, proxy: proxy) else {
+                // 点击到落笔之间最新配置已与草稿一致（别处保存过同样的值）：
+                // 无需再写，把输入同步到基准并给出反馈，不停在没反应上；
+                // 保存已完成，关弹层回主界面。
+                currentName = latest.name
+                proxyInput = latest.proxy ?? ""
+                noticeMessage = "已保存"
+                onClose()
+                return
+            }
             let updated = CustomSourceDraft.merged(latest, name: name, proxy: proxy)
             let ok = await state.saveSource(updated)
             if ok {
                 currentName = name
-                savedName = name
                 proxyInput = proxy
-                savedProxy = proxy
                 noticeMessage = "已保存"
+                // 名称 / 代理保存成功即关弹层回主界面（正常表单交互预期）。
+                onClose()
             } else {
                 errorMessage = "保存失败，请检查本机存储权限后重试"
             }
+        }
+    }
+
+    /// 保存纳入替换的替换分支：未校验先自动校验；校验出可用 staging 后一步
+    /// 完成替换（confirmChanges 恒 true），无确认门。校验失败 / 无法识别时
+    /// 停在校验体写好的错误提示上，不碰替换。
+    private func saveReplacement() {
+        guard busyLabel == nil else { return }
+        let plan = CustomSourceDraft.saveAction(hasReplacementFile: !replaceName.isEmpty,
+                                                staged: replacePreview?.stagingId != nil)
+        errorMessage = nil
+        noticeMessage = nil
+        hintMessage = nil
+        busyLabel = "正在处理替换…"
+        Task { @MainActor in
+            defer { busyLabel = nil }
+            if case .validateReplacement = plan {
+                busyLabel = "正在校验新文件…"
+                await runPreviewReplacement()
+            }
+            // 校验失败 / 文件无法识别：停在这里，errorMessage 已由校验体写入。
+            guard replacePreview?.stagingId != nil else { return }
+            busyLabel = "正在替换来源内容…"
+            await runReplaceAsset()
         }
     }
 
@@ -959,8 +979,6 @@ struct CustomSourceManageSheet: View {
     private func loadReplaceFile(_ url: URL) {
         errorMessage = nil
         noticeMessage = nil
-        replaceChanges = []
-        replaceNeedsConfirm = false
         replacePreview = nil
         switch CustomSourceFileGuard.read(url, maxBytes: maxInputBytes) {
         case .success(let picked):
@@ -997,80 +1015,107 @@ struct CustomSourceManageSheet: View {
         replaceName = ""
         replaceData = nil
         replacePreview = nil
-        replaceChanges = []
-        replaceNeedsConfirm = false
     }
 
     private func previewReplacement() {
         guard let data = replaceData, !replaceName.isEmpty, busyLabel == nil else { return }
         errorMessage = nil
         noticeMessage = nil
-        replaceChanges = []
-        replaceNeedsConfirm = false
         busyLabel = "正在校验新文件…"
-        let dir = dataDir
-        let name = replaceName
-        let allowConfirmed = allowHttpConfirmed
         Task { @MainActor in
             defer { busyLabel = nil }
-            do {
-                let result = try await CustomSourceClient.preview(
-                    dataDir: dir,
-                    source: "file",
-                    name: name,
-                    contentBase64: data.base64EncodedString(),
-                    allowHttp: allowConfirmed)
-                if result.locked {
-                    replacePreview = nil
-                    errorMessage = "无法打开该来源文件"
-                } else {
-                    replacePreview = result
-                    if result.stagingId == nil {
-                        errorMessage = "新文件无法识别为可导入的来源"
-                    }
-                }
-            } catch {
-                replacePreview = nil
-                handle(error: error)
-            }
+            await runPreviewReplacement()
         }
     }
 
-    private func updateAsset(confirmChanges: Bool) {
-        guard let preview = replacePreview, let stage = preview.stagingId,
+    /// 校验主体：跑核心 preview 并把结果写进状态；供校验按钮与保存
+    /// （保存纳入替换）共用，busy 态由调用方管理。
+    private func runPreviewReplacement() async {
+        guard let data = replaceData, !replaceName.isEmpty else { return }
+        let dir = dataDir
+        let name = replaceName
+        let allowConfirmed = allowHttpConfirmed
+        do {
+            let result = try await CustomSourceClient.preview(
+                dataDir: dir,
+                source: "file",
+                name: name,
+                contentBase64: data.base64EncodedString(),
+                allowHttp: allowConfirmed)
+            if result.locked {
+                replacePreview = nil
+                errorMessage = "无法打开该来源文件"
+            } else {
+                replacePreview = result
+                if result.stagingId == nil {
+                    errorMessage = "新文件无法识别为可导入的来源"
+                }
+            }
+        } catch {
+            replacePreview = nil
+            handle(error: error)
+        }
+    }
+
+    private func replaceAsset() {
+        guard let preview = replacePreview, preview.stagingId != nil,
               busyLabel == nil, manifest != nil else { return }
         errorMessage = nil
         noticeMessage = nil
-        busyLabel = confirmChanges ? "正在替换来源内容…" : "正在检查变化…"
-        let dir = dataDir
-        let asset = assetId
+        busyLabel = "正在替换来源内容…"
         Task { @MainActor in
             defer { busyLabel = nil }
-            do {
-                let result = try await CustomSourceClient.updateAsset(
-                    dataDir: dir,
-                    assetId: asset,
-                    stagingId: stage,
-                    confirmChanges: confirmChanges)
-                if result.requiresConfirmation {
-                    replaceChanges = result.changes
-                    replaceNeedsConfirm = true
-                    return
-                }
-                guard result.updated else {
-                    errorMessage = "核心未完成替换"
-                    return
-                }
+            await runReplaceAsset()
+        }
+    }
+
+    /// 替换主体：跑核心 updateAsset 并处理成功 / 失败反馈；供替换按钮与
+    /// 保存（保存纳入替换）共用，busy 态由调用方管理。confirmChanges
+    /// 恒 true：一步完成替换，无确认门；失败时核心保留旧版本。
+    /// 成功即关弹层回主界面：释放 busy、清替换槽同步完成，成功提示与
+    /// 变更列表走全局 Toast（弹层关闭后仍可见）；刷新 / 收敛 / 重连链
+    /// 放后台 Task 继续，不占住界面操作。
+    private func runReplaceAsset() async {
+        guard let preview = replacePreview, let stage = preview.stagingId,
+              manifest != nil else { return }
+        let dir = dataDir
+        let asset = assetId
+        do {
+            let result = try await CustomSourceClient.updateAsset(
+                dataDir: dir,
+                assetId: asset,
+                stagingId: stage,
+                confirmChanges: true)
+            if result.requiresConfirmation {
+                // 防御：当前协议下变化门随 confirmChanges: true 跳过、本路径
+                // 不再回报需确认（不可达）；若将来核心给本路径加其它确认项，
+                // 停手保留旧版本、不自动替换。
+                errorMessage = "新文件触发其它确认项，未执行替换，已保留旧版本"
+                return
+            }
+            guard result.updated else {
+                errorMessage = "核心未完成替换"
+                return
+            }
+            // 成功即收线：busy 只覆盖替换动作本身；刷新 / 收敛 / 重连链放后台
+            // 继续，弹层立刻可操作。重连耗时取决于最慢的源（挂载 / 登录 /
+            // 库刷新，均无总超时），不能占住保存流程；重连结果走既有连接状态展示。
+            clearReplacement()
+            let doneText = result.changes.isEmpty
+                ? "来源内容已替换"
+                : "来源内容已替换：" + result.changes.joined(separator: "；")
+            noticeMessage = doneText
+            // 弹层关闭后本弹层内的 notice 看不见：成功提示与变更列表走全局
+            // Toast（主窗底部，不随弹层消失）。
+            state.showToast(doneText)
+            onClose()
+            Task { @MainActor in
                 await reloadAfterChange(fallbackManifest: result.manifest)
                 await reconcileTvBoxStateAfterReplace(assetId: asset)
                 await state.connectAll()
-                clearReplacement()
-                noticeMessage = result.changes.isEmpty
-                    ? "来源内容已替换"
-                    : "来源内容已替换：" + result.changes.joined(separator: "；")
-            } catch {
-                handle(error: error)
             }
+        } catch {
+            handle(error: error)
         }
     }
 
@@ -1127,6 +1172,16 @@ struct CustomSourceManageSheet: View {
     }
 }
 
+/// 保存按钮的第一步动作（保存纳入替换）。
+enum SaveAction: Equatable {
+    /// 没有选替换文件：走名称 / 代理保存。
+    case sourceFields
+    /// 替换文件未校验：先自动校验，校验出可用 staging 再继续替换。
+    case validateReplacement
+    /// 替换文件已校验：一步执行替换（confirmChanges 恒 true，无确认门）。
+    case applyReplacement
+}
+
 /// 自定义源管理页的保存草稿合并：显示名称与 HTTP 代理一次写进最新保存的源配置。
 /// 基准永远是设置里的最新配置——表单字段不再各拿弹层打开时的旧快照整体覆盖，
 /// 保存一个字段不会把另一个字段（或别处保存的改动）冲回去。
@@ -1144,5 +1199,23 @@ enum CustomSourceDraft {
         let trimmedProxy = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedProxy = (latest.proxy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmedName != latest.name || trimmedProxy != savedProxy
+    }
+
+    /// 保存动作是否真会落笔：不在忙、名称去空白后非空，且草稿与最新配置
+    /// 有差异。保存按钮常亮（禁用形态易被读成「坏了」），此判据决定点击
+    /// 无改动时给什么提示；与 `hasChanges`（落笔前复核）同一比较口径。
+    static func canSave(busy: Bool, latest: SourceConfig, name: String, proxy: String) -> Bool {
+        !busy
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && hasChanges(latest, name: name, proxy: proxy)
+    }
+
+    /// 保存纳入替换的判据：没选替换文件维持名称 / 代理语义；选了但未校验
+    /// 先自动校验；已校验一步直接替换（无确认门）。
+    static func saveAction(hasReplacementFile: Bool,
+                           staged: Bool) -> SaveAction {
+        guard hasReplacementFile else { return .sourceFields }
+        guard staged else { return .validateReplacement }
+        return .applyReplacement
     }
 }
