@@ -79,6 +79,8 @@ public partial class CustomSourceDialog : Window
             ImportPanel.Visibility = Visibility.Collapsed;
             ImportManifestPanel.Visibility = Visibility.Collapsed;
             ManagePanel.Visibility = Visibility.Visible;
+            ManageSaveButton.Visibility = Visibility.Visible;
+            ManageNameBox.TextChanged += (_, _) => UpdateManageControls();
             ManageProxyBox.TextChanged += (_, _) => UpdateManageControls();
         }
         else
@@ -1529,9 +1531,11 @@ public partial class CustomSourceDialog : Window
         ManagePrivacyCheck.IsChecked = AppServices.Instance.Settings.PrivacySources.ContainsKey(_editing.Id);
         OnManagePrivacyCheckChanged(this, new RoutedEventArgs());
 
-        // 代理存在本机源配置里（SourceConfig.Proxy），不在实例状态里。
-        ManageProxyBox.Text = AppServices.Instance.Settings.Sources
-            .FirstOrDefault(source => source.Id == _editing.Id)?.Proxy ?? string.Empty;
+        // 显示名称与代理都存在本机源配置里（SourceConfig），不在实例状态里。
+        var stored = AppServices.Instance.Settings.Sources
+            .FirstOrDefault(source => source.Id == _editing.Id);
+        ManageNameBox.Text = stored?.Name ?? _editing.Name;
+        ManageProxyBox.Text = stored?.Proxy ?? string.Empty;
 
         SetBusy(true);
         SetStatus("正在读取自定义源信息…");
@@ -1736,12 +1740,15 @@ public partial class CustomSourceDialog : Window
         DeleteCustomButton.IsEnabled = !_busy && _editing is not null;
         ManageSaveSettingsButton.IsEnabled = !_busy && hasManifest &&
                                              ManageSettingsPanel.Visibility == Visibility.Visible;
-        var savedProxy = _editing is null
-            ? string.Empty
-            : AppServices.Instance.Settings.Sources
-                .FirstOrDefault(source => source.Id == _editing.Id)?.Proxy ?? string.Empty;
-        ManageSaveProxyButton.IsEnabled = !_busy &&
-                                          (ManageProxyBox.Text ?? string.Empty).Trim() != savedProxy.Trim();
+        // 统一保存按钮：名称与代理有差异才可点；名称为空不保存。
+        var current = _editing is null
+            ? null
+            : AppServices.Instance.Settings.Sources.FirstOrDefault(source => source.Id == _editing.Id);
+        var nameDraft = (ManageNameBox.Text ?? string.Empty).Trim();
+        var proxyDraft = (ManageProxyBox.Text ?? string.Empty).Trim();
+        ManageSaveButton.IsEnabled = !_busy && current is not null && nameDraft.Length > 0 &&
+                                      (nameDraft != current.Name ||
+                                       proxyDraft != (current.Proxy ?? string.Empty).Trim());
     }
 
     private void UpdateManageAfterReconnect()
@@ -1911,31 +1918,48 @@ public partial class CustomSourceDialog : Window
         SetStatus(ok ? "设置已保存并生效。" : "设置已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
     }
 
-    /// <summary>代理写进本机源配置（与其他源的代理设置同一存储），保存后重连生效。</summary>
-    private async void OnManageSaveProxyClick(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 统一保存：显示名称与 HTTP 代理一次写进本机源配置（与其他源类型编辑
+    /// 弹层同形态：一个保存按钮保存全部源级字段），保存后重连生效。
+    /// 以设置里的最新配置为基准，两个字段一次写入，不互相覆盖。
+    /// </summary>
+    private async void OnManageSaveClick(object sender, RoutedEventArgs e)
     {
         if (_busy || _editing is null)
         {
             return;
         }
 
-        var trimmed = (ManageProxyBox.Text ?? string.Empty).Trim();
-        var saved = AppServices.Instance.Settings.Sources
+        var name = (ManageNameBox.Text ?? string.Empty).Trim();
+        var proxy = (ManageProxyBox.Text ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            SetStatus("显示名称不能为空。", true);
+            return;
+        }
+
+        var current = AppServices.Instance.Settings.Sources
             .FirstOrDefault(source => source.Id == _editing.Id);
-        var current = saved?.Proxy ?? string.Empty;
-        if (trimmed == current.Trim())
+        if (current is null)
+        {
+            SetStatus("这个来源已经不存在。", true);
+            return;
+        }
+
+        if (name == current.Name && proxy == (current.Proxy ?? string.Empty).Trim())
         {
             return;
         }
 
-        if (!UpdateStoredSource(source => source with { Proxy = trimmed }))
+        if (!UpdateStoredSource(source => source with { Name = name, Proxy = proxy }))
         {
             return;
         }
 
-        ManageProxyBox.Text = trimmed;
+        ManageNameBox.Text = name;
+        ManageProxyBox.Text = proxy;
         UpdateManageControls();
-        SetStatus("代理已保存，正在重新连接…");
+        SetStatus("已保存，正在重新连接…");
         var (ok, error) = await ReconnectFromDialogAsync();
         if (_closed)
         {
@@ -1943,14 +1967,7 @@ public partial class CustomSourceDialog : Window
         }
 
         UpdateManageAfterReconnect();
-        if (trimmed.Length == 0)
-        {
-            SetStatus(ok ? "代理已清除，恢复直连。" : "代理已清除，但连接失败：" + (error ?? "未知错误"), error: !ok);
-        }
-        else
-        {
-            SetStatus(ok ? "代理已保存并生效。" : "代理已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
-        }
+        SetStatus(ok ? "已保存并生效。" : "已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
     }
 
     private async void OnManageRefreshClick(object sender, RoutedEventArgs e)
@@ -2231,7 +2248,7 @@ public partial class CustomSourceDialog : Window
         var confirmed = ConfirmDialog.Ask(
             this,
             "删除自定义源",
-            $"删除自定义源「{_editing.Name}」？\n" +
+            $"删除自定义源「{CurrentSource()?.Name ?? _editing.Name}」？\n" +
             "将删除本机实例数据和资产文件。\n" +
             "直播页已有订阅不受影响。",
             "删除",

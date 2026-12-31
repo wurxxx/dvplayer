@@ -20,13 +20,13 @@ struct CustomSourceManageSheet: View {
     @State private var hasHttpSubscription = false
 
     @State private var currentName = ""
-    @State private var renaming = false
+    /// 已落盘的名称基准：保存按钮启停跟它比，保存成功后同步，不拿弹层打开时的旧快照。
+    @State private var savedName = ""
 
     /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
     @State private var proxyInput = ""
-    /// 已落盘的代理值：保存成功后同步，按钮启停跟它比，不拿弹层打开时的旧快照。
+    /// 已落盘的代理值：与 savedName 同口径的保存基准。
     @State private var savedProxy = ""
-    @State private var savingProxy = false
 
     @State private var settingsValues: [String: CustomJSONValue] = [:]
     @State private var allowHttpConfirmed = false
@@ -113,7 +113,7 @@ struct CustomSourceManageSheet: View {
                 content
             }
         } footer: {
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
                 if let busyLabel {
                     ProgressView().controlSize(.small)
@@ -121,6 +121,10 @@ struct CustomSourceManageSheet: View {
                         .font(.system(size: Tokens.caption))
                         .foregroundStyle(Theme.muted)
                 } else {
+                    // 源级字段（名称 / 代理）的唯一保存入口：一次写入全部，保存后重连生效。
+                    Button("保存") { saveAll() }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(!canSaveAll)
                     Button("关闭", action: onClose)
                         .buttonStyle(SecondaryButtonStyle())
                 }
@@ -191,16 +195,7 @@ struct CustomSourceManageSheet: View {
             CustomSectionHeader(
                 title: "显示名称",
                 detail: "只改本机服务器列表里的显示名；不改来源声明名称或私有资产。")
-            HStack(spacing: 8) {
-                InputField(placeholder: "名称", text: $currentName)
-                Button(renaming ? "保存中…" : "保存名称") {
-                    renameSource()
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(busyLabel != nil || renaming
-                          || currentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || currentName.trimmingCharacters(in: .whitespacesAndNewlines) == config.name)
-            }
+            InputField(placeholder: "名称", text: $currentName)
         }
     }
 
@@ -282,16 +277,7 @@ struct CustomSourceManageSheet: View {
             CustomSectionHeader(
                 title: "HTTP 代理（可选）",
                 detail: "这个源的接口、海报和播放请求都会走这个代理；留空表示直连。")
-            HStack(spacing: 8) {
-                InputField(placeholder: "http://127.0.0.1:7890", text: $proxyInput)
-                Button(savingProxy ? "保存中…" : "保存代理") {
-                    saveProxy()
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(busyLabel != nil || savingProxy
-                          || proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                             == savedProxy.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
+            InputField(placeholder: "http://127.0.0.1:7890", text: $proxyInput)
         }
     }
 
@@ -683,6 +669,7 @@ struct CustomSourceManageSheet: View {
         loading = true
         loadError = nil
         currentName = config.name
+        savedName = config.name
         proxyInput = config.proxy ?? ""
         savedProxy = config.proxy ?? ""
         let dir = dataDir
@@ -791,44 +778,57 @@ struct CustomSourceManageSheet: View {
         if busyLabel == nil { onClose() }
     }
 
-    private func renameSource() {
-        let trimmed = currentName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != config.name else { return }
-        var updated = config
-        updated.name = trimmed
-        renaming = true
-        errorMessage = nil
-        noticeMessage = nil
-        Task { @MainActor in
-            let ok = await state.saveSource(updated)
-            renaming = false
-            if ok {
-                currentName = trimmed
-                noticeMessage = "已更新显示名称"
-            } else {
-                errorMessage = "保存名称失败，请检查本机存储权限"
-            }
-        }
+    // MARK: 源级字段（名称 / 代理）统一保存
+
+    /// 去首尾空白后的名称草稿。
+    private var trimmedName: String {
+        currentName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 代理写进本机源配置（与其他源的代理设置同一存储），保存后整轮重连生效。
-    private func saveProxy() {
-        let trimmed = proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != savedProxy.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        var updated = config
-        updated.proxy = trimmed
-        savingProxy = true
+    /// 去首尾空白后的代理草稿。
+    private var trimmedProxy: String {
+        proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 保存按钮启停：不在忙、名称非空，且名称或代理至少一项与已保存基准不同
+    /// （两侧都按去空白口径比较：没动过输入框就不该启用保存）。
+    private var canSaveAll: Bool {
+        busyLabel == nil
+            && !trimmedName.isEmpty
+            && (trimmedName != savedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                || trimmedProxy != savedProxy.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 设置里的最新配置：弹层的 `config` 是打开时的快照，本会话保存过之后
+    /// 就以设置里的为准，避免拿旧快照整体覆盖别的改动。
+    private var latestConfig: SourceConfig {
+        state.settings.sources.first(where: { $0.id == config.id }) ?? config
+    }
+
+    /// 统一保存：显示名称与 HTTP 代理一次写入本机源配置（与其他源类型编辑
+    /// 弹层同形态：一个保存按钮保存全部源级字段），保存后整轮重连生效。
+    /// 基准始终是设置里的最新配置，名称与代理不再各拿旧快照互相覆盖。
+    private func saveAll() {
+        guard canSaveAll else { return }
+        let name = trimmedName
+        let proxy = trimmedProxy
+        busyLabel = "正在保存…"
         errorMessage = nil
         noticeMessage = nil
         Task { @MainActor in
+            defer { busyLabel = nil }
+            let latest = latestConfig
+            guard CustomSourceDraft.hasChanges(latest, name: name, proxy: proxy) else { return }
+            let updated = CustomSourceDraft.merged(latest, name: name, proxy: proxy)
             let ok = await state.saveSource(updated)
-            savingProxy = false
             if ok {
-                proxyInput = trimmed
-                savedProxy = trimmed
-                noticeMessage = trimmed.isEmpty ? "代理已清除，恢复直连" : "代理已保存"
+                currentName = name
+                savedName = name
+                proxyInput = proxy
+                savedProxy = proxy
+                noticeMessage = "已保存"
             } else {
-                errorMessage = "保存代理失败，请检查本机存储权限"
+                errorMessage = "保存失败，请检查本机存储权限后重试"
             }
         }
     }
@@ -1109,9 +1109,11 @@ struct CustomSourceManageSheet: View {
     }
 
     private func confirmDelete() {
+        // 删除提示用设置里的最新名称：本会话改过名时不拿弹层旧快照。
+        let displayName = latestConfig.name
         state.askConfirm(
             title: "删除自定义源",
-            message: "删除「\(config.name)」？\n将从本机清除该来源的私有文件、实例设置、观看记录与收藏；已导入 IPTV 的直播订阅会保留。",
+            message: "删除「\(displayName)」？\n将从本机清除该来源的私有文件、实例设置、观看记录与收藏；已导入 IPTV 的直播订阅会保留。",
             confirmTitle: "删除"
         ) {
             Task { @MainActor in
@@ -1119,8 +1121,28 @@ struct CustomSourceManageSheet: View {
                 defer { busyLabel = nil }
                 await state.removeSource(config.id)
                 onClose()
-                state.showToast("已删除「\(config.name)」")
+                state.showToast("已删除「\(displayName)」")
             }
         }
+    }
+}
+
+/// 自定义源管理页的保存草稿合并：显示名称与 HTTP 代理一次写进最新保存的源配置。
+/// 基准永远是设置里的最新配置——表单字段不再各拿弹层打开时的旧快照整体覆盖，
+/// 保存一个字段不会把另一个字段（或别处保存的改动）冲回去。
+enum CustomSourceDraft {
+    static func merged(_ latest: SourceConfig, name: String, proxy: String) -> SourceConfig {
+        var updated = latest
+        updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.proxy = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        return updated
+    }
+
+    /// 草稿与最新配置之间是否有差异（名称 / 代理忽略首尾空白；代理 nil 与空串等价）。
+    static func hasChanges(_ latest: SourceConfig, name: String, proxy: String) -> Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedProxy = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedProxy = (latest.proxy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedName != latest.name || trimmedProxy != savedProxy
     }
 }

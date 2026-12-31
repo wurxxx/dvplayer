@@ -191,6 +191,15 @@
             <StackPanel x:Name="ManagePanel" Visibility="Collapsed">
               <StackPanel x:Name="ManageInfoHost" />
 
+              <StackPanel x:Name="ManageNamePanel" Margin="0,16,0,0">
+                <TextBlock Text="显示名称" FontSize="{StaticResource TokenTypeCard}"
+                           FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                <TextBlock Text="只改本机服务器列表里的显示名；不改来源声明名称或私有资产。"
+                           Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                <TextBox x:Name="ManageNameBox" Style="{StaticResource InputForm}" Margin="0,8,0,0"
+                         controls:InputHint.Text="名称" />
+              </StackPanel>
+
               <StackPanel x:Name="ManageSettingsPanel" Visibility="Collapsed" Margin="0,16,0,0">
                 <TextBlock Text="来源设置" FontSize="{StaticResource TokenTypeCard}"
                            FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
@@ -231,18 +240,9 @@
                            FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
                 <TextBlock Text="这个源的接口、海报和播放请求都会走这个代理；留空表示直连。"
                            Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                <Grid Margin="0,8,0,0">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <TextBox x:Name="ManageProxyBox" Style="{StaticResource InputForm}"
-                           controls:InputHint.Text="http://127.0.0.1:7890，留空表示直连"
-                           ToolTip="例如 http://127.0.0.1:7890；只写 127.0.0.1:7890 也可以。留空表示直连。" />
-                  <Button Grid.Column="1" x:Name="ManageSaveProxyButton" Content="保存代理"
-                          Style="{StaticResource GhostButton}" Margin="8,0,0,0"
-                          Click="OnManageSaveProxyClick" />
-                </Grid>
+                <TextBox x:Name="ManageProxyBox" Style="{StaticResource InputForm}" Margin="0,8,0,0"
+                         controls:InputHint.Text="http://127.0.0.1:7890，留空表示直连"
+                         ToolTip="例如 http://127.0.0.1:7890；只写 127.0.0.1:7890 也可以。留空表示直连。" />
               </StackPanel>
 
               <StackPanel x:Name="ManageActionsPanel" Margin="0,16,0,0">
@@ -288,6 +288,8 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="FooterCloseButton" Content="取消" Style="{StaticResource GhostButton}"
                     Click="OnCloseClick" />
+            <Button x:Name="ManageSaveButton" Content="保存" Style="{StaticResource AccentButton}"
+                    Margin="8,0,0,0" Visibility="Collapsed" Click="OnManageSaveClick" />
             <Button x:Name="ConfirmButton" Content="确认导入" Style="{StaticResource AccentButton}"
                     Margin="8,0,0,0" Visibility="Collapsed" Click="OnConfirmClick" />
           </StackPanel>
