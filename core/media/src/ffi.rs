@@ -1478,6 +1478,34 @@ pub extern "C" fn dv_hub_media_bundle(
     })
 }
 
+/// 播放页一次取全：媒体信息 + 播放源（续播点）。
+///
+/// 与 `dv_hub_media_bundle` 同一份响应，但播放源套用统一观看记录的续播点
+/// （与 `dv_hub_play_source` 同口径），移动端播放页用它可以少发一轮请求。
+#[no_mangle]
+pub extern "C" fn dv_hub_play_bundle(
+    handle: *const HubHandle,
+    item_id: *const c_char,
+) -> *mut c_char {
+    guard("dv_hub_play_bundle", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<MediaBundle>(Err(MediaError::Other("null handle".into())));
+        };
+        let Some(id) = read_cstr(item_id) else {
+            return reply::<MediaBundle>(Err(MediaError::Other("null item id".into())));
+        };
+        let _gate = h.queries.enter();
+        let hub = h.snapshot();
+        let mut bundle = hub.media_bundle(&id);
+        if let Ok(bundle) = bundle.as_mut() {
+            if let Some(source) = bundle.play.as_mut() {
+                h.apply_watch_resume(&id, source);
+            }
+        }
+        reply(bundle)
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn dv_hub_play_source(
     handle: *const HubHandle,

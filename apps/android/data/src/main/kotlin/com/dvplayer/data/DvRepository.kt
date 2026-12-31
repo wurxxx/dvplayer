@@ -17,6 +17,7 @@ import com.dvplayer.core.ItemSource
 import com.dvplayer.core.DiscoveryResult
 import com.dvplayer.core.ListQuery
 import com.dvplayer.core.LiveProgramme
+import com.dvplayer.core.MediaBundle
 import com.dvplayer.core.MediaDetail
 import com.dvplayer.core.MediaHub
 import com.dvplayer.core.MediaInfo
@@ -1412,6 +1413,15 @@ open class DvRepository(
     open suspend fun playSource(itemId: String): PlaySource = withContext(Dispatchers.IO) {
         val h = ensureHub() ?: throw CoreException("核心未加载")
         h.playSource(itemId)
+    }
+
+    /**
+     * 播放页一次取全：媒体信息 + 播放源（与 [playSource] 同口径，续播点已合并
+     * 统一观看记录）。Emby / Jellyfin 等源共用一轮响应，起播少发请求。
+     */
+    open suspend fun mediaBundle(itemId: String): MediaBundle = withContext(Dispatchers.IO) {
+        val h = ensureHub() ?: throw CoreException("核心未加载")
+        h.mediaBundle(itemId)
     }
 
     /**

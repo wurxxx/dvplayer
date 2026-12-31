@@ -362,8 +362,10 @@ HTTP 状态码；登录请求被反代重定向（http → https）时还会追�
   拒绝连接 / 不可达的线路很快失败；能建连但服务端不回包的线路仍按 30 秒
   总超时算。
 - **详情页一次取全**：`MediaCore.MediaBundle` 一次拿媒体信息 + 播放源（核心
-  `dv_hub_media_bundle`），飞牛共用 `/play/info` + `/stream`；Emby / Jellyfin
-  仍是两次取数（`item` + `PlaybackInfo`），但在核心内并行发。轨道清单在核心缓存
+  `dv_hub_media_bundle`），飞牛共用 `/play/info` + `/stream`（`/stream` 按
+  media_guid 缓存 30 分钟，重播只再取 `/play/info`）；Emby / Jellyfin
+  详情请求已带 `Fields=MediaSources`，直接复用条目里的版本信息跳过 `PlaybackInfo`，
+  服务端没给时仍回退原 POST。轨道清单在核心缓存
   30 分钟，重进详情只取续播点；播放回写后核心会清掉详情缓存，看完一集回详情
   「继续观看」不会还指着上一集。
 - **海报按显示尺寸取**：`PosterLoader.LoadAsync(path, width)` 把宽度传给

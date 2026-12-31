@@ -1490,6 +1490,9 @@ impl MediaSource for LocalSource {
                 tmdb_id: film.meta.tmdb_id.clone(),
                 imdb_id: film.meta.imdb_id.clone(),
                 genres: film.meta.genres.clone(),
+                series_id: None,
+                series_name: None,
+                season_name: None,
             });
         }
 
@@ -1557,6 +1560,9 @@ impl MediaSource for LocalSource {
                 } else {
                     episode.meta.genres.clone()
                 },
+                series_id: None,
+                series_name: None,
+                season_name: None,
             });
         }
 
@@ -1607,6 +1613,9 @@ impl MediaSource for LocalSource {
                 tmdb_id: show.meta.tmdb_id.clone(),
                 imdb_id: show.meta.imdb_id.clone(),
                 genres: show.meta.genres.clone(),
+                series_id: None,
+                series_name: None,
+                season_name: None,
             });
         }
 
@@ -1654,6 +1663,9 @@ impl MediaSource for LocalSource {
                 tmdb_id: show.meta.tmdb_id.clone(),
                 imdb_id: show.meta.imdb_id.clone(),
                 genres: show.meta.genres.clone(),
+                series_id: None,
+                series_name: None,
+                season_name: None,
             });
         }
 

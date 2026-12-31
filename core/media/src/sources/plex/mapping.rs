@@ -176,7 +176,8 @@ impl MediaSource for PlexSource {
             play_item_id:playable.then(|| id.to_owned()), single_child_id:None,
             parent_id:identifier(&item["parentRatingKey"]), is_favorite:None,
             is_watched:number(&item["viewCount"]).map(|count| count > 0),
-            tmdb_id:guid(item,"tmdb://"), imdb_id:guid(item,"imdb://"), genres:genre_names(item) })
+            tmdb_id:guid(item,"tmdb://"), imdb_id:guid(item,"imdb://"), genres:genre_names(item),
+            series_id:None, series_name:None, season_name:None })
     }
 
     fn people(&self, id: &str) -> Result<Vec<Person>> {

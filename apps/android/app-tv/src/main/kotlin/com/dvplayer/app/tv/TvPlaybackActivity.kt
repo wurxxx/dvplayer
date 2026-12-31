@@ -82,6 +82,7 @@ import com.dvplayer.ui.tv.TvPlaybackUi
 import com.dvplayer.ui.tv.TvSeason
 import com.dvplayer.ui.tv.TvSpec
 import com.dvplayer.ui.tv.TvTrackPanelKind
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -1761,21 +1762,53 @@ private suspend fun load(
 
         val sourceId = itemId.substringBefore(':', "")
         coroutineScope {
+            // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
+            // （同手机 / 桌面端）。取走即删；没命中就照常解析。
+            val cachedPlay = NextEpisodePrefetch.take(itemId)
+            // 没命中预取时一次取全（媒体信息 + 播放源）：Emby / Jellyfin /
+            // 飞牛在核心里共用一轮响应，起播少发请求。
+            val bundleDeferred = if (cachedPlay == null) {
+                async {
+                    timed {
+                        runCatchingNoCancellation { repo.mediaBundle(itemId) }.getOrNull()
+                    }
+                }
+            } else {
+                null
+            }
             val playDeferred = async {
-                // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
-                // （同手机 / 桌面端）。取走即删；没命中就照常解析。
-                val cached = NextEpisodePrefetch.take(itemId)
-                if (cached != null) {
+                if (cachedPlay != null) {
                     Log.i("DvTvPlayback", "[Prefetch] 用缓存 $itemId")
-                    Timed(cached, 0)
+                    Timed(cachedPlay, 0)
                 } else {
-                    timed { repo.playSource(itemId) }
+                    val bt = bundleDeferred!!.await()
+                    val play = bt.value?.play
+                    if (play != null) {
+                        Timed(play, bt.ms)
+                    } else {
+                        // bundle 没取到播放源（失败 / 网盘源不预取直链）：照原路调用拿真实错误或直链。
+                        timed { repo.playSource(itemId) }
+                    }
                 }
             }
             val detailDeferred = async {
                 timed { runCatchingNoCancellation { repo.detail(itemId) }.getOrNull() }
             }
-            val infoDeferred = async { timed { repo.mediaInfo(itemId) } }
+            val infoDeferred = async {
+                if (bundleDeferred != null) {
+                    val bt = bundleDeferred.await()
+                    val info = bt.value?.info
+                    if (info == null) {
+                        // bundle 失败 / 旧核心 / 网盘源无媒体信息：回退原来的
+                        // mediaInfo 路径，别因为合并取数丢掉轨道与 DV 信息。
+                        timed { repo.mediaInfo(itemId) }
+                    } else {
+                        Timed(info, bt.ms)
+                    }
+                } else {
+                    timed { repo.mediaInfo(itemId) }
+                }
+            }
             val episodesDeferred = async {
                 val detail = detailDeferred.await().value
                 // 选集：和起播同一次 load 里拿，失败不挡播放（抽屉只是没得选）。
@@ -1785,12 +1818,12 @@ private suspend fun load(
                         .getOrDefault(EpisodeBox())
                 }
             }
+            // 选集抽屉的播放记录：和选集链并行（以前串在选集后面，每集起播多等
+            // 一整次 records 往返）；电影 / 视频 / 直播不发请求。
             val recordsDeferred = async {
-                val episodeBox = episodesDeferred.await().value
-                // 选集抽屉的播放记录：和手机端选集面板、观看页继续观看同源
-                // （核心 records()）；有集才拉，失败当没有记录（抽屉只是不显示
-                // 进度，不挡播放）。
-                if (episodeBox.episodes.isEmpty()) {
+                val detail = detailDeferred.await().value
+                val kind = detail?.kind.orEmpty()
+                if (detail == null || kind == "movie" || kind == "video" || kind == "channel") {
                     Timed(emptyList(), 0L)
                 } else {
                     timed { runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList()) }
@@ -2062,37 +2095,73 @@ private suspend fun loadEpisodes(repo: DvRepository, detail: MediaDetail?): Epis
     }
     val seriesId = when (kind) {
         "series" -> detail?.id
-        "season", "episode" -> {
+        // 季详情本身就是季条目：父级 id 就是所属剧集，不用再查一次季详情。
+        "season" -> detail?.parentId
+        // Emby / Jellyfin 单集详情自带 SeriesId，省掉季详情探测。
+        "episode" -> detail?.seriesId?.takeIf { it.isNotBlank() } ?: run {
             val container = seasonId ?: return EpisodeBox()
             runCatchingNoCancellation { repo.detail(container).parentId }.getOrNull()
         }
         else -> null
     }
-    // 剧名：季容器再上溯一级到整部剧（顶栏「剧名  SxxExx」用）。
-    // 上溯不到（单层目录等）为 null，顶栏标题再退观看记录 seriesTitle / 原标题链。
-    val seriesTitle = if (seriesId != null && kind != "series") {
-        runCatchingNoCancellation { repo.detail(seriesId).title }.getOrNull()
-    } else {
-        null
-    }
     if (seriesId != null) {
-        // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页。
-        val seasons = runCatchingNoCancellation { repo.childrenAll(seriesId, pageSize = 200) }
-            .getOrDefault(emptyList())
-            .filter { it.kind == "season" }
-        if (seasons.isNotEmpty()) {
-            val idx = seasons.indexOfFirst { it.id == seasonId }.takeIf { it >= 0 } ?: 0
-            // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
-            val eps = runCatchingNoCancellation { repo.childrenAll(seasons[idx].id) }
-                .getOrDefault(emptyList())
-            return EpisodeBox(seasons, eps, idx, seriesTitle)
+        // 剧名、季列表、当前季集列表互不依赖：一起发出去，串行会把三轮请求叠起来。
+        return coroutineScope {
+            val seasonsDeferred = async {
+                // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页。
+                runCatchingNoCancellation { repo.childrenAll(seriesId, pageSize = 200) }
+                    .getOrDefault(emptyList())
+                    .filter { it.kind == "season" }
+            }
+            // 当前季的集列表：单集 / 季详情已经知道当前季 id，直接并行取，
+            // 不必等季列表回来再按 seasons[idx] 串行发一次（以前每集多等一轮）。
+            val directEpisodesDeferred: Deferred<List<MediaItem>>? = if (
+                (kind == "episode" || kind == "season") && seasonId != null
+            ) {
+                async {
+                    runCatchingNoCancellation { repo.childrenAll(seasonId) }
+                        .getOrDefault(emptyList())
+                }
+            } else {
+                null
+            }
+            // 剧名：季容器再上溯一级到整部剧（顶栏「剧名  SxxExx」用）。
+            // Emby / Jellyfin 详情自带 SeriesName 时不用再查一次。
+            // 上溯不到（单层目录等）为 null，顶栏标题再退观看记录 seriesTitle / 原标题链。
+            val directTitle = if (kind != "series") detail?.seriesName?.takeIf { it.isNotBlank() } else null
+            val seriesTitleDeferred: Deferred<String?>? = if (kind != "series" && directTitle == null) {
+                async {
+                    runCatchingNoCancellation { repo.detail(seriesId).title }.getOrNull()
+                }
+            } else {
+                null
+            }
+            val seasons = seasonsDeferred.await()
+            val seriesTitle = directTitle ?: seriesTitleDeferred?.await()
+            if (seasons.isNotEmpty()) {
+                val idx = seasons.indexOfFirst { it.id == seasonId }.takeIf { it >= 0 } ?: 0
+                // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
+                val eps = directEpisodesDeferred?.await()
+                    ?: runCatchingNoCancellation { repo.childrenAll(seasons[idx].id) }
+                        .getOrDefault(emptyList())
+                return@coroutineScope EpisodeBox(seasons, eps, idx, seriesTitle)
+            }
+            // 没有季列表（单层目录等）：继续用当前容器取集。
+            val fallbackContainer = seasonId ?: detail?.singleChildId ?: detail?.id
+            val eps = directEpisodesDeferred?.await() ?: if (fallbackContainer == null) {
+                emptyList()
+            } else {
+                runCatchingNoCancellation { repo.childrenAll(fallbackContainer) }
+                    .getOrDefault(emptyList())
+            }
+            EpisodeBox(episodes = eps, seriesTitle = seriesTitle)
         }
     }
     val containerId = seasonId ?: detail?.singleChildId ?: detail?.id ?: return EpisodeBox()
     // 分批取全（合并按 Id 去重）：单层目录可能超一页，以前一次取 500 会截断丢集。
     val eps = runCatchingNoCancellation { repo.childrenAll(containerId) }
         .getOrDefault(emptyList())
-    return EpisodeBox(episodes = eps, seriesTitle = seriesTitle)
+    return EpisodeBox(episodes = eps, seriesTitle = null)
 }
 
 /**

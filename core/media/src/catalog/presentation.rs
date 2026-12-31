@@ -510,6 +510,9 @@ impl Catalog {
             tmdb_id: tmdb.map(|id| id.to_string()),
             imdb_id: None,
             genres: meta.genres.clone(),
+            series_id: None,
+            series_name: None,
+            season_name: None,
         }
     }
 

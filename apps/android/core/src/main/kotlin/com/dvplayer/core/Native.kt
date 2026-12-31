@@ -184,6 +184,8 @@ object Native {
     external fun hubPersonWorks(handle: Long, personId: String): String
     external fun hubPeople(handle: Long, itemId: String): String
     external fun hubMediaInfo(handle: Long, itemId: String): String
+    /// 播放页一次取全：媒体信息 + 播放源（续播点已合并统一观看记录）。
+    external fun hubMediaBundle(handle: Long, itemId: String): String
     external fun hubPlaySource(handle: Long, itemId: String): String
     external fun hubReportProgress(
         handle: Long,

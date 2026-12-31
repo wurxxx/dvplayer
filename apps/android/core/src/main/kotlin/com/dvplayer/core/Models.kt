@@ -538,6 +538,10 @@ data class MediaDetail(
     /** Per-item 风格标签：服务器给了就提取，源没有数据时为空。 */
     val genres: List<String> = emptyList(),
     val nextItemId: String? = null,
+    /** 单集所属剧集 id / 剧名 / 季名（Emby/Jellyfin 详情自带）。 */
+    val seriesId: String? = null,
+    val seriesName: String? = null,
+    val seasonName: String? = null,
 )
 
 @Serializable
@@ -550,6 +554,13 @@ data class Person(
     val role: String? = null,
     val job: String? = null,
     val imagePath: String? = null,
+)
+
+/** 播放页一次取全的两份可选数据：媒体信息 + 播放源。 */
+@Serializable
+data class MediaBundle(
+    val info: MediaInfo? = null,
+    val play: PlaySource? = null,
 )
 
 @Serializable

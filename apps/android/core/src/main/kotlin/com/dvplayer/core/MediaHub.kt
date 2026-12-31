@@ -418,6 +418,9 @@ class MediaHub private constructor(private var handle: Long) : Closeable {
 
     fun mediaInfo(itemId: String): MediaInfo = decodeEnvelope(Native.hubMediaInfo(raw(), itemId))
 
+    /** 播放页一次取全：媒体信息 + 播放源（续播点已合并统一观看记录）。 */
+    fun mediaBundle(itemId: String): MediaBundle = decodeEnvelope(Native.hubMediaBundle(raw(), itemId))
+
     // —— 播放 ——
 
     fun playSource(itemId: String): PlaySource = decodeEnvelope(Native.hubPlaySource(raw(), itemId))

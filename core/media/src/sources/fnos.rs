@@ -24,6 +24,11 @@ const SIGN_API_KEY: &str = "16CCEB3D-AB42-077D-36A1-F355324E4237";
 
 /// 「不是季」guid 缓存的容量上限：只用于省掉重复探测，到上限整体清空。
 const NOT_A_SEASON_CACHE_MAX: usize = 256;
+/// 季 guid → 剧集 guid 缓存的容量上限：层级关系不变，会话内一直有效。
+const SEASON_SERIES_CACHE_MAX: usize = 256;
+/// `/stream` 的轨道/片长/DV 信息按 media_guid 缓存；文件探测结果不会变，
+/// 重播 / 切回 / 详情页重开时不必再等一次 `/stream`。
+const STREAM_CACHE_MAX: usize = 64;
 
 fn md5_hex(value: &str) -> String {
     let mut hasher = Md5::new();
@@ -127,6 +132,13 @@ pub struct FnOsSource {
     /// 两条并发进来时只让一条真的打服务器。
     play_cache: Mutex<PlayCache>,
     play_idle: Condvar,
+    /// media_guid → (`/stream` 应答, 缓存时间)。`/stream` 只描述文件本身
+    /// （轨道 / 片长 / DV profile），与续播点无关，可以跨播放长期复用；
+    /// `/play/info` 仍按短缓存取，保证 `ts` 是新的。
+    stream_cache: Mutex<HashMap<String, (Instant, serde_json::Value)>>,
+    /// 季 guid → 剧集 guid。飞牛记录接口只给季，补剧集 id 要逐季查
+    /// `/item/<季>`；层级不会变，查过一次就记住，之后不再重复打服务器。
+    season_series: Mutex<HashMap<String, String>>,
     /// `/tag/genres` 的 id→名字表缓存：item 详情的 genres 若给 TMDB genre id，
     /// 映射成名字要用它；首次用到时拉一次，之后直接命中。
     genre_names: Mutex<Option<HashMap<i64, String>>>,
@@ -148,6 +160,8 @@ struct PlayCache {
 /// 同一部片的播放数据 10 秒内有效：详情页两次调用 + 起播都够用，
 /// 又不会把「刚改过音轨」这种状态一直锁住。
 const PLAY_CACHE_TTL: Duration = Duration::from_secs(10);
+/// `/stream` 的轨道信息按 media_guid 缓存 30 分钟：文件不变，轨道不变。
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 
 impl FnOsSource {
     pub fn new(
@@ -168,6 +182,8 @@ impl FnOsSource {
             media_cache: Mutex::new(HashMap::new()),
             play_cache: Mutex::new(PlayCache::default()),
             play_idle: Condvar::new(),
+            stream_cache: Mutex::new(HashMap::new()),
+            season_series: Mutex::new(HashMap::new()),
             genre_names: Mutex::new(None),
             not_a_season: Mutex::new(HashSet::new()),
             http: super::authenticated_http_client(&proxy),
@@ -617,51 +633,65 @@ impl FnOsSource {
 
         // 飞牛只有 `parent_guid`（季 id）。按季去重查一次 `/item/<季>` 拿它的
         // `parent_guid`（= 剧集 id）。查询失败就留空，两端还有上溯兜底。
-        // 以前逐季串行问，记录一多（不同季几个）首屏「继续观看」就要叠好几轮
-        // RTT；这里最多 4 路并发（与 hub 逐源收集同口径，避免一窝蜂打服务器）。
+        // 层级关系不会变：查过的季→剧缓存起来，下次起播 / 回首页不再重复问；
+        // 新季最多 4 路并发（与 hub 逐源收集同口径，避免一窝蜂打服务器）。
         let mut seen_seasons: HashSet<String> = HashSet::new();
         let seasons: Vec<String> = list
             .iter()
             .filter_map(|d| d.parent_guid.clone().filter(|s| !s.is_empty()))
             .filter(|season| seen_seasons.insert(season.clone()))
             .collect();
-        let gate = crate::ffi::Gate::new(4);
-        let fetched: Vec<(String, Option<String>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = seasons
-                .iter()
-                .map(|season| {
-                    let gate = &gate;
-                    scope.spawn(move || {
-                        let _permit = gate.enter();
-                        let path = format!("/item/{season}");
-                        let series = self
-                            .send::<serde_json::Value>(
-                                Method::GET,
-                                &path,
-                                &BTreeMap::new(),
-                                None,
-                            )
-                            .ok()
-                            .and_then(|env| {
-                                env.data
-                                    .as_ref()
-                                    .and_then(|d| d.get("parent_guid"))
-                                    .and_then(|v| v.as_str())
-                                    .filter(|s| !s.is_empty() && *s != season)
-                                    .map(str::to_string)
-                            });
-                        (season.clone(), series)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .filter_map(|handle| handle.join().ok())
-                .collect()
-        });
         let mut season_to_series: HashMap<String, String> = HashMap::new();
+        let mut missing_seasons: Vec<String> = Vec::new();
+        for season in seasons {
+            match self.cached_series_for_season(&season) {
+                Some(series) => {
+                    season_to_series.insert(season, series);
+                }
+                None => missing_seasons.push(season),
+            }
+        }
+        let gate = crate::ffi::Gate::new(4);
+        let fetched: Vec<(String, Option<String>)> = if missing_seasons.is_empty() {
+            Vec::new()
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = missing_seasons
+                    .iter()
+                    .map(|season| {
+                        let gate = &gate;
+                        scope.spawn(move || {
+                            let _permit = gate.enter();
+                            let path = format!("/item/{season}");
+                            let series = self
+                                .send::<serde_json::Value>(
+                                    Method::GET,
+                                    &path,
+                                    &BTreeMap::new(),
+                                    None,
+                                )
+                                .ok()
+                                .and_then(|env| {
+                                    env.data
+                                        .as_ref()
+                                        .and_then(|d| d.get("parent_guid"))
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty() && *s != season)
+                                        .map(str::to_string)
+                                });
+                            (season.clone(), series)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|handle| handle.join().ok())
+                    .collect()
+            })
+        };
         for (season, series) in fetched {
             if let Some(series) = series {
+                self.remember_season_series(&season, &series);
                 season_to_series.insert(season, series);
             }
         }
@@ -825,9 +855,10 @@ impl FnOsSource {
         duration > 0 && position * 10 >= duration * 9
     }
 
-    /// 丢掉某一部片的 `/play/info` + `/stream` 短缓存。
+    /// 丢掉某一部片的 `/play/info` 短缓存。
     ///
     /// 只在缓存正好是这一部片时才清：别的片的缓存跟这次回写无关。
+    /// `/stream` 的轨道缓存不受影响：进度变了，文件轨道没变。
     fn invalidate_play_cache(&self, item_id: &str) {
         let mut cache = self
             .play_cache
@@ -836,6 +867,57 @@ impl FnOsSource {
         if cache.item == item_id {
             *cache = PlayCache::default();
         }
+    }
+
+    fn cached_stream(&self, media_guid: &str) -> Option<serde_json::Value> {
+        let mut cache = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fresh = cache
+            .get(media_guid)
+            .filter(|(at, _)| at.elapsed() < STREAM_CACHE_TTL)
+            .map(|(_, value)| value.clone());
+        if fresh.is_none() {
+            cache.remove(media_guid);
+        }
+        fresh
+    }
+
+    fn remember_stream(&self, media_guid: &str, stream: &serde_json::Value) {
+        if media_guid.is_empty() || stream.is_null() {
+            return;
+        }
+        let mut cache = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= STREAM_CACHE_MAX && !cache.contains_key(media_guid) {
+            cache.clear();
+        }
+        cache.insert(media_guid.to_string(), (Instant::now(), stream.clone()));
+    }
+
+    fn remember_season_series(&self, season: &str, series: &str) {
+        if season.is_empty() || series.is_empty() || season == series {
+            return;
+        }
+        let mut cache = self
+            .season_series
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= SEASON_SERIES_CACHE_MAX && !cache.contains_key(season) {
+            cache.clear();
+        }
+        cache.insert(season.to_string(), series.to_string());
+    }
+
+    fn cached_series_for_season(&self, season: &str) -> Option<String> {
+        self.season_series
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(season)
+            .cloned()
     }
 
     /// 拿条目对应的 media_guid：先用 `play_source` 记下的缓存，
@@ -1043,13 +1125,36 @@ impl FnOsSource {
             .filter(|v| *v > 0)
             .or_else(|| parse_episode_count(&title));
 
+        let item_type = d.item_type.as_deref().unwrap_or("");
+        let season_guid = d
+            .guid
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(item_id);
+        let parent_guid = empty_to_none(d.parent_guid.unwrap_or_default());
+        // 季详情自带所属剧集 id：顺手记下季→剧，播放记录补全剧集 id 时不用再查。
+        if item_type == "Season" {
+            if let Some(series) = parent_guid.as_deref() {
+                self.remember_season_series(season_guid, series);
+            }
+        }
+        let series_id = if item_type == "Season" {
+            parent_guid.clone()
+        } else {
+            None
+        };
+        let season_name = if item_type == "Season" {
+            empty_to_none(title.clone())
+        } else {
+            None
+        };
         Ok(MediaDetail {
             id: d
                 .guid
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| item_id.to_string()),
             title,
-            kind: MediaKind::from_raw(d.item_type.as_deref().unwrap_or("")),
+            kind: MediaKind::from_raw(item_type),
             season_number: d.season_number.filter(|v| *v > 0),
             episode_number: d.episode_number.filter(|v| *v > 0),
             original_title: empty_to_none(d.original_title.unwrap_or_default()),
@@ -1088,12 +1193,15 @@ impl FnOsSource {
             next_item_id: None,
             play_item_id: empty_to_none(d.play_item_guid.unwrap_or_default()),
             single_child_id: empty_to_none(d.single_child_guid.unwrap_or_default()),
-            parent_id: empty_to_none(d.parent_guid.unwrap_or_default()),
+            parent_id: parent_guid,
             is_favorite: d.is_favorite.map(|v| v > 0),
             is_watched: d.is_watched.map(|v| v > 0),
             tmdb_id: d.trim_id.as_deref().and_then(tmdb_from_trim),
             imdb_id: d.imdb_id.and_then(|s| empty_to_none(s.trim().to_string())),
             genres: self.detail_genres(d.genres.as_ref()),
+            series_id,
+            series_name: None,
+            season_name,
         })
     }
 
@@ -1186,21 +1294,32 @@ impl FnOsSource {
         }
 
         // 只有带文件才需要 /stream；失败时退回 play/info 里的信息。
-        let stream_body = compact_json(&serde_json::json!({
-            "media_guid": media_guid,
-            "ip": "00000000-0000-4000-8000-000000000000",
-            "header": { "User-Agent": ["DVPlayer"] }
-        }))?;
-        let stream = self
-            .send::<serde_json::Value>(
-                Method::POST,
-                "/stream",
-                &BTreeMap::new(),
-                Some(&stream_body),
-            )
-            .ok()
-            .and_then(|e| e.data)
-            .unwrap_or(serde_json::Value::Null);
+        // 同一 media_guid 的 /stream 结果长期缓存：重播 / 切回时只剩一次
+        // /play/info（续播点）请求，不必再等一轮 /stream。
+        let stream = match self.cached_stream(&media_guid) {
+            Some(stream) => stream,
+            None => {
+                let stream_body = compact_json(&serde_json::json!({
+                    "media_guid": media_guid,
+                    "ip": "00000000-0000-4000-8000-000000000000",
+                    "header": { "User-Agent": ["DVPlayer"] }
+                }))?;
+                let fetched = self
+                    .send::<serde_json::Value>(
+                        Method::POST,
+                        "/stream",
+                        &BTreeMap::new(),
+                        Some(&stream_body),
+                    )
+                    .ok()
+                    .and_then(|e| e.data)
+                    .unwrap_or(serde_json::Value::Null);
+                if !fetched.is_null() {
+                    self.remember_stream(&media_guid, &fetched);
+                }
+                fetched
+            }
+        };
 
         Ok((info, stream))
     }
@@ -2337,6 +2456,154 @@ mod tests {
         let cache = source.play_cache.lock().unwrap();
         assert_eq!(cache.item, "ep2");
         assert!(cache.ready);
+    }
+
+    /// 重播 / 切回同一部片：`/play/info` 要重新取（续播点 ts 会变），但
+    /// `/stream` 的轨道 / DV / 片长不变，直接命中 media_guid 缓存。
+    #[test]
+    fn stream_cache_is_reused_when_only_play_info_is_refetched() {
+        let info = |ts: i64| {
+            serde_json::json!({
+                "code": 0,
+                "msg": null,
+                "data": {
+                    "media_guid": "m1",
+                    "ts": ts,
+                    "item": { "title": "片", "duration": 100 }
+                }
+            })
+            .to_string()
+        };
+        let stream = serde_json::json!({
+            "code": 0,
+            "msg": null,
+            "data": {
+                "video_stream": {
+                    "codec_name": "hevc",
+                    "resolution_type": "4k",
+                    "color_range_type": "HDR10",
+                    "dv_profile": 8,
+                    "duration": 100
+                },
+                "audio_streams": [{
+                    "guid": "a1",
+                    "language": "zh",
+                    "codec_name": "aac",
+                    "profile": "LC",
+                    "channels": 2,
+                    "is_default": 1
+                }],
+                "subtitle_streams": []
+            }
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![
+            ("200 OK", info(10)),
+            ("200 OK", stream),
+            ("200 OK", info(42)),
+        ]);
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.auth.set("test-token".into());
+
+        let first = src.play_source("ep1").unwrap();
+        assert_eq!(first.position_seconds, 10);
+        assert_eq!(first.dv_profile, Some(8));
+        assert_eq!(first.audio_streams.len(), 1);
+
+        src.invalidate_play_cache("ep1");
+        let second = src.play_source("ep1").unwrap();
+        assert_eq!(second.position_seconds, 42, "续播点必须取新的 play/info");
+        assert_eq!(second.dv_profile, Some(8), "轨道 / DV 信息来自缓存");
+        assert_eq!(second.audio_streams.len(), 1);
+
+        let requests = wait_requests(rx);
+        assert_eq!(requests.len(), 3, "第二次只发 /play/info，不再发 /stream");
+        assert!(requests[0].starts_with("POST /v/api/v1/play/info "));
+        assert!(requests[1].starts_with("POST /v/api/v1/stream "));
+        assert!(requests[2].starts_with("POST /v/api/v1/play/info "));
+    }
+
+    /// 播放记录补剧集 id 要逐季查 `/item/<季>`；查过一次后缓存命中，
+    /// 再次拉记录只发 `/play/list`。
+    #[test]
+    fn records_caches_season_to_series_mapping() {
+        let play_list = serde_json::json!({
+            "code": 0,
+            "msg": null,
+            "data": [{
+                "guid": "ep1",
+                "title": "第 1 集",
+                "type": "Episode",
+                "parent_guid": "season-1",
+                "ts": 30,
+                "duration": 100
+            }]
+        })
+        .to_string();
+        let season = serde_json::json!({
+            "code": 0,
+            "msg": null,
+            "data": {
+                "guid": "season-1",
+                "title": "第 1 季",
+                "type": "Season",
+                "parent_guid": "series-1"
+            }
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![
+            ("200 OK", play_list.clone()),
+            ("200 OK", season),
+            ("200 OK", play_list),
+        ]);
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.auth.set("test-token".into());
+
+        let first = src.records().unwrap();
+        assert_eq!(first[0].series_id.as_deref(), Some("series-1"));
+        let second = src.records().unwrap();
+        assert_eq!(second[0].series_id.as_deref(), Some("series-1"));
+
+        let requests = wait_requests(rx);
+        assert_eq!(requests.len(), 3, "第二次记录只发 /play/list");
+        assert!(requests[0].starts_with("GET /v/api/v1/play/list "));
+        assert!(requests[1].starts_with("GET /v/api/v1/item/season-1 "));
+        assert!(requests[2].starts_with("GET /v/api/v1/play/list "));
+    }
+
+    /// 季详情自带 parent_guid：顺手记下季→剧，也把 series_id / season_name
+    /// 填进 MediaDetail，后续记录补全不用再查一次。
+    #[test]
+    fn season_detail_remembers_its_series_and_fills_hierarchy_fields() {
+        let season = serde_json::json!({
+            "code": 0,
+            "msg": null,
+            "data": {
+                "guid": "season-1",
+                "title": "第 1 季",
+                "type": "Season",
+                "parent_guid": "series-1"
+            }
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![("200 OK", season)]);
+        let mut src = source();
+        src.base = format!("http://{address}");
+        src.auth.set("test-token".into());
+
+        let detail = src.item_detail("season-1").unwrap();
+        assert_eq!(detail.kind, MediaKind::Season);
+        assert_eq!(detail.series_id.as_deref(), Some("series-1"));
+        assert_eq!(detail.season_name.as_deref(), Some("第 1 季"));
+        assert_eq!(
+            src.cached_series_for_season("season-1").as_deref(),
+            Some("series-1")
+        );
+        let requests = wait_requests(rx);
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /v/api/v1/item/season-1 "));
     }
 
     /// 短剧的 `play/info` 只给 `duration=0`，片长在 `/stream` 里：

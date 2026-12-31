@@ -49,7 +49,7 @@ const NOT_A_SEASON_CACHE_MAX: usize = 256;
 /// `UserDataLastPlayedDate` 的显式要求同 [LIST_FIELDS]。
 const DETAIL_FIELDS: &str = "Overview,ProductionYear,RunTimeTicks,UserData,UserDataLastPlayedDate,\
 ImageTags,\
-BackdropImageTags,ParentId,SeriesId,SeriesName,IndexNumber,ParentIndexNumber,\
+BackdropImageTags,ParentId,SeriesId,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,\
 ChildCount,RecursiveItemCount,CommunityRating,OfficialRating,Status,PremiereDate,\
 OriginalTitle,MediaStreams,MediaSources,Path,Container,PrimaryImageAspectRatio,People,\
 ProviderIds,Genres";
@@ -671,6 +671,22 @@ impl EmbySource {
     pub fn detail(&self, item_id: &str) -> Result<MediaDetail> {
         let base = routing::base(item_id);
         let d = self.item(base)?;
+        // 详情已经拿到季条目的 SeriesId：顺手填季→剧缓存，接下来取这一季的集
+        // 直接走专用接口，省掉 season_series_id 的一次探测请求。
+        self.remember_seasons(std::slice::from_ref(&d));
+        // 单集详情同样带季（ParentId）和 SeriesId：播放页直接按季取集时
+        // 缓存已命中，不必再探测季条目。
+        if d.item_type == "Episode" {
+            if let (Some(season_id), Some(series_id)) = (
+                d.parent_id.as_deref().filter(|s| !s.is_empty()),
+                d.series_id.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                self.season_series
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(season_id.to_string(), series_id.to_string());
+            }
+        }
         let item = self.map_item(&d);
         let playable = matches!(
             item.kind,
@@ -716,6 +732,9 @@ impl EmbySource {
                 .and_then(|p| p.imdb.clone())
                 .filter(|s| !s.is_empty()),
             genres: d.genres.clone(),
+            series_id: d.series_id.clone().filter(|s| !s.is_empty()),
+            series_name: d.series_name.clone().filter(|s| !s.is_empty()),
+            season_name: d.season_name.clone().filter(|s| !s.is_empty()),
         })
     }
 
@@ -1302,6 +1321,15 @@ impl EmbySource {
         item_id: &str,
     ) -> Result<(ItemDto, Result<PlaybackInfoDto>)> {
         let item = self.item(item_id)?;
+        // 条目详情本身就带 MediaSources（DETAIL_FIELDS 显式请求）：直接复用，
+        // 起播 / 媒体信息不用再多等一次 POST PlaybackInfo 的往返。
+        // 老服务端或个别版本不给时再退回原来的 PlaybackInfo。
+        if !item.media_sources.is_empty() {
+            let playback = Ok(PlaybackInfoDto {
+                media_sources: item.media_sources.clone(),
+            });
+            return Ok((item, playback));
+        }
         let user = self.user_id()?;
         let playback: Result<PlaybackInfoDto> = self.post_json(
             &format!("/Items/{item_id}/PlaybackInfo"),
@@ -1900,6 +1928,10 @@ struct ItemDto {
     backdrop_image_tags: Option<Vec<String>>,
     #[serde(default)]
     media_streams: Option<Vec<StreamDto>>,
+    /// 条目详情带出的可播放版本（`Fields=MediaSources`）。有值时
+    /// fetch_detail_raw 直接复用，不再多打一次 PlaybackInfo。
+    #[serde(default, deserialize_with = "null_as_default")]
+    media_sources: Vec<MediaSourceDto>,
     #[serde(default)]
     people: Option<Vec<PersonDto>>,
     #[serde(default)]
@@ -2009,7 +2041,7 @@ struct MediaSourceDto {
     size: Option<u64>,
     #[serde(default)]
     run_time_ticks: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     media_streams: Vec<StreamDto>,
 }
 
@@ -3222,6 +3254,7 @@ mod tests {
             "Studios": null,
             "Taglines": null,
             "RemoteTrailers": null,
+            "MediaSources": null,
             "UserData": {
                 "PlaybackPositionTicks": 9000000000,
                 "Played": null,
@@ -3234,8 +3267,18 @@ mod tests {
         assert_eq!(dto.id, "movie-1");
         assert_eq!(dto.name, "某电影");
         assert!(dto.genres.is_empty(), "Genres: null 应按空数组");
+        assert!(dto.media_sources.is_empty(), "MediaSources: null 应按空数组");
         assert_eq!(dto.run_time_ticks, Some(72000000000));
         assert_eq!(dto.production_year, Some(2024));
+        let nested: ItemDto = serde_json::from_str(
+            r#"{"Id":"movie-2","MediaSources":[{"Id":"src-1","MediaStreams":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(nested.media_sources.len(), 1);
+        assert!(
+            nested.media_sources[0].media_streams.is_empty(),
+            "MediaStreams: null 应按空数组"
+        );
         let user = dto.user_data.expect("UserData 应解析");
         assert_eq!(user.playback_position_ticks, 9000000000);
         assert!(!user.played, "Played: null 应按 false");
@@ -4131,6 +4174,37 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert!(bundle.info.is_some(), "PlaybackInfo 失败时仍应返回详情媒体信息");
         assert!(bundle.play.is_none(), "PlaybackInfo 失败时没有播放源");
+    }
+
+    #[test]
+    fn media_bundle_reuses_item_media_sources_without_playback_info() {
+        let item = serde_json::json!({
+            "Id": "m1",
+            "Name": "某电影",
+            "Type": "Movie",
+            "RunTimeTicks": 72000000000i64,
+            "MediaSources": [{
+                "Id": "s1",
+                "Name": "1080p",
+                "Container": "mkv",
+                "RunTimeTicks": 72000000000i64,
+                "MediaStreams": [
+                    { "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
+                    { "Type": "Audio", "Codec": "aac", "Channels": 2 }
+                ]
+            }]
+        })
+        .to_string();
+        let (address, rx) = mock_server(vec![("200 OK", item)]);
+        let src = bundle_source(&address);
+
+        let bundle = crate::sources::MediaSource::media_bundle(&src, "m1").unwrap();
+        let requests = wait_requests(rx);
+
+        assert_eq!(requests.len(), 1, "条目详情已带 MediaSources，不应再请求 PlaybackInfo");
+        assert!(bundle.info.is_some());
+        let play = bundle.play.expect("应返回播放源");
+        assert!(play.url.contains("MediaSourceId=s1"));
     }
 
     #[test]

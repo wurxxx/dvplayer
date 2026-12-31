@@ -1022,6 +1022,7 @@ impl MediaHub {
         detail.next_item_id = qualify_opt(&entry.id, detail.next_item_id);
         detail.parent_id = qualify_opt(&entry.id, detail.parent_id);
         detail.single_child_id = qualify_opt(&entry.id, detail.single_child_id);
+        detail.series_id = qualify_opt(&entry.id, detail.series_id);
 
         if !entry.cloud() {
             self.store_detail(item_id, &detail);
@@ -1335,6 +1336,7 @@ impl MediaHub {
                     detail.next_item_id = qualify_opt(&entry.id, detail.next_item_id);
                     detail.parent_id = qualify_opt(&entry.id, detail.parent_id);
                     detail.single_child_id = qualify_opt(&entry.id, detail.single_child_id);
+                    detail.series_id = qualify_opt(&entry.id, detail.series_id);
                     detail
                 })
             }
@@ -2566,6 +2568,9 @@ mod tests {
                         tmdb_id: Some("1396".to_owned()),
                         imdb_id: None,
                         genres: Vec::new(),
+                        series_id: None,
+                        series_name: None,
+                        season_name: None,
                     });
                 }
                 Err(MediaError::Other("stub".into()))
@@ -2848,6 +2853,9 @@ mod tests {
                 tmdb_id: hit.and_then(|h| h.tmdb_id.clone()),
                 imdb_id: hit.and_then(|h| h.imdb_id.clone()),
                 genres: Vec::new(),
+                series_id: Some("1".into()),
+                series_name: None,
+                season_name: None,
             })
         }
 
@@ -3864,6 +3872,9 @@ mod tests {
         assert_eq!(detail.poster_path.as_deref(), Some("a:/p.webp"));
         assert_eq!(detail.play_item_id.as_deref(), Some("a:3"));
         assert_eq!(detail.next_item_id.as_deref(), Some("a:4"));
+        // 详情里的剧集 id 同样要加源前缀：Android 播放页直接拿它去 childrenAll / detail，
+        // route() 会 split() 并拒绝没有源前缀的 id。
+        assert_eq!(detail.series_id.as_deref(), Some("a:1"));
 
         let play = hub.play_source("b:2").unwrap();
         assert_eq!(play.item_id, "b:2");

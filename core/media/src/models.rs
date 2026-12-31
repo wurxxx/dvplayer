@@ -457,6 +457,9 @@ impl Default for MediaDetail {
             tmdb_id: None,
             imdb_id: None,
             genres: Vec::new(),
+            series_id: None,
+            series_name: None,
+            season_name: None,
         }
     }
 }
@@ -536,6 +539,15 @@ pub struct MediaDetail {
     /// Plex `Genre`、飞牛 `genres`、本地 NFO `<genre>`），源没有数据时为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
+    /// 单集所属剧集 id / 剧名（Emby/Jellyfin 详情自带）：
+    /// 播放页选集链靠它直接按季取集，少查两次季 / 剧详情。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
+    /// 单集所属季名（Emby/Jellyfin `SeasonName`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

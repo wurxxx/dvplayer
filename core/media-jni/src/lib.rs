@@ -826,6 +826,22 @@ pub extern "system" fn Java_com_dvplayer_core_Native_hubPeople<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_hubMediaBundle<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    handle: jlong,
+    item_id: JString<'l>,
+) -> jstring {
+    let id = read(&mut env, &item_id);
+    unsafe {
+        take(
+            &mut env,
+            core::dv_hub_play_bundle(handle as *const core::HubHandle, cstr(&id)),
+        )
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dvplayer_core_Native_hubMediaInfo<'l>(
     mut env: JNIEnv<'l>,
     _this: JObject<'l>,

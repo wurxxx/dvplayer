@@ -141,7 +141,7 @@ C ABI 多一组 `dv_hub_*`；界面（`AppServices`）只持有一个 hub，设�
 | 详情缓存 | 60 秒；`item_sources` 直接复用，不再二次取详情；收藏 / 标记看完时失效，**播放回写（进度 / 播完）后整批清**（回写的是集、缓存的是剧，id 对不上） |
 | 媒体信息缓存 | 30 分钟（轨道不会变）；重进详情只取播放源（续播点） |
 | 搜索缓存 | 2 分钟，按关键词；详情页「资源」每次按标题搜一遍，飞牛约 1 秒；有源失败的结果不缓存 |
-| 一次取全 | `dv_hub_media_bundle`：媒体信息 + 播放源一次返回；飞牛共用 `/play/info` + `/stream`（10 秒短缓存 + 单飞）；Emby / Jellyfin 仍是两次取数（`item` + `PlaybackInfo`），但核心内并行发，和改动前的界面调用等价 |
+| 一次取全 | `dv_hub_media_bundle`：媒体信息 + 播放源一次返回；飞牛共用 `/play/info` + `/stream`（10 秒短缓存 + 单飞；`/stream` 轨道按 media_guid 缓存 30 分钟，重播只再取 `/play/info`）；Emby / Jellyfin 详情请求已带 `Fields=MediaSources`，直接复用条目里的版本信息跳过 `PlaybackInfo`，服务端没给时仍回退原 POST |
 | 播放回写 | 飞牛 `report_progress` 成功后作废该条的 `play_payload` 短缓存；否则关窗后 10 秒内回详情，续播点还是播放前的 `ts` |
 | 资源进度 | 单源、以及多源里「当前源」那一行，都用播放源的 `position / duration` 现算（与列表搜索口径一致）；飞牛 `play/info` 的片长是 0 时退到 `/stream` 的 `video_stream.duration`，避免短剧永远显示「未看」 |
 | 图片尺寸 | `dv_hub_image_source_w(path, width)`：飞牛拼 `?w=`、Emby / Jellyfin 换 `maxWidth`，界面按 2 倍显示宽度取图 |

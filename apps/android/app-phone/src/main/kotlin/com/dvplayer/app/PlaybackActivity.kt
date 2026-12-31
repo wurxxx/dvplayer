@@ -1667,31 +1667,66 @@ class PlaybackActivity : ComponentActivity() {
                 val seriesId = intent.getStringExtra("series")?.takeIf {
                     it.isNotBlank() && itemId == intent.getStringExtra("item")
                 }
+                // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
+                // （同桌面端）。取走即删；没命中就照常解析。
+                val cachedPlay = NextEpisodePrefetch.take(itemId)
+                // 下载副本优先（省流量 / 离线可播）：有副本时起播不依赖网络
+                // 地址解析成功——在线拿 playSource 补续播点与元信息，断网解析
+                // 失败就用索引直接构造；无副本行为与现态一致。
+                val localEntry = DownloadIndex.localEntryFor(itemId)
+                // 没命中预取 / 本地副本时一次取全（媒体信息 + 播放源）：Emby /
+                // Jellyfin / 飞牛在核心里共用一轮响应，起播少发请求。
+                val bundleDeferred = if (cachedPlay == null && localEntry == null) {
+                    async {
+                        timed {
+                            runCatching { media.mediaBundle(itemId) }.getOrNull()
+                        }
+                    }
+                } else {
+                    null
+                }
                 val playDeferred = async {
-                    // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
-                    // （同桌面端）。取走即删；没命中就照常解析。
-                    val cached = NextEpisodePrefetch.take(itemId)
-                    // 下载副本优先（省流量 / 离线可播）：有副本时起播不依赖网络
-                    // 地址解析成功——在线拿 playSource 补续播点与元信息，断网解析
-                    // 失败就用索引直接构造；无副本行为与现态一致。
-                    val local = DownloadIndex.localEntryFor(itemId)
-                    if (local != null) {
-                        val base = cached ?: runCatching { media.playSource(itemId) }.getOrNull()
-                        android.util.Log.i(TAG, "[LocalCopy] 用本地副本 $itemId")
-                        DvToasts.show("播放本地下载副本")
-                        Timed(DownloadIndex.asLocalPlaySource(base, local, itemId), 0)
-                    } else if (cached != null) {
-                        android.util.Log.i(TAG, "[Prefetch] 用缓存 $itemId")
-                        Timed(cached, 0)
-                    } else {
-                        timed { media.playSource(itemId) }
+                    when {
+                        localEntry != null -> {
+                            val base = cachedPlay ?: runCatching { media.playSource(itemId) }.getOrNull()
+                            android.util.Log.i(TAG, "[LocalCopy] 用本地副本 $itemId")
+                            DvToasts.show("播放本地下载副本")
+                            Timed(DownloadIndex.asLocalPlaySource(base, localEntry, itemId), 0)
+                        }
+                        cachedPlay != null -> {
+                            android.util.Log.i(TAG, "[Prefetch] 用缓存 $itemId")
+                            Timed(cachedPlay, 0)
+                        }
+                        else -> {
+                            val bt = bundleDeferred!!.await()
+                            val play = bt.value?.play
+                            if (play != null) {
+                                Timed(play, bt.ms)
+                            } else {
+                                // bundle 没取到播放源（失败 / 网盘源不预取直链）：
+                                // 照原路调用拿真实错误或直链。
+                                timed { media.playSource(itemId) }
+                            }
+                        }
                     }
                 }
                 val detailDeferred = async {
                     timed { runCatching { media.detail(itemId) }.getOrNull() }
                 }
                 val infoDeferred = async {
-                    timed { runCatching { media.mediaInfo(itemId) }.getOrNull() }
+                    if (bundleDeferred != null) {
+                        val bt = bundleDeferred.await()
+                        val info = bt.value?.info
+                        if (info == null) {
+                            // bundle 失败 / 旧核心 / 网盘源无媒体信息：回退原来的
+                            // mediaInfo 路径，别因为合并取数丢掉轨道与 DV 信息。
+                            timed { runCatching { media.mediaInfo(itemId) }.getOrNull() }
+                        } else {
+                            Timed(info, bt.ms)
+                        }
+                    } else {
+                        timed { runCatching { media.mediaInfo(itemId) }.getOrNull() }
+                    }
                 }
                 val sourcesDeferred = async {
                     timed { runCatching { media.sources() }.getOrDefault(emptyList()) }
@@ -1701,6 +1736,22 @@ class PlaybackActivity : ComponentActivity() {
                     timed {
                         runCatching { loadEpisodes(media, seriesId, detail, itemId) }
                             .getOrDefault(EpisodeList(emptyList(), null))
+                    }
+                }
+                // 观看记录只给片头片尾键补剧名用：和选集链并行（以前串在选集后面，
+                // 每集起播多等一整次 records 往返）；非单集 / 已经能从详情拿到剧名
+                // 的源不发请求。
+                val recordsDeferred = async {
+                    val detail = detailDeferred.await().value
+                    val needRecords = detail?.kind == "episode" &&
+                        detail.seriesName.isNullOrBlank() &&
+                        (seriesId == null || !detail.seriesId.isNullOrBlank())
+                    if (needRecords) {
+                        timed {
+                            runCatchingNoCancellation { media.records() }.getOrDefault(emptyList())
+                        }
+                    } else {
+                        Timed(emptyList(), 0)
                     }
                 }
                 val config = configs.firstOrNull { it.id == sourceId }
@@ -1762,7 +1813,7 @@ class PlaybackActivity : ComponentActivity() {
                 // （剧 id 入口就是剧名）和条目 id。从剧 id 进来时选集标题已经是
                 // 剧名，不用再拉一次记录。
                 val recordsT = if (detail?.kind == "episode" && episodeList.containerKind != "series") {
-                    timed { runCatching { media.records() }.getOrDefault(emptyList()) }
+                    recordsDeferred.await()
                 } else {
                     Timed(emptyList(), 0)
                 }
@@ -1905,6 +1956,15 @@ class PlaybackActivity : ComponentActivity() {
         val episodeCount: Int = 0,
     )
 
+    /** 选集第一层：容器详情、剧名与这一层子项（剧集 → 季列表）的并行结果。 */
+    private data class EpisodeContext(
+        val firstDetail: MediaDetail?,
+        val seriesTitle: String?,
+        val containerKind: String?,
+        val directRootTitle: String?,
+        val kids: List<com.dvplayer.core.MediaItem>,
+    )
+
     /**
      * 选集：剧集先拿季、再拿这一季的集；电影返回空表。
      * 和详情页走同一条路（DetailScreen 里的加载逻辑）。
@@ -1918,20 +1978,74 @@ class PlaybackActivity : ComponentActivity() {
         if (detail?.kind?.equals("channel", ignoreCase = true) == true) {
             return EpisodeList(emptyList(), null)
         }
+        // Emby / Jellyfin 单集详情自带 SeriesId / SeriesName / SeasonName：
+        // 直接按季取集，省掉季详情、剧详情两次串行请求（选集链以前每集多等两轮）。
+        val detailSeriesId = detail?.seriesId?.takeIf { it.isNotBlank() }
+        val embyEpisode = detail?.kind == "episode" &&
+            detailSeriesId != null &&
+            !detail?.parentId.isNullOrBlank()
         // 单集的 detail 自己没有子节点：上溯一级（parentId = 季 / 剧）再取分集，
-        // 不然切集后选集面板会空着（「这部片没有分集」）。
-        val first = seriesId
-            ?: detail?.singleChildId
-            ?: detail?.parentId
-            ?: detail?.id
-            ?: return EpisodeList(emptyList(), null)
+        // 不然切集后选集面板会空着（「这部片没有选集」）。
+        val first = if (embyEpisode) {
+            detail?.parentId
+        } else {
+            seriesId
+                ?: detail?.singleChildId
+                ?: detail?.parentId
+                ?: detail?.id
+        } ?: return EpisodeList(emptyList(), null)
         // 剧名用来判断「分集名」是不是只是把剧名重复了一遍（飞牛这些源就是这么给的）。
         // 顺手记下容器的类型：`series` 说明拿到的标题就是剧名，不用再去查播放记录。
-        val firstDetail = runCatching { media.detail(first) }.getOrNull()
-        val seriesTitle = firstDetail?.title ?: detail?.title
-        val containerKind = firstDetail?.kind
+        // 非 Emby 单集：容器详情和这一层的子项互不依赖（飞牛详情是 GET /item/剧，
+        // 子项是季列表），一起发出去，别让详情串在子项前面白等一轮 RTT。
+        var fetchedRootTitle: String? = null
+        val ctx = coroutineScope {
+            val firstDetailDeferred = if (embyEpisode) {
+                null
+            } else {
+                async { runCatching { media.detail(first) }.getOrNull() }
+            }
+            val kidsDeferred = async { media.childrenAll(first, pageSize = 200) }
+            val firstDetail = firstDetailDeferred?.await()
+            val seriesTitle = if (embyEpisode) {
+                detail?.seriesName?.takeIf { it.isNotBlank() }
+                    ?: detail?.seasonName?.takeIf { it.isNotBlank() }
+                    ?: detail?.seasonNumber?.let { "第 $it 季" }
+                    ?: detail?.title
+            } else {
+                firstDetail?.title ?: detail?.title
+            }
+            val containerKind = if (embyEpisode) {
+                if (!detail?.seriesName.isNullOrBlank()) "series" else "season"
+            } else {
+                firstDetail?.kind
+            }
+            val directRootTitle = if (embyEpisode) detail?.seriesName?.takeIf { it.isNotBlank() } else null
+            val rootParentId = when {
+                embyEpisode -> if (directRootTitle == null) detailSeriesId else null
+                containerKind == "season" -> firstDetail?.parentId
+                else -> null
+            }
+            // 整部剧名和本季集列表互不依赖：一起发出去（以前剧名要等集列表拿完再查）。
+            val rootDeferred = rootParentId?.let { parent ->
+                async { runCatching { media.detail(parent) }.getOrNull()?.title }
+            }
+            val page = kidsDeferred.await()
+            fetchedRootTitle = rootDeferred?.await()
+            EpisodeContext(
+                firstDetail = firstDetail,
+                seriesTitle = seriesTitle,
+                containerKind = containerKind,
+                directRootTitle = directRootTitle,
+                kids = page,
+            )
+        }
+        val firstDetail = ctx.firstDetail
+        val seriesTitle = ctx.seriesTitle
+        val containerKind = ctx.containerKind
+        val directRootTitle = ctx.directRootTitle
+        val kids = ctx.kids
         // 统一走 childrenAll 分批取全：游标源第一页可能不足 200 条但仍有下一页。
-        val kids = media.childrenAll(first, pageSize = 200)
         val list = if (kids.any { it.kind == "season" }) {
             // 分批取全（合并按 Id 去重）：单季可能超一页，以前一次取 500 会截断丢集。
             media.childrenAll(kids.first().id)
@@ -1957,13 +2071,7 @@ class PlaybackActivity : ComponentActivity() {
             )
         }
         // 多季：seriesTitle 是季名，弹幕要的是整部剧的剧名，从季的 parentId 再上溯一级。
-        val rootSeriesTitle = if (containerKind == "season") {
-            firstDetail?.parentId?.let { parent ->
-                runCatching { media.detail(parent) }.getOrNull()?.title
-            }
-        } else {
-            null
-        }
+        val rootSeriesTitle = directRootTitle ?: fetchedRootTitle
         // 有选集才算剧集；电影 / 单集视频即使详情有标题，也不该按标题共享标记。
         // 源没给 episodeNumber 时按选集顺序补一个，别把剧集误当电影去找剧场版。
         val currentIndex = playable.indexOfFirst { it.id == itemId }
