@@ -119,7 +119,7 @@ const RETRY_LIMIT: usize = 1;
 /// 槽位干等，不挤占其它源。
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
-struct Entry {
+pub(crate) struct Entry {
     id: String,
     /// 适配器用 `Arc` 持有：FFI 里有「读锁内只查实例、放锁再联网」的路径
     /// （统计刷新复用实例），需要把实例所有权带出读锁，见
@@ -609,7 +609,14 @@ impl MediaHub {
     /// 烙进生成的海报墙封面。是否标来源由 UI 按当前可见范围决定（重名时
     /// 卡片下方另起一行显示服务器名）。
     pub fn libraries(&self) -> Result<Vec<MediaLibrary>> {
-        let list = self.collect(
+        Self::libraries_on(&self.entries)
+    }
+
+    /// [`MediaHub::libraries`] 的本体：作用在 entries 快照上，供 FFI 在**读锁外**
+    /// 调用（先 [`MediaHub::entries_snapshot`] 抄快照、放锁、再进来联网）。
+    pub(crate) fn libraries_on(entries: &[Entry]) -> Result<Vec<MediaLibrary>> {
+        let list = Self::collect_on(
+            entries,
             |entry| entry.source.libraries(),
             |entry, library| QualifiedLibrary {
                 entry_id: entry.id.clone(),
@@ -625,8 +632,17 @@ impl MediaHub {
     /// （如 403 TELEGRAM_NOT_BOUND）在这里留下原因，界面据此解释「已连接却
     /// 没内容」，不再静默落成空态。成功项口径与 [libraries] 一致（含源前缀）。
     pub fn libraries_with_errors(&self) -> Result<(Vec<MediaLibrary>, Vec<SourceFailure>)> {
+        Self::libraries_with_errors_on(&self.entries)
+    }
+
+    /// [`MediaHub::libraries_with_errors`] 的本体：作用在 entries 快照上，
+    /// 供 FFI 在读锁外调用。
+    pub(crate) fn libraries_with_errors_on(
+        entries: &[Entry],
+    ) -> Result<(Vec<MediaLibrary>, Vec<SourceFailure>)> {
         let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
-        let collected = self.collect_with_failures(
+        let collected = Self::collect_with_failures_on(
+            entries,
             &gate,
             |entry| entry.source.libraries(),
             |entry, library| QualifiedLibrary {
@@ -1081,9 +1097,19 @@ impl MediaHub {
     /// 输出按源顺序、条目 id 加源前缀；单源失败只跳过它，全部失败才报错；
     /// 瞬时错误退避后自动重试一次。以前逐源串行，多收藏源时首屏收藏要等所有源问完。
     pub fn favorites(&self, page: i32, page_size: i32) -> Result<Paged<MediaItem>> {
+        Self::favorites_on(&self.entries, page, page_size)
+    }
+
+    /// [`MediaHub::favorites`] 的本体：作用在 entries 快照上，供 FFI 在读锁外调用。
+    pub(crate) fn favorites_on(
+        entries: &[Entry],
+        page: i32,
+        page_size: i32,
+    ) -> Result<Paged<MediaItem>> {
         // 每源并发取一页收藏：fetch 包成 (total, items) 一并交回，map 里做源前缀。
         // collect 的错误口径与串行版一致：只有全部源失败才返回 Err。
-        let collected = self.collect(
+        let collected = Self::collect_on(
+            entries,
             |entry| {
                 let paged = entry.source.favorites(page, page_size)?;
                 Ok(vec![(paged.total, paged.items)])
@@ -1114,7 +1140,13 @@ impl MediaHub {
     /// 逐源收集是并发的（带 [`COLLECT_CONCURRENCY`] 闸门）；打平时保持源顺序
     /// （稳定排序，与串行版一致）。瞬时错误退避后自动重试一次（见 [`is_transient`]）。
     pub fn records(&self) -> Result<Vec<PlayRecord>> {
-        let mut merged = self.collect(
+        Self::records_on(&self.entries)
+    }
+
+    /// [`MediaHub::records`] 的本体：作用在 entries 快照上，供 FFI 在读锁外调用。
+    pub(crate) fn records_on(entries: &[Entry]) -> Result<Vec<PlayRecord>> {
+        let mut merged = Self::collect_on(
+            entries,
             |entry| entry.source.records(),
             |entry, mut record| {
                 record.item_id = qualify(&entry.id, &record.item_id);
@@ -1173,6 +1205,22 @@ impl MediaHub {
             .iter()
             .find(|entry| entry.id == source_id)
             .map(|entry| Arc::clone(&entry.source))
+    }
+
+    /// 读锁内把全部条目抄一份快照（id + 适配器 `Arc` + offline 标志）就放锁。
+    /// 列表 / 记录 / 收藏这类查询要在**锁外**联网：读锁覆盖网络会把建连
+    /// `push_source` 要的写锁 convoy 卡住，卡片一直「正在连接…」。快照是
+    /// 时间点视图，与读锁内查询口径一致；适配器由 `Arc` 持有，放锁后生命周期
+    /// 不受影响。见 [`MediaHub::libraries_on`] 等 `*_on` 系列。
+    pub(crate) fn entries_snapshot(&self) -> Vec<Entry> {
+        self.entries
+            .iter()
+            .map(|entry| Entry {
+                id: entry.id.clone(),
+                source: Arc::clone(&entry.source),
+                offline: entry.offline,
+            })
+            .collect()
     }
 
     /// 内容身份：优先被详情缓存过的 TMDB/季集；本地/STRM/网盘可即时取一次详情。
@@ -1292,13 +1340,7 @@ impl MediaHub {
         F: Fn(&Entry) -> Result<Vec<T>> + Sync,
         M: Fn(&Entry, T) -> U,
     {
-        let collected = self.collect_with_failures(gate, fetch, map);
-        if collected.items.is_empty() {
-            if let Some(err) = collected.last_error {
-                return Err(err);
-            }
-        }
-        Ok(collected.items)
+        Self::collect_with_on(&self.entries, gate, fetch, map)
     }
 
     /// [`collect_with`] 的本体：除成功项外同时带回各源失败清单（entries 顺序）
@@ -1316,16 +1358,33 @@ impl MediaHub {
         F: Fn(&Entry) -> Result<Vec<T>> + Sync,
         M: Fn(&Entry, T) -> U,
     {
+        Self::collect_with_failures_on(&self.entries, gate, fetch, map)
+    }
+
+    /// 逐源并发收集的本体：作用在传入的 `entries` 快照上，不依赖 `&self`。
+    /// FFI 的列表 / 记录 / 收藏路径先在**读锁内**抄快照、再在**锁外**调它联网
+    /// （见 [`MediaHub::entries_snapshot`]），避免读锁覆盖网络把建连 `push_source`
+    /// 要的写锁 convoy 卡住——卡片一直「正在连接…」就是这条链路。
+    pub(crate) fn collect_with_failures_on<T, U, F, M>(
+        entries: &[Entry],
+        gate: &crate::ffi::Gate,
+        fetch: F,
+        map: M,
+    ) -> Collected<U>
+    where
+        T: Send,
+        F: Fn(&Entry) -> Result<Vec<T>> + Sync,
+        M: Fn(&Entry, T) -> U,
+    {
         // 按源下标回填槽位：无论哪个源先返回，输出顺序都与串行版一致。
         let mut slots: Vec<Option<Result<Vec<T>>>> =
-            (0..self.entries.len()).map(|_| None).collect();
+            (0..entries.len()).map(|_| None).collect();
 
         // 收成引用再进线程闭包：闭包只借 fetch，不按值捕获泛型参数。
         let fetch = &fetch;
 
         std::thread::scope(|scope| {
-            let handles: Vec<_> = self
-                .entries
+            let handles: Vec<_> = entries
                 .iter()
                 .enumerate()
                 .map(|(index, entry)| {
@@ -1363,7 +1422,7 @@ impl MediaHub {
         let mut out = Vec::new();
         let mut failures = Vec::new();
         let mut last_error = None;
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
             match slots[index].take() {
                 Some(Ok(list)) => out.extend(list.into_iter().map(|item| map(entry, item))),
                 Some(Err(err)) => {
@@ -1391,6 +1450,42 @@ impl MediaHub {
             failures,
             last_error,
         }
+    }
+
+    /// 自建闸门的 [`collect_with_on`]：正常路径用 [`COLLECT_CONCURRENCY`]。
+    pub(crate) fn collect_on<T, U, F, M>(
+        entries: &[Entry],
+        fetch: F,
+        map: M,
+    ) -> Result<Vec<U>>
+    where
+        T: Send,
+        F: Fn(&Entry) -> Result<Vec<T>> + Sync,
+        M: Fn(&Entry, T) -> U,
+    {
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        Self::collect_with_on(entries, &gate, fetch, map)
+    }
+
+    /// [`collect_on`] 的本体（闸门由调用方传入）。
+    pub(crate) fn collect_with_on<T, U, F, M>(
+        entries: &[Entry],
+        gate: &crate::ffi::Gate,
+        fetch: F,
+        map: M,
+    ) -> Result<Vec<U>>
+    where
+        T: Send,
+        F: Fn(&Entry) -> Result<Vec<T>> + Sync,
+        M: Fn(&Entry, T) -> U,
+    {
+        let collected = Self::collect_with_failures_on(entries, gate, fetch, map);
+        if collected.items.is_empty() {
+            if let Some(err) = collected.last_error {
+                return Err(err);
+            }
+        }
+        Ok(collected.items)
     }
 }
 

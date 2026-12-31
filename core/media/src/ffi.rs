@@ -1132,7 +1132,10 @@ pub extern "C" fn dv_hub_libraries(handle: *const HubHandle) -> *mut c_char {
             return reply::<Vec<MediaLibrary>>(Err(MediaError::Other("null handle".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().libraries())
+        // 读锁内只抄快照、放锁再联网：读锁覆盖网络会把建连 push_source 要的
+        // 写锁 convoy 卡住，服务器卡片一直「正在连接…」（见 entries_snapshot）。
+        let snap = h.read().entries_snapshot();
+        reply(MediaHub::libraries_on(&snap))
     })
 }
 
@@ -1152,9 +1155,10 @@ pub extern "C" fn dv_hub_libraries_detailed(handle: *const HubHandle) -> *mut c_
             return reply::<LibrariesDetailed>(Err(MediaError::Other("null handle".into())));
         };
         let _gate = h.queries.enter();
+        // 读锁内只抄快照、放锁再联网（见 dv_hub_libraries 的注释）。
+        let snap = h.read().entries_snapshot();
         reply(
-            h.read()
-                .libraries_with_errors()
+            MediaHub::libraries_with_errors_on(&snap)
                 .map(|(libraries, errors)| LibrariesDetailed { libraries, errors }),
         )
     })
@@ -1581,7 +1585,9 @@ pub extern "C" fn dv_hub_favorites(
             return reply::<Paged<MediaItem>>(Err(MediaError::Other("null handle".into())));
         };
         let _gate = h.queries.enter();
-        reply(h.read().favorites(page, page_size))
+        // 读锁内只抄快照、放锁再联网（见 dv_hub_libraries 的注释）。
+        let snap = h.read().entries_snapshot();
+        reply(MediaHub::favorites_on(&snap, page, page_size))
     })
 }
 
@@ -1592,9 +1598,10 @@ pub extern "C" fn dv_hub_records(handle: *const HubHandle) -> *mut c_char {
             return reply::<Vec<PlayRecord>>(Err(MediaError::Other("null handle".into())));
         };
         let _gate = h.queries.enter();
-        // 必须先释放 records() 的读锁，再进 merge_watch_records 取读锁并读磁盘；
-        // 否则并发 add 的写锁等待时，同线程递归读锁可能死锁。
-        let records = h.read().records();
+        // 读锁内只抄快照、放锁再联网（见 dv_hub_libraries 的注释）；
+        // merge_watch_records 之后另取读锁读磁盘，此时第一把读锁已释放，无递归。
+        let snap = h.read().entries_snapshot();
+        let records = MediaHub::records_on(&snap);
         match records {
             Ok(mut records) => {
                 h.merge_watch_records(&mut records);
