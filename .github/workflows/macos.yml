@@ -367,6 +367,12 @@ jobs:
         # DvCoreTests / DvPlayerTests 以前只在本地跑，CI 只编译不测试。
         # 必须排在打包之后：mpv_bridge.h 里的 prefix 绝对路径由 build.sh 在
         # 打包时改写，直接 swift test 会报 'mpv/client.h' file not found。
+        env:
+          # Intel runner 是无 GPU 的虚拟机：ImageRenderer 的 Metal 后端会在
+          # MTLLoader 里 assert 后 SIGABRT，整个 xctest 进程被杀，后面的套件
+          # 一个都跑不到（v0.1.27 / v0.1.28 的 x86_64 都死在这）。渲染用例
+          # 没有 GPU 也验不出东西，这里显式让它们跳过，交给 arm64 job 真跑。
+          DVPLAYER_SKIP_RENDER_TESTS: ${{ matrix.arch == 'x86_64' && '1' || '' }}
         run: |
           set -euo pipefail
           cd apps/macos/DvPlayer

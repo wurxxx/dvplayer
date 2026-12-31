@@ -8,16 +8,17 @@ import Metal
 /// 不亮——hover 反馈承诺可点，禁用按钮点不了，压暗禁用态已足够表意。
 @MainActor
 final class ButtonHoverHighlightTests: XCTestCase {
-    /// `ImageRenderer` 走 Metal 后端编着色器。非 Apple GPU（Intel Mac、
-    /// CI 的 macos-15-intel runner）拿不到 `MTLDevice.architecture`，
-    /// MTLLoader 会 `assert("Target device architecture is nil")` 直接
-    /// SIGABRT 打死整个 xctest 进程——不是断言失败，跳不过去，只能提前跳过。
+    /// `ImageRenderer` 走 Metal 后端起管线。CI 的 macos-15-intel runner 是
+    /// 没有可用 GPU 的虚拟机：MTLLoader 会 `assert("Target device architecture
+    /// is nil")` 直接 SIGABRT——不是断言失败，是进程被信号打死，后面所有
+    /// 套件都跑不到，只能提前跳过。工作流在该架构上置了
+    /// DVPLAYER_SKIP_RENDER_TESTS=1（渲染用例没有 GPU 也验不出东西）。
     private func skipUnlessMetalRenderingUsable() throws {
-        guard let device = MTLCreateSystemDefaultDevice() else {
-            throw XCTSkip("当前环境没有 Metal 设备，跳过离屏渲染校验")
+        if ProcessInfo.processInfo.environment["DVPLAYER_SKIP_RENDER_TESTS"] == "1" {
+            throw XCTSkip("DVPLAYER_SKIP_RENDER_TESTS=1（无 GPU 的 CI runner），跳过离屏渲染校验")
         }
-        guard device.architecture != nil else {
-            throw XCTSkip("Metal 设备不报 architecture（Intel GPU / 无 GPU 的 runner），ImageRenderer 会 abort，跳过离屏渲染校验")
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("当前环境没有 Metal 设备，跳过离屏渲染校验")
         }
     }
 
