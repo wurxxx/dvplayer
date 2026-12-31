@@ -1935,8 +1935,8 @@ libmpv 缓存同时盖两个架构的 prefix：`build/android-mpv/arm64/prefix` 
 
 **发版（侧载 APK）**：三条版本线互不看齐——桌面端 `v0.1.x`（最新 tag
 `v0.1.9`，`Info.plist` / `csproj`）、手机端 `android-phone-v0.1.x`（现
-0.1.7）、TV 端 `android-tv-v0.1.0`。TV 界面还没做完，可以一直停在自己的
-0.1.x。
+0.1.7）、TV 端 `android-tv-v0.1.0`。手机端与 TV 端均为正式版，各自走独立
+版本线。
 
 | 环节 | 做法 |
 | --- | --- |
@@ -1944,7 +1944,7 @@ libmpv 缓存同时盖两个架构的 prefix：`build/android-mpv/arm64/prefix` 
 | 标签 | `android-phone-v0.1.1` / `android-tv-v0.1.0` 各发各的；标签上只跑 `release`，不出 debug 包 |
 | 覆盖 | 标签里的版本用 `-Pdvplayer.<app>.versionName` / `.versionCode` 覆盖进对应模块的 APK，打完用 `aapt2 dump badging` 核对 |
 | 签名 | 两端共用一套密钥；Secrets：`DVPLAYER_ANDROID_KEYSTORE_BASE64` / `_STORE_PASSWORD` / `_KEY_ALIAS` / `_KEY_PASSWORD`，用 `scripts/android/make-keystore.sh` 生成。缺密钥时 job 直接失败——debug 签名每次不同，用户没法覆盖安装 |
-| 产物 | 按 ABI 拆成 `DVPlayer-Phone-<版本>-<abi>.apk` / `DVPlayer-TV-<版本>-<abi>.apk`（CI 的 `splits.abi`：手机 / TV 都出 arm64 + armeabi-v7a；真拆不出 ABI 时标 `universal`），各自附到同名 Release（手机端正式版、TV 在界面做完前 prerelease，都不抢 latest），正文在 `.github/release-notes-android-{phone,tv}.md` |
+| 产物 | 按 ABI 拆成 `DVPlayer-Phone-<版本>-<abi>.apk` / `DVPlayer-TV-<版本>-<abi>.apk`（CI 的 `splits.abi`：手机 / TV 都出 arm64 + armeabi-v7a；真拆不出 ABI 时标 `universal`），各自附到同名 Release（手机端、TV 端均为正式版，都不抢 latest），正文在 `.github/release-notes-android-{phone,tv}.md` |
 
 本机出签名包：设好那四个 `DVPLAYER_ANDROID_*` 变量后
 `./gradlew :app-phone:assembleRelease`（TV 换成 `:app-tv`）；不设就退回 debug
@@ -1999,7 +1999,7 @@ SMB_LIVE=1 SMB_USER=... SMB_PASS=... \
 
 **为什么不能查 `/releases/latest`**：Android 的 Release 用
 `android-phone-v*` / `android-tv-v*` 标签，桌面端那条 `v*` 才是 latest（手机端
-是正式版 `prerelease: false`，TV 在界面做完前 `prerelease: true`；两端都
+是正式版 `prerelease: false`，TV 端同样为正式版 `prerelease: false`；两端都
 `make_latest: false`，不抢桌面端的 latest）。所以列
 `/releases?per_page=50`，自己筛 tag、跳过 draft、按数字段取最大版本；
 版本号比较和挑版本是纯函数（`normalize` / `compareVersions` / `parseLatest`），

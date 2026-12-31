@@ -65,7 +65,7 @@ class UpdateCheckerTest {
 
     @Test
     fun `预发布标签也参与比较`() {
-        // Android 的 Release 永远是 prerelease，不能因此忽略。
+        // 历史 Android Release 曾带 prerelease 标记，解析时不能因此忽略。
         val raw = """
             [
               ${release("android-phone-v0.1.1", apk = "DVPlayer-Phone-0.1.1-arm64.apk", prerelease = true)},

@@ -534,7 +534,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Android ${{ steps.target.outputs.label }} ${{ steps.version.outputs.version }}
           body_path: ${{ steps.target.outputs.notes }}
-          # 手机端是正式版；TV 界面还没做完，继续标预览。
-          prerelease: ${{ steps.target.outputs.app == 'tv' }}
+          # 手机端与 TV 端均为正式版；各自独立 Release，不抢桌面端 latest。
+          prerelease: false
           make_latest: false
           files: out/android/*.apk

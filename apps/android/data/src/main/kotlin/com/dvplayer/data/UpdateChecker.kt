@@ -11,8 +11,8 @@ import java.net.URL
 /**
  * 版本更新检查：问 GitHub Releases，找 Android 手机端（`android-phone-v*`）最新一版。
  *
- * 桌面端查 `/releases/latest` 就够了，手机端不行：Android 的 Release 是
- * `prerelease: true` + `make_latest: false`（不抢桌面端的 latest），所以这里
+ * 桌面端查 `/releases/latest` 就够了，手机端不行：Android 的 Release 用独立标签 +
+ * `make_latest: false`（不抢桌面端的 latest），所以这里
  * 列一批 Release 自己按 tag 挑。
  *
  * 同一版会按 ABI 拆成多个 APK（`DVPlayer-Phone-0.1.2-arm64.apk`、
