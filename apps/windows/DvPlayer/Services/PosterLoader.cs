@@ -19,6 +19,12 @@ public static class PosterLoader
     { Timeout = TimeSpan.FromSeconds(30) };
     private static readonly Dictionary<string, HttpClient> Proxied = new();
 
+    /// <summary>
+    /// 和共享核心的 authenticated_http_client 用同一个身份头。飞牛 / Emby
+    /// 前面的反代或 WAF 会拦截空 UA（403），核心接口能过、海报却全挂就是这里漏了。
+    /// </summary>
+    private static readonly string UserAgent = $"DVPlayer/{AppServices.AppVersion}";
+
     /// <summary>按服务器的代理设置挑 HttpClient：海报请求和播放请求走同一个代理。</summary>
     private static HttpClient ClientFor(string? proxy)
     {
@@ -481,9 +487,19 @@ public static class PosterLoader
             async Task<byte[]?> DownloadAsync()
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, source.Data.Url);
+                var hasUserAgent = false;
                 foreach (var header in source.Data.Headers)
                 {
+                    // 源自带的 UA 优先（自定义源抓图可能要求特定 UA），没有就用客户端身份。
+                    if (header.Name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasUserAgent = true;
+                    }
                     request.Headers.TryAddWithoutValidation(header.Name, header.Value);
+                }
+                if (!hasUserAgent)
+                {
+                    request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                 }
 
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

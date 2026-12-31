@@ -1840,6 +1840,16 @@ open class DvRepository(
         return id.takeIf { it.isNotEmpty() }?.let { ImageSource(url = "", objectId = it) }
     }
 
+    /// 和共享核心的 authenticated_http_client 用同一个身份头。飞牛 / Emby
+    /// 前面的反代或 WAF 会拦截空 UA（403），核心接口能过、海报却全挂就是这里漏了。
+    /// 版本从安装包读，取不到时退回 DVPlayer 通用标识。
+    private val imageUserAgent: String by lazy {
+        val version = runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+        }.getOrNull().orEmpty().trim()
+        if (version.isEmpty()) "DVPlayer" else "DVPlayer/$version"
+    }
+
     private val imageClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -1899,6 +1909,12 @@ open class DvRepository(
         val client = imageClientFor(src.proxy)
         val request = Request.Builder().url(src.url).apply {
             src.headers.forEach { addHeader(it.name, it.value) }
+            // 飞牛 / Emby 前面的反代或 WAF 会拦非 DVPlayer UA（甚至空 UA 403）；
+            // 核心接口已经带 DVPlayer/<版本>，图片下载不带就会全部失败（手机上默认是 okhttp/x）。
+            // 源自带的 User-Agent 优先（自定义源抓图可能要求特定 UA）。
+            if (src.headers.none { it.name.equals("User-Agent", ignoreCase = true) }) {
+                header("User-Agent", imageUserAgent)
+            }
         }.build()
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)

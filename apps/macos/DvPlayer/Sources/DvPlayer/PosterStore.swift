@@ -182,6 +182,16 @@ actor PosterStore {
                         for header in source.headers {
                             req.setValue(header.value, forHTTPHeaderField: header.name)
                         }
+                        // 飞牛 / Emby 前面的反代或 WAF 会把非 DVPlayer UA 挡成 403；
+                        // 核心接口带 DVPlayer/<版本>，海报下载也得带同一个身份。
+                        // 源自带的 User-Agent 优先（自定义源抓图可能要求特定 UA）。
+                        if !source.headers.contains(where: {
+                            $0.name.caseInsensitiveCompare("User-Agent") == .orderedSame
+                        }) {
+                            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
+                            let userAgent = version.isEmpty ? "DVPlayer" : "DVPlayer/\(version)"
+                            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                        }
                         request = req
                         proxyAddress = source.proxy
                     }
