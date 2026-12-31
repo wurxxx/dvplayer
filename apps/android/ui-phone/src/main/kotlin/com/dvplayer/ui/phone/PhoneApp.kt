@@ -65,6 +65,7 @@ import com.dvplayer.data.DvRepository
 import com.dvplayer.data.LibraryPrefs
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.SearchPrefs
+import com.dvplayer.data.UpdatePrefs
 import com.dvplayer.data.discover.DiscoverStore
 import com.dvplayer.data.download.DownloadProgressPacing
 import com.dvplayer.data.download.MediaDownloadManager
@@ -86,10 +87,14 @@ import com.dvplayer.ui.phone.screens.DiscoverScreen
 import com.dvplayer.ui.phone.screens.PrivateFlowController
 import com.dvplayer.ui.phone.screens.PrivateSourceDialogs
 import com.dvplayer.ui.phone.screens.MyMediaScreen
+import com.dvplayer.ui.phone.screens.PhoneUpdateController
 import com.dvplayer.ui.phone.screens.DetailScreen
 import com.dvplayer.ui.phone.screens.IptvScreen
 import com.dvplayer.ui.phone.screens.SearchScreen
 import com.dvplayer.ui.phone.screens.SettingsScreen
+import com.dvplayer.ui.phone.screens.UpdateDialog
+import com.dvplayer.ui.phone.screens.UpdateUiState
+import com.dvplayer.ui.phone.screens.appVersionName
 import com.dvplayer.ui.phone.screens.SourceHomeScreen
 import com.dvplayer.ui.phone.screens.SourceLiveScreen
 import com.dvplayer.ui.phone.screens.cloud.CloudAccountHomeScreen
@@ -328,13 +333,13 @@ internal class PhonePrivateSession(
 /** 源列表 / 设置页的「添加」只加网盘与媒体服务器；直播去直播页加。 */
 private val serverKindGroups = setOf(SourceKindGroup.Storage, SourceKindGroup.Media)
 
-private val PhoneTabs = listOf(
+private fun phoneTabs(showUpdateBadge: Boolean) = listOf(
     DvTab("媒体", DvGlyph.Media),
     DvTab("直播", DvGlyph.Live),
     DvTab("观看", DvGlyph.Watch),
     DvTab("发现", DvGlyph.Star),
     DvTab("搜索", DvGlyph.Search),
-    DvTab("设置", DvGlyph.Settings),
+    DvTab("设置", DvGlyph.Settings, badge = showUpdateBadge),
 )
 
 /**
@@ -355,6 +360,8 @@ fun PhoneApp(
     onPlay: (String, String?, Boolean, String?, Long?) -> Unit = { _, _, _, _, _ -> },
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit = { _, _, _, _ -> },
     injectedRepo: DvRepository? = null,
+    /** 截图 / UI 测试可关掉启动联网检查，避免后台请求拖慢用例。 */
+    autoCheckUpdate: Boolean = true,
 ) {
     val context = LocalContext.current
     val repo = injectedRepo ?: remember { DvRepository(context) }
@@ -378,6 +385,17 @@ fun PhoneApp(
     // 播放页（另一个 Activity）取剧照要复用这个仓库的位图缓存。
     LaunchedEffect(repo) { DvRepoHolder.repo = repo }
     val scope = rememberCoroutineScope()
+    // 应用内更新：状态挂在顶层，启动时后台查一次；设置页关于 / tab 红点共用。
+    val appVersion = remember { appVersionName(context) }
+    val updatePrefs = remember { UpdatePrefs(context) }
+    val updateController = remember(appVersion, updatePrefs) {
+        PhoneUpdateController(
+            context = context,
+            scope = scope,
+            version = appVersion,
+            prefs = updatePrefs,
+        )
+    }
     val syncLocalChange: () -> Unit = {
         scope.launch {
             runAndroidAutoSync(context, repo, playbackPrefs, subtitleStylePrefs, danmakuPrefs, homePrefs, discoverPrefs, true)
@@ -424,6 +442,23 @@ fun PhoneApp(
     // DvRepository.silentRefresh：不占手动刷新的转圈 / 灰点语义）。
     LaunchedEffect(foregroundRevision) {
         if (foregroundRevision > 0) repo.silentRefresh()
+    }
+    if (autoCheckUpdate) {
+        // 启动后后台查一次更新：不挡启动；查到新版时若还在前台就弹更新框，
+        // 在播放页 / 后台时只记下状态，回来由设置 tab 红点承接。
+        val canPromptUpdate: () -> Boolean = {
+            syncLifecycleOwner.lifecycle.currentState.isAtLeast(
+                androidx.lifecycle.Lifecycle.State.RESUMED,
+            )
+        }
+        LaunchedEffect(updateController) {
+            updateController.check(force = false, prompt = true, canPrompt = canPromptUpdate)
+        }
+        LaunchedEffect(foregroundRevision) {
+            if (foregroundRevision > 0) {
+                updateController.check(force = false, prompt = true, canPrompt = canPromptUpdate)
+            }
+        }
     }
     LaunchedEffect(syncResumed) {
         if (!syncResumed) return@LaunchedEffect
@@ -530,9 +565,11 @@ fun PhoneApp(
     DvTheme(darkTheme = darkTheme, accent = appearance.accentBase) {
         CompositionLocalProvider(LocalRepo provides repo) {
             SystemBarIcons(dark = DvTheme.palette.isDark)
+            val hasUpdate = updateController.state is UpdateUiState.Available
+            val tabs = remember(hasUpdate) { phoneTabs(hasUpdate) }
             Box(Modifier.fillMaxSize()) {
                 DvScaffold(
-                    tabs = PhoneTabs,
+                    tabs = tabs,
                     selectedTab = tab,
                     onTab = { next ->
                         privateSession.onTabSelected(next)
@@ -620,6 +657,7 @@ fun PhoneApp(
                                 onReconnect = { scope.launch { repo.reconnect(it) } },
                                 // 设置页里那个旧列表的删除也走同一套二次确认。
                                 onRemoveSource = { deletingSource = it },
+                                updateController = updateController,
                             )
                         }
                     }
@@ -901,6 +939,19 @@ fun PhoneApp(
                         privateSession.enter(id)
                     },
                 )
+
+                // 更新弹层挂根层：启动自动查到新版时不一定在设置页，离开关于页
+                // 也不影响下载 / 关闭状态。
+                updateController.dialog?.let { release ->
+                    UpdateDialog(
+                        currentVersion = appVersion,
+                        release = release,
+                        downloading = updateController.state as? UpdateUiState.Downloading,
+                        onDismiss = { updateController.dismissDialog() },
+                        onOpenPage = { updateController.openDownloadPage(release) },
+                        onDownload = { updateController.downloadAndInstall(release) },
+                    )
+                }
 
                 // 统一暗色应用内通知的宿主：页面与弹层里经 DvToasts.show 触发的
                 // 全部通知在此显示（替代系统 Toast 的白底卡片）；底部居中、浮在

@@ -1,8 +1,5 @@
 package com.dvplayer.ui.phone.screens
 
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -39,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,13 +42,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dvplayer.core.DvCore
 import com.dvplayer.core.SourceConfig
-import com.dvplayer.data.ApkUpdater
 import com.dvplayer.data.AppearanceMode
 import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DiscoverPrefs
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackPrefs
-import com.dvplayer.data.UpdateChecker
 import com.dvplayer.data.UpdatePrefs
 import com.dvplayer.data.sourceSubtitle
 import com.dvplayer.design.DvAccent
@@ -64,8 +57,6 @@ import com.dvplayer.design.DvRadius
 import com.dvplayer.design.DvSlider
 import com.dvplayer.design.DvSpace
 import com.dvplayer.design.DvTheme
-import com.dvplayer.design.DvToastDuration
-import com.dvplayer.design.DvToasts
 import com.dvplayer.design.DvType
 import com.dvplayer.ui.phone.ui.SourceConfigIcon
 import com.dvplayer.design.TabReserve
@@ -74,10 +65,7 @@ import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.player.SubtitleStyleEditor
 import com.dvplayer.ui.phone.ui.PickerSheet
 import com.dvplayer.ui.phone.ui.ScreenHeader
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -672,76 +660,23 @@ internal fun SettingsSyncPage(
 /**
  * 「关于」子页面：版本、共享核心版本、检查更新。
  *
- * 更新检查原来挂在设置页进入时自动查一次；入口搬进本子页面后，检查跟着
- * 搬到进入「关于」时触发，逻辑不变（命中缓存瞬时返回，手动检查走 force）。
+ * 更新检查由 [PhoneUpdateController] 统一持有：启动时后台查一次，进入本页
+ * 只补一次非强制检查（命中缓存瞬时返回，手动检查走 force）；弹层挂在
+ * PhoneApp 根层，离开本页或自动发现新版时也能正常显示。
  */
 @Composable
 internal fun SettingsAboutPage(
     version: String,
     onBack: () -> Unit,
+    update: PhoneUpdateController,
 ) {
-    val context = LocalContext.current
+    val controller = update
     // 共享核心版本：jniLibs 里的 .so 旧没旧，
     // 这里一眼能看，不用解包 APK 才知道。
     val coreVersion = remember { DvCore.version }
-    // 「下载加速」代理：本页编辑即存，检查 / 下载时读现值。
-    val updatePrefs = remember { UpdatePrefs(context) }
+    val updatePrefs = controller.prefs
 
-    // 更新检查：进本子页面自动查一次（命中缓存就是瞬时的），点「检查更新」走 force。
-    val scope = rememberCoroutineScope()
-    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
-    var updateDialog by remember { mutableStateOf<UpdateChecker.Release?>(null) }
-
-    fun checkUpdate(force: Boolean) {
-        if (updateState is UpdateUiState.Checking || updateState is UpdateUiState.Downloading) return
-        updateState = UpdateUiState.Checking
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                // 拆包后同一版有多个 APK，传设备 ABI 让检查挑能装的那个。
-                UpdateChecker.check(
-                    currentVersion = version,
-                    abis = Build.SUPPORTED_ABIS.toList(),
-                    force = force,
-                    proxy = updatePrefs.githubProxy,
-                )
-            }
-            updateState = result.toUiState()
-            // 手动检查才发现新版就弹窗；自动检查只把状态写在行里，不打断用户。
-            (updateState as? UpdateUiState.Available)?.let { if (force) updateDialog = it.release }
-        }
-    }
-
-    fun downloadAndInstall(release: UpdateChecker.Release) {
-        if (updateState is UpdateUiState.Downloading) return
-        // Android 8+ 装 APK 要用户单独授权；没授权先跳授权页，回来再点一次。
-        if (!ApkUpdater.canInstall(context)) {
-            DvToasts.show("请先允许 DVPlayer 安装未知应用", DvToastDuration.LONG_MS)
-            ApkUpdater.openInstallPermission(context)
-            return
-        }
-        updateState = UpdateUiState.Downloading(release, 0, release.sizeBytes)
-        scope.launch {
-            try {
-                val apk = withContext(Dispatchers.IO) {
-                    ApkUpdater.prune(context, release)
-                    ApkUpdater.download(context, release, proxy = updatePrefs.githubProxy) { done, total ->
-                        updateState = UpdateUiState.Downloading(release, done, total)
-                    }
-                }
-                updateState = UpdateUiState.Available(release)
-                updateDialog = null
-                ApkUpdater.install(context, apk)
-            } catch (err: CancellationException) {
-                // 页面销毁 / 重建时协程被取消：下载已停，别弹一个假的「下载失败」。
-                throw err
-            } catch (err: Exception) {
-                updateState = UpdateUiState.Available(release)
-                DvToasts.show(err.message ?: "下载失败", DvToastDuration.LONG_MS)
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) { checkUpdate(force = false) }
+    LaunchedEffect(controller) { controller.check(force = false) }
 
     SettingsSubPage(title = "关于", onBack = onBack) {
         item {
@@ -752,32 +687,15 @@ internal fun SettingsAboutPage(
                 SettingDivider()
                 UpdateProxyRow(updatePrefs)
                 SettingDivider()
-                UpdateRow(updateState, tone = SettingTone.Teal) {
-                    when (val state = updateState) {
-                        is UpdateUiState.Available -> updateDialog = state.release
+                UpdateRow(controller.state, tone = SettingTone.Teal) {
+                    when (val state = controller.state) {
+                        is UpdateUiState.Available -> controller.openDialog(state.release)
                         is UpdateUiState.Checking, is UpdateUiState.Downloading -> Unit
-                        else -> checkUpdate(force = true)
+                        else -> controller.check(force = true)
                     }
                 }
             }
         }
-    }
-
-    updateDialog?.let { release ->
-        UpdateDialog(
-            currentVersion = version,
-            release = release,
-            downloading = updateState as? UpdateUiState.Downloading,
-            onDismiss = { if (updateState !is UpdateUiState.Downloading) updateDialog = null },
-            onOpenPage = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl)))
-                }.onFailure {
-                    DvToasts.show("没有可用的浏览器")
-                }
-            },
-            onDownload = { downloadAndInstall(release) },
-        )
     }
 }
 

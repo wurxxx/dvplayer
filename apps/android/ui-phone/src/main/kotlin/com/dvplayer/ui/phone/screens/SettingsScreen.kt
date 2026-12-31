@@ -118,7 +118,7 @@ internal enum class SettingsRoute {
  * 参数、默认值、持久化键全部不变，只是按原来的分组搬进子页面。
  */
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     repo: DvRepository,
     appearance: AppearancePrefs,
     playback: PlaybackPrefs,
@@ -129,14 +129,11 @@ fun SettingsScreen(
     onAddSource: () -> Unit,
     onReconnect: (String) -> Unit,
     onRemoveSource: (SourceConfig) -> Unit,
+    updateController: PhoneUpdateController,
 ) {
-    val context = LocalContext.current
-    // 「关于」入口的摘要和关于子页面共用同一个版本号，这里读一次就够。
-    val version = remember {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "0.1.0"
-    }
+    // 「关于」入口的摘要和关于子页面共用同一个版本号与更新状态。
+    val version = updateController.version
+    val update = updateController
 
     // 子页面路由：旋转等配置变化不退回主页；切走 tab 再回来（本组合离开
     // 屏幕）会重建，回到主页——和设置页原本的一次性页面心智一致。
@@ -154,6 +151,7 @@ fun SettingsScreen(
             danmaku = danmaku,
             discover = discover,
             version = version,
+            update = update,
             onOpen = { route = it },
         )
 
@@ -212,6 +210,7 @@ fun SettingsScreen(
         SettingsRoute.About -> SettingsAboutPage(
             version = version,
             onBack = { route = null },
+            update = update,
         )
     }
 }
@@ -230,10 +229,12 @@ private fun SettingsHome(
     danmaku: DanmakuPrefs,
     discover: DiscoverPrefs,
     version: String,
+    update: PhoneUpdateController,
     onOpen: (SettingsRoute) -> Unit,
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
+    val availableRelease = (update.state as? UpdateUiState.Available)?.release
     val sourceCount = repo.normalConfigs.size
     // 同步摘要读实时值：SyncPrefs 是构造时一次性读 SharedPreferences 的，
     // 子页面里存的是它自己那份；主页这边不 remember 跨导航的实例，而是
@@ -377,7 +378,7 @@ private fun SettingsHome(
                         glyph = DvGlyph.Settings,
                         tone = SettingTone.Slate,
                         label = "关于",
-                        subtitle = version,
+                        subtitle = availableRelease?.let { "发现新版本 ${it.version}" } ?: version,
                         onClick = { onOpen(SettingsRoute.About) },
                         trailing = { EntryChevron() },
                     )

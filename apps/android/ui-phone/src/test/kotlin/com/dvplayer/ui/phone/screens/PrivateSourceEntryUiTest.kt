@@ -278,7 +278,7 @@ class PrivateSourceEntryUiTest {
 
     private fun renderPhoneApp(repo: FakeRepo) {
         compose.setContent {
-            PhoneApp(injectedRepo = repo)
+            PhoneApp(injectedRepo = repo, autoCheckUpdate = false)
         }
         compose.waitForIdle()
         compose.waitUntil(5_000) { repo.ready }

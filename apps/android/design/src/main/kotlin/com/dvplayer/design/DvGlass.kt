@@ -62,6 +62,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -86,7 +88,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-data class DvTab(val label: String, val glyph: DvGlyph)
+data class DvTab(val label: String, val glyph: DvGlyph, val badge: Boolean = false)
 
 /** 背景抓图降采样倍数：4 倍后 720×1280 变成 180×320，保留色块、丢掉细节。 */
 private const val BackdropDivisor = 4
@@ -604,12 +606,25 @@ private fun TabItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            DvGlyph(
-                glyph = tab.glyph,
-                tint = tint,
-                sizeDp = if (iconOnly) 24 else 23,
-                strokeWidth = if (selected) 0.080f else 0.060f,
-            )
+            Box {
+                DvGlyph(
+                    glyph = tab.glyph,
+                    tint = tint,
+                    sizeDp = if (iconOnly) 24 else 23,
+                    strokeWidth = if (selected) 0.080f else 0.060f,
+                )
+                if (tab.badge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-2).dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(p.danger)
+                            .semantics { contentDescription = "有更新" },
+                    )
+                }
+            }
             if (!iconOnly) {
                 Text(
                     text = tab.label,
