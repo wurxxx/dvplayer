@@ -21,6 +21,9 @@ final class RowOffsetBridgeTests: XCTestCase {
     func testReportsCurrentHorizontalOffset() async throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
                               styleMask: [.borderless, .resizable], backing: .buffered, defer: true)
+        // 生产形态：行滚动视图与背景视图是同一容器里的兄弟，背景与行同帧。
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView = container
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = false
@@ -28,18 +31,19 @@ final class RowOffsetBridgeTests: XCTestCase {
         // documentView 比 clip 宽：才是「能横滚」的行。maxX 应为 1000 - 200 = 800。
         let doc = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 100))
         scroll.documentView = doc
-        window.contentView = scroll
+        container.addSubview(scroll)
 
         // 让 clip / document 的尺寸真正落定（离屏窗口不会自动布局）。
         window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
         scroll.layoutSubtreeIfNeeded()
 
-        // 桥贴在 clip 里（生产里它是行的背景视图），rowScroll 兜底找祖先里的横滚。
-        let bridge = RowOffsetView(frame: .zero)
+        // 桥与行滚动视图同帧挂在一起（生产里它是行的背景视图），
+        // rowScroll 经 RowScrollLocator 按帧吻合找行。
+        let bridge = RowOffsetView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         var reports: [(CGFloat, CGFloat)] = []
         bridge.onScroll = { x, mx in reports.append((x, mx)) }
-        scroll.contentView.addSubview(bridge)
+        container.addSubview(bridge)
 
         // 首次挂载：attach 找到横滚，`.initial` 报一次当前偏移（此时为 0）。
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -54,7 +58,7 @@ final class RowOffsetBridgeTests: XCTestCase {
         // 让桥重新挂载：移出再移回视图树，viewDidMoveToWindow 重新 attach，
         // `.initial` 重报——读到的应是推走之后的 300，证明报回的是实时偏移。
         bridge.removeFromSuperview()
-        scroll.contentView.addSubview(bridge)
+        container.addSubview(bridge)
         try? await Task.sleep(nanoseconds: 600_000_000)
 
         XCTAssertEqual(reports.last?.0, 300, "重新挂载后应报回实时偏移 300")

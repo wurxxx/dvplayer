@@ -74,6 +74,60 @@ final class RowWheelView: NSView {
     }
 }
 
+/// 横向行滚动视图定位器。
+///
+/// 行的背景视图（滚轮 / 偏移 / 跳段桥）由 SwiftUI 贴在行 NSScrollView 的同一
+/// 帧上。旧找法上行到 PlatformGroupContainer 后取兄弟子树里第一个横向可滚视图：
+/// 多行被物化进同一个容器时（首页 LazyVStack 常见），先命中的常是相邻行的滚动
+/// 视图——点本行箭头滚的是上一行，偏移桥也挂到上一行的 KVO 上（箭头显隐与翻页
+/// 锚点全错位）。改为从祖先子树收候选横向滚动视图，取帧与背景视图自身帧最吻合
+/// 的那个；没有吻合的返回 nil，调用方按原逻辑重试或记日志。
+enum RowScrollLocator {
+    /// 背景视图与行滚动视图的帧容差（点）：布局舍入在亚点级，相邻行差着数百点。
+    static let tolerance: CGFloat = 8
+
+    static func resolve(for view: NSView) -> NSScrollView? {
+        guard view.window != nil, view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let target = view.convert(view.bounds, to: nil)
+        var node: NSView? = view.superview
+        while let current = node {
+            var candidates: [NSScrollView] = []
+            collectHorizontalScrolls(in: current, into: &candidates)
+            if !candidates.isEmpty {
+                var best: NSScrollView?
+                var bestDistance = CGFloat.greatestFiniteMagnitude
+                for scroll in candidates {
+                    let distance = frameDistance(scroll, target)
+                    if distance < bestDistance {
+                        bestDistance = distance
+                        best = scroll
+                    }
+                }
+                if let best, bestDistance <= tolerance { return best }
+            }
+            node = current.superview
+        }
+        return nil
+    }
+
+    private static func frameDistance(_ scroll: NSScrollView, _ target: NSRect) -> CGFloat {
+        let frame = scroll.convert(scroll.bounds, to: nil)
+        return max(abs(frame.minX - target.minX), abs(frame.minY - target.minY),
+                   abs(frame.maxX - target.maxX), abs(frame.maxY - target.maxY))
+    }
+
+    private static func collectHorizontalScrolls(in view: NSView, into out: inout [NSScrollView]) {
+        if let scroll = view as? NSScrollView,
+           let document = scroll.documentView,
+           document.bounds.width > scroll.contentView.bounds.width + 1 {
+            out.append(scroll)
+        }
+        for child in view.subviews {
+            collectHorizontalScrolls(in: child, into: &out)
+        }
+    }
+}
+
 /// 横向行「滚到第 N 项」：SwiftUI 的 `scrollTo` 在单元格刚插入时不可靠，
 /// 这里直接找到行自己的 NSScrollView 设横向偏移（选集快捷段 / 1-30、31-60；
 /// 横向行的箭头翻页也走这里——惰性行里未物化的项 `scrollTo(id)` 够不到）。
@@ -143,53 +197,8 @@ final class RowJumpView: NSView {
         }
     }
 
-    /// 背景视图和这一行的 `NSScrollView` 在同一个 SwiftUI 容器里，
-    /// 按兄弟节点找，比顺着 superview 往上碰运气稳。
-    private var rowScroll: NSScrollView? {
-        var node: NSView? = superview
-        while let current = node {
-            if String(describing: type(of: current)).contains("PlatformGroupContainer") {
-                for sibling in current.subviews {
-                    if let scroll = Self.firstHorizontalScroll(in: sibling) {
-                        return scroll
-                    }
-                }
-            }
-            node = current.superview
-        }
-
-        // 兜底：上一级能横向滚的那个。
-        return horizontalScrollAncestor
-    }
-
-    private static func firstHorizontalScroll(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView,
-           let document = scroll.documentView,
-           document.bounds.width > scroll.contentView.bounds.width + 1 {
-            return scroll
-        }
-
-        for child in view.subviews {
-            if let found = firstHorizontalScroll(in: child) {
-                return found
-            }
-        }
-
-        return nil
-    }
-
-    private var horizontalScrollAncestor: NSScrollView? {
-        var node: NSView? = superview
-        while let current = node {
-            if let scroll = current as? NSScrollView,
-               let document = scroll.documentView,
-               document.bounds.width > scroll.contentView.bounds.width + 1 {
-                return scroll
-            }
-            node = current.superview
-        }
-        return nil
-    }
+    /// 本行自己的横向滚动视图：按帧吻合定位（见 `RowScrollLocator`）。
+    private var rowScroll: NSScrollView? { RowScrollLocator.resolve(for: self) }
 }
 
 /// 横向行滚动偏移桥：把行当前的横向偏移报回 SwiftUI。
@@ -261,46 +270,9 @@ final class RowOffsetView: NSView {
         onScroll?(x, maxX)
     }
 
-    /// 和 `RowJumpView` 同一套找法：按兄弟节点找这一行的横向 NSScrollView。
-    /// 先认 SwiftUI 放背景视图的容器（按类型名 PlatformGroupContainer）；类型名
-    /// 是 SwiftUI 的内部实现，哪天改名就认不出来了——所以同时逐级往上记一个
-    /// 不依赖类型名的候选：祖先子树里第一个横向可滚的视图。背景视图就贴在行的
-    /// NSScrollView 旁边，往上第一个命中的通常就是这一行的；更高一级真出现
-    /// 类型名容器时仍以它为准。
+    /// 和 `RowJumpView` 同一套找法：按帧吻合定位本行的横向 NSScrollView
+    /// （见 `RowScrollLocator`），不再靠容器类型名与兄弟顺序猜。
     private static func rowScroll(for view: NSView) -> NSScrollView? {
-        var node: NSView? = view.superview
-        var fallback: NSScrollView?
-        while let current = node {
-            if String(describing: type(of: current)).contains("PlatformGroupContainer") {
-                for sibling in current.subviews {
-                    if let scroll = firstHorizontalScroll(in: sibling) {
-                        return scroll
-                    }
-                }
-            } else if fallback == nil {
-                fallback = firstHorizontalScroll(in: current)
-            }
-            node = current.superview
-        }
-
-        // 兜底：类型名没认出来时，用逐级记下的候选（含「上一级自己能横向滚」
-        // 的情形：firstHorizontalScroll 先查自身再查子树）。
-        return fallback
-    }
-
-    private static func firstHorizontalScroll(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView,
-           let document = scroll.documentView,
-           document.bounds.width > scroll.contentView.bounds.width + 1 {
-            return scroll
-        }
-
-        for child in view.subviews {
-            if let found = firstHorizontalScroll(in: child) {
-                return found
-            }
-        }
-
-        return nil
+        RowScrollLocator.resolve(for: view)
     }
 }
