@@ -37,28 +37,34 @@ pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 pub const NORMAL_TIMEOUT: Duration = Duration::from_secs(15);
 pub const PLAY_TIMEOUT: Duration = Duration::from_secs(30);
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(35);
-/// 全进程同时存活的 JS 运行时上限；超出直接报可重试错误，不无限开线程。
+/// 全进程同时存在的 JS 运行时对象上限（按 `Worker` 计数，不等已取消线程退出）。
 pub const MAX_RUNTIME_WORKERS: usize = 8;
+/// 槽位满时先等一小段时间：重连/替换源时旧 `Worker` 可能正在被取消，
+/// 立即报错会把「旧实例还没退、新实例已经起」误判成真的超过上限。
+const RUNTIME_SLOT_WAIT: Duration = Duration::from_secs(2);
 static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 struct WorkerSlot;
 impl WorkerSlot {
     fn acquire() -> Result<Self> {
+        let deadline = Instant::now() + RUNTIME_SLOT_WAIT;
         loop {
             let current = ACTIVE_WORKERS.load(Ordering::Acquire);
-            if current >= MAX_RUNTIME_WORKERS {
+            if current < MAX_RUNTIME_WORKERS
+                && ACTIVE_WORKERS
+                    .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return Ok(Self);
+            }
+            if Instant::now() >= deadline {
                 return Err(MediaError::Custom {
                     code: "RUNTIME_LIMIT".into(),
                     message: "活跃的自定义源运行时过多，请关闭其它源后重试".into(),
                     retryable: true,
                 });
             }
-            if ACTIVE_WORKERS
-                .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Ok(Self);
-            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -616,9 +622,14 @@ fn build_http_request(name: &str, payload: &Value, deadline: Instant) -> Result<
 use url::Url;
 
 struct Worker {
-    tx: mpsc::Sender<Job>,
+    tx: Option<mpsc::Sender<Job>>,
     interrupt: InterruptState,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// 槽位跟随 `Worker` 所有权：源被替换 / 超时重建时，旧运行时一经取消就
+    /// 立刻归还配额，不再等已取消的后台线程真正退出。否则「旧线程还没退、
+    /// 新线程已经起」会让活跃数虚高（4 个源切前后台重连时会瞬间占满 8 个槽位，
+    /// 再建一个就报 RUNTIME_LIMIT）。
+    _slot: WorkerSlot,
 }
 
 struct Job {
@@ -635,7 +646,7 @@ struct Job {
 
 impl Worker {
     fn spawn(kind: ScriptKind, source: Arc<Vec<u8>>, state: Arc<Mutex<InstanceState>>, cache_path: Option<std::path::PathBuf>, initial_timeout: Duration) -> Result<Self> {
-        // 槽位随线程生命周期释放；spawn 失败时局部值在返回前释放。
+        // 槽位先由 spawn 本地持有，成功后交给 Worker；任何失败路径都在返回前释放。
         let slot = WorkerSlot::acquire()?;
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<InterruptState, String>>();
@@ -651,7 +662,6 @@ impl Worker {
             .name(format!("dv-custom-js-{}", kind.as_str()))
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
-                let _slot = slot;
                 let shared: SharedHost = Rc::new(RefCell::new(HostState {
                     cache: cache::Cache::new(cache_path),
                     active: false,
@@ -777,7 +787,7 @@ impl Worker {
             })
             .map_err(|err| MediaError::Other(format!("无法启动脚本线程：{err}")))?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(interrupt)) => Ok(Self { tx, interrupt, handle: Some(handle) }),
+            Ok(Ok(interrupt)) => Ok(Self { tx: Some(tx), interrupt, handle: Some(handle), _slot: slot }),
             Ok(Err(message)) => {
                 let _ = handle.join();
                 Err(MediaError::Custom {
@@ -798,11 +808,19 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.interrupt.cancel.cancel();
         self.interrupt.deadline_ms.store(0, Ordering::Relaxed);
-        // 通道关闭后线程会退出；不无限等待可能卡在宿主调用的线程。
-        if let Some(handle) = self.handle.take() {
-            if handle.is_finished() {
-                let _ = handle.join();
-            }
+        // 先关闭发送端，空闲在 rx.recv() 的线程才会立刻醒来退出。
+        let _ = self.tx.take();
+        // 给线程一个很短的收尾窗口：空闲线程与被打断的 JS 通常毫秒级退出，
+        // 能 join 就清理干净；卡在阻塞宿主调用里的线程不无限等待，槽位已经由
+        // `_slot` 在本对象析构时归还。窗口保持很小：`reset_worker()` 是在持有
+        // worker 锁（外层还有 hub 写锁）时 drop 掉的，等太久会挡住其它源的查询。
+        let Some(handle) = self.handle.take() else { return };
+        let deadline = Instant::now() + Duration::from_millis(20);
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
         }
     }
 }
@@ -1039,12 +1057,16 @@ impl JsInstance {
             let Some(worker) = guard.as_ref() else {
                 return Err(MediaError::Other("脚本运行时未启动".into()));
             };
-            (worker.tx.clone(), worker.interrupt.clone())
+            let Some(tx) = worker.tx.as_ref() else {
+                return Err(MediaError::Other("脚本运行时未启动".into()));
+            };
+            (tx.clone(), worker.interrupt.clone())
         };
         let deadline = Instant::now() + timeout;
         let (reply_tx, reply_rx) = mpsc::channel();
         let job = Job { method: method.to_string(), req, settings, caps, enforce_caps, policy, cancel: cancel.clone(), deadline, reply: reply_tx };
         if tx.send(job).is_err() {
+            drop(tx);
             self.reset_worker();
             return Err(MediaError::Custom {
                 code: "SCRIPT_ERROR".into(),
@@ -1058,6 +1080,7 @@ impl JsInstance {
                 cancel.cancel();
                 interrupt.cancel.cancel();
                 interrupt.deadline_ms.store(now_ms(), Ordering::Relaxed);
+                drop(tx);
                 self.reset_worker();
                 if cancel.is_cancelled() {
                     Err(MediaError::Custom {
