@@ -68,11 +68,14 @@ final class ScrollMetrics: ObservableObject {
 /// 页面滚动样式：系统 `ScrollView` 的 `NSScrollView` 会自己画一层底色
 /// （深色主题下也是一块浅色），滚动条按设计隐藏。
 struct ScrollStyler: NSViewRepresentable {
-    var metrics: ScrollMetrics?
+    var metrics: ScrollMetrics? = nil
+    /// 页面滚动隐藏系统滚动条（要显示时由右侧自绘一条）；弹窗小卡片保留系统滚动条。
+    var hidesScrollers: Bool = true
 
     func makeNSView(context: Context) -> NSView {
         let probe = ScrollStyleProbe(frame: .zero)
         probe.metrics = metrics
+        probe.hidesScrollers = hidesScrollers
         probe.scheduleConfigure()
         return probe
     }
@@ -80,6 +83,7 @@ struct ScrollStyler: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard let probe = view as? ScrollStyleProbe else { return }
         probe.metrics = metrics
+        probe.hidesScrollers = hidesScrollers
         probe.scheduleConfigure()
     }
 }
@@ -92,6 +96,7 @@ struct ScrollStyler: NSViewRepresentable {
 /// 变成死循环，页面就画不出来。所以：只在值真的不同时才写。
 private final class ScrollStyleProbe: NSView {
     weak var metrics: ScrollMetrics?
+    var hidesScrollers = true
 
     /// 只是背景探针，不参与命中测试：它被 `background` 拉到整页大小，
     /// 默认实现会返回自己，把底下所有 SwiftUI 控件（返回按钮、首页的
@@ -115,23 +120,25 @@ private final class ScrollStyleProbe: NSView {
         while let current = node {
             if let scroll = current as? NSScrollView {
                 if scroll.drawsBackground { scroll.drawsBackground = false }
-                // 系统滚动条一律藏掉；要显示时由右侧自绘的那条画。
-                if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
-                if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
-                // 只把 hasVerticalScroller 设成 false 不够：传统（legacy）滚动样式下
-                // NSScrollView 仍然给滚动条留 17pt，document 比 clip 窄一截，
-                // 页面右边就空出一条缝。overlay 样式不占宽度，但改完要重新
-                // tile 一次几何才会按新样式重算。
-                if scroll.scrollerStyle != .overlay {
-                    scroll.scrollerStyle = .overlay
-                    scroll.tile()
-                }
-                if scroll.autohidesScrollers != true { scroll.autohidesScrollers = true }
-                if scroll.verticalScrollElasticity != .allowed {
-                    scroll.verticalScrollElasticity = .allowed
-                }
-                if scroll.horizontalScrollElasticity != .none {
-                    scroll.horizontalScrollElasticity = .none
+                if hidesScrollers {
+                    // 系统滚动条一律藏掉；要显示时由右侧自绘的那条画。
+                    if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+                    if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
+                    // 只把 hasVerticalScroller 设成 false 不够：传统（legacy）滚动样式下
+                    // NSScrollView 仍然给滚动条留 17pt，document 比 clip 窄一截，
+                    // 页面右边就空出一条缝。overlay 样式不占宽度，但改完要重新
+                    // tile 一次几何才会按新样式重算。
+                    if scroll.scrollerStyle != .overlay {
+                        scroll.scrollerStyle = .overlay
+                        scroll.tile()
+                    }
+                    if scroll.autohidesScrollers != true { scroll.autohidesScrollers = true }
+                    if scroll.verticalScrollElasticity != .allowed {
+                        scroll.verticalScrollElasticity = .allowed
+                    }
+                    if scroll.horizontalScrollElasticity != .none {
+                        scroll.horizontalScrollElasticity = .none
+                    }
                 }
                 metrics?.scrollView = scroll
                 break
@@ -145,6 +152,11 @@ extension View {
     /// 透明底 + 隐藏系统滚动条（`metrics` 有值时右侧自绘一条）。
     func pageScrollBackground(metrics: ScrollMetrics? = nil) -> some View {
         background(ScrollStyler(metrics: metrics))
+    }
+
+    /// 只把系统 `ScrollView` 的底色清透明，保留系统滚动条（弹窗内小卡片用）。
+    func transparentScrollBackground() -> some View {
+        background(ScrollStyler(hidesScrollers: false))
     }
 }
 

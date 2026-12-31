@@ -20,7 +20,8 @@ public sealed record UpdateCheckResult(
     string? Url = null,
     string? AssetUrl = null,
     string? AssetSha256 = null,
-    long? AssetSize = null);
+    long? AssetSize = null,
+    string? Notes = null);
 
 /// <summary>
 /// GitHub 加速代理：拼在 GitHub 地址前面（如
@@ -154,8 +155,30 @@ public static class UpdateService
             $"发现新版本 v{version}",
             version,
             ReleasesUrl,
-            asset);
+            asset,
+            Notes: FakeNotes);
     }
+
+    /// <summary>自检 / 截图用：一份典型形态的 Release 正文（分组标题 + 列表条目）。</summary>
+    public const string FakeNotes = """
+        ## 更新内容
+
+        ### 播放与详情页
+
+        - 详情页新增预告片播放入口：豆瓣源优先，不可用时自动回退 TMDB 外链。
+        - 「标记已看」按钮的状态与标记目标跟随当前选中的集。
+
+        ### 服务器与连接
+
+        - 修复服务器列表源卡长时间停留「正在连接…」不收敛的问题：
+          连接结果即时回报，各源状态数秒内收敛到已连接或失败。
+        - 自定义源新增 HTTP 代理（可选）设置入口；留空表示直连。
+
+        ### 内容源与发现
+
+        - 豆瓣接口被风控时文案更友好；多路结果合并展示。
+        - 失败保留上次成功的数据并标注可能过期。
+        """;
 
     /// <summary>把「有没有新版本」写给侧栏；只有变化时才触发事件。</summary>
     private static void SetAvailability(UpdateCheckResult result)
@@ -248,11 +271,15 @@ public static class UpdateService
             // 代理返回的 html_url 不可信：统一落到项目自己的 Release 页。
             var link = !trusted || string.IsNullOrWhiteSpace(url) ? ReleasesUrl : url;
             var asset = trusted ? PickAsset(root) : null;
+            var notes = root.TryGetProperty("body", out var bodyElement) &&
+                        bodyElement.ValueKind == JsonValueKind.String
+                ? bodyElement.GetString()
+                : null;
 
             return IsNewer(latest, currentVersion)
                 ? new UpdateCheckResult(
                     UpdateCheckStatus.Available, $"发现新版本 v{latest}", latest, link,
-                    asset?.Url, asset?.Sha256, asset?.Size)
+                    asset?.Url, asset?.Sha256, asset?.Size, notes)
                 : new UpdateCheckResult(
                     UpdateCheckStatus.UpToDate,
                     $"已是最新版本（v{Normalize(currentVersion)}）");

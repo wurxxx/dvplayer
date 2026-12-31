@@ -45,6 +45,20 @@
                    Foreground="{DynamicResource MutedBrush}"
                    TextWrapping="Wrap" LineHeight="21" Margin="0,14,0,0" />
 
+        <!-- Release 正文：分组标题 + 圆点条目，超高时在卡片内滚动 -->
+        <Border x:Name="NotesCard" Margin="0,14,0,0" Visibility="Collapsed"
+                MaxHeight="240"
+                Background="{DynamicResource SurfaceHoverBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="{StaticResource TokenRadiusPoster}">
+          <ScrollViewer x:Name="NotesScroll"
+                        VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="NotesPanel" Margin="12,11,12,11" />
+          </ScrollViewer>
+        </Border>
+
         <StackPanel x:Name="StatusRow" Orientation="Horizontal" Margin="0,14,0,0"
                     Visibility="Collapsed">
           <ProgressBar x:Name="StatusProgress" Width="18" Height="18"

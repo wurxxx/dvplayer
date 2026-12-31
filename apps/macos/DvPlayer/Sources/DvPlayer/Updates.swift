@@ -58,6 +58,8 @@ struct AvailableUpdate {
     let url: URL
     /// 当前平台架构的安装包；Release 里没附 / 没有可信摘要时为空。
     var asset: UpdateAsset? = nil
+    /// Release 正文（markdown），更新弹窗里展示「更新内容」。
+    var notes: String? = nil
 
     var assetURL: URL? { asset?.url }
 }
@@ -69,7 +71,7 @@ struct AvailableUpdate {
 actor UpdateChecker {
     enum Result {
         case upToDate(current: String)
-        case available(version: String, url: URL, asset: UpdateAsset?)
+        case available(version: String, url: URL, asset: UpdateAsset?, notes: String?)
         case noRelease
         case failed(String)
     }
@@ -91,6 +93,7 @@ actor UpdateChecker {
         let tag_name: String
         let html_url: String
         let assets: [Asset]?
+        let body: String?
     }
 
     func check(currentVersion: String, proxy: String? = nil,
@@ -161,7 +164,8 @@ actor UpdateChecker {
 
             return Self.isNewer(version, than: currentVersion)
                 ? .available(version: version, url: url,
-                             asset: trusted ? Self.pickAsset(release.assets ?? []) : nil)
+                             asset: trusted ? Self.pickAsset(release.assets ?? []) : nil,
+                             notes: release.body)
                 : .upToDate(current: Self.normalize(currentVersion))
         } catch let error as URLError where error.code == .notConnectedToInternet {
             return .failed("网络不可用")

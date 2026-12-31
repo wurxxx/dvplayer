@@ -654,7 +654,8 @@ final class AppState: ObservableObject {
             let update = AvailableUpdate(
                 version: fake,
                 url: ProjectInfo.releasesURL,
-                asset: UpdateAsset(url: asset, sha256: digest, size: size))
+                asset: UpdateAsset(url: asset, sha256: digest, size: size),
+                notes: Self.fakeUpdateNotes)
             availableUpdate = update
             updatePrompt = update
 
@@ -678,8 +679,9 @@ final class AppState: ObservableObject {
     /// `prompt` 为真时同时弹出启动更新卡片（只有启动检查传 true）。
     func applyUpdateCheck(_ result: UpdateChecker.Result, prompt: Bool = false) {
         switch result {
-        case .available(let version, let url, let asset):
-            let update = AvailableUpdate(version: version, url: url, asset: asset)
+        case .available(let version, let url, let asset, let notes):
+            let update = AvailableUpdate(version: version, url: url, asset: asset,
+                                         notes: notes)
             availableUpdate = update
             if prompt {
                 updatePrompt = update
@@ -690,6 +692,27 @@ final class AppState: ObservableObject {
             break
         }
     }
+
+    /// 截图巡检的假 Release 正文：分组标题 + 列表条目，形态和真实 Release 一致。
+    static let fakeUpdateNotes = """
+        ## 更新内容
+
+        ### 播放与详情页
+
+        - 详情页新增预告片播放入口：豆瓣源优先，不可用时自动回退 TMDB 外链。
+        - 「标记已看」按钮的状态与标记目标跟随当前选中的集。
+
+        ### 服务器与连接
+
+        - 修复服务器列表源卡长时间停留「正在连接…」不收敛的问题：
+          连接结果即时回报，各源状态数秒内收敛到已连接或失败。
+        - 自定义源新增 HTTP 代理（可选）设置入口；留空表示直连。
+
+        ### 内容源与发现
+
+        - 豆瓣接口被风控时文案更友好；多路结果合并展示。
+        - 失败保留上次成功的数据并标注可能过期。
+        """
 
     // MARK: - 连接
 

@@ -69,6 +69,73 @@ public partial class UpdateDialog : Window
             MessageText.Text = $"当前版本 v{currentVersion}。这个版本没有可直接安装的"
                                + "安装包，请打开 Release 页面自己下载。";
         }
+
+        ApplyNotes(result.Notes);
+    }
+
+    /// <summary>把 Release 正文渲染进更新说明卡；没有正文时整张卡收起。</summary>
+    private void ApplyNotes(string? raw)
+    {
+        var lines = Services.UpdateNotes.Parse(raw);
+        NotesPanel.Children.Clear();
+        if (lines.Count == 0)
+        {
+            NotesCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        for (var index = 0; index < lines.Count; index++)
+        {
+            var line = lines[index];
+            if (line.Heading)
+            {
+                var heading = new TextBlock
+                {
+                    Text = line.Text,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, index == 0 ? 0 : 9, 0, 0),
+                };
+                heading.SetResourceReference(TextBlock.ForegroundProperty, "AccentInkBrush");
+                NotesPanel.Children.Add(heading);
+                continue;
+            }
+
+            var row = new Grid
+            {
+                Margin = new Thickness(0, index == 0 ? 0 : 5, 0, 0),
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = new GridLength(1, GridUnitType.Star),
+            });
+
+            var dot = new TextBlock
+            {
+                Text = "·",
+                FontSize = 12.5,
+                Margin = new Thickness(0, 0, 7, 0),
+            };
+            dot.SetResourceReference(TextBlock.ForegroundProperty, "FaintBrush");
+            Grid.SetColumn(dot, 0);
+            row.Children.Add(dot);
+
+            var text = new TextBlock
+            {
+                Text = line.Text,
+                FontSize = 12.5,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            Grid.SetColumn(text, 1);
+            row.Children.Add(text);
+            NotesPanel.Children.Add(row);
+        }
+
+        NotesCard.Visibility = Visibility.Visible;
     }
 
     private async void OnUpdateClick(object sender, RoutedEventArgs e)

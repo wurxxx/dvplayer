@@ -185,6 +185,8 @@
   （GitHub Releases 的 latest，10 分钟缓存），发现新版本时按钮变成「下载更新」。
   应用启动时后台查一次，有新版就在侧栏左下角版本号下面加一行「可更新 vX」，
   点开直接落在「设置 → 关于」。侧栏显示应用版本（悬停提示里是共享核心版本）。
+  启动更新卡片读取 Release 正文并展示「更新内容」（分组标题 + 圆点条目，超高时
+  卡内滚动，最多 40 行，`UpdateNotes.parse` 与 Android 同口径）。
 - Emby 源播放实测（2026-11-21）：一台 Emby 4.9.3 实例（https + openresty 反代、
   HTTP 代理）直链 `Static=true` 在 mac 上正常出画，mpv 解出 4K HEVC + 2 条音轨；
   每 10 秒 `Progress`、关窗 `Stopped` 都能落盘（服务器 `PlaybackPositionTicks`

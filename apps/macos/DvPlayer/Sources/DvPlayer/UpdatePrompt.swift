@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+private struct NotesHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 /// 启动时检测到新版本后盖在整窗上的更新卡片。
 ///
 /// 三个出口：立即更新（应用内下载并替换）、自己下载（打开 Release 页）、
@@ -11,6 +18,7 @@ struct UpdatePromptView: View {
 
     @EnvironmentObject private var state: AppState
     @ObservedObject private var installer = UpdateInstaller.shared
+    @State private var notesHeight: CGFloat = 0
 
     private var busy: Bool {
         installer.phase == .downloading || installer.phase == .installing
@@ -18,6 +26,80 @@ struct UpdatePromptView: View {
 
     private var hasAsset: Bool {
         update.assetURL != nil
+    }
+
+    private var notes: [UpdateNoteLine] {
+        UpdateNotes.parse(update.notes)
+    }
+
+    /// Release 正文：分组标题 + 圆点条目；内容短时按实测高度收紧，
+    /// 超过 240pt 才切成卡内滚动。
+    private var notesCard: some View {
+        let height = notesHeight > 0 ? min(notesHeight, 240) : nil
+        return Group {
+            if notesHeight > 240 {
+                ScrollView(.vertical, showsIndicators: true) {
+                    notesContent
+                        .transparentScrollBackground()
+                        .background(notesHeightReader)
+                }
+                .frame(height: 240)
+            } else {
+                notesContent
+                    .background(notesHeightReader)
+            }
+        }
+        .frame(height: height, alignment: .top)
+        .background(Theme.surfaceHover, in: RoundedRectangle(cornerRadius: Theme.radiusPoster))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusPoster)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+        .onPreferenceChange(NotesHeightKey.self) { measured in
+            if abs(measured - notesHeight) > 0.5 {
+                notesHeight = measured
+            }
+        }
+    }
+
+    private var notesHeightReader: some View {
+        GeometryReader { geo in
+            Color.clear.preference(key: NotesHeightKey.self, value: geo.size.height)
+        }
+    }
+
+    private var notesContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(notes.indices, id: \.self) { index in
+                noteRow(notes[index], index: index)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func noteRow(_ line: UpdateNoteLine, index: Int) -> some View {
+        if line.heading {
+            Text(line.text)
+                .font(.system(size: Tokens.micro, weight: .semibold))
+                .foregroundStyle(Theme.accentInk)
+                .padding(.top, index == 0 ? 0 : 3)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("·")
+                    .font(.system(size: Tokens.caption))
+                    .foregroundStyle(Theme.faint)
+                Text(line.text)
+                    .font(.system(size: Tokens.caption))
+                    .foregroundStyle(Theme.muted)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     var body: some View {
@@ -50,6 +132,11 @@ struct UpdatePromptView: View {
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 14)
+
+                if !notes.isEmpty {
+                    notesCard
+                        .padding(.top, 14)
+                }
 
                 if !hasAsset {
                     Text("这个版本没有可直接安装的本机安装包，请点「自己下载」。")

@@ -1632,7 +1632,7 @@ struct SettingsPage: View {
                     Button(updateButtonTitle) {
                         if availableAsset != nil {
                             Task { @MainActor in await startInAppUpdate() }
-                        } else if case .available(_, let url, _) = updateState {
+                        } else if case .available(_, let url, _, _) = updateState {
                             NSWorkspace.shared.open(url)
                         } else {
                             Task { @MainActor in await checkUpdates(force: true) }
@@ -1705,7 +1705,7 @@ struct SettingsPage: View {
     /// 正在下载 / 安装的版本状态（只对当前查到的版本生效）。
     private var installerText: String? {
         guard let version = installer.version,
-              case .available(let available, _, _) = updateState,
+              case .available(let available, _, _, _) = updateState,
               available == version else { return nil }
         switch installer.phase {
         case .idle:
@@ -1723,7 +1723,7 @@ struct SettingsPage: View {
 
     /// 当前版本有没有附上本机架构的安装包（有才能应用内更新）。
     private var availableAsset: URL? {
-        if case .available(_, _, let asset) = updateState {
+        if case .available(_, _, let asset, _) = updateState {
             return asset?.url
         }
         return nil
@@ -1742,7 +1742,7 @@ struct SettingsPage: View {
         switch updateState {
         case .upToDate(let current):
             return "已是最新版本（v\(current)）"
-        case .available(let version, _, let asset):
+        case .available(let version, _, let asset, _):
             return asset == nil
                 ? "发现新版本 v\(version)（没有可用的本机安装包，请自己下载）"
                 : "发现新版本 v\(version)"
