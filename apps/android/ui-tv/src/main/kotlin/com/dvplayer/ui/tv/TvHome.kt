@@ -1,5 +1,6 @@
 package com.dvplayer.ui.tv
 
+import android.view.ViewTreeObserver
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -61,11 +62,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.Text
 import com.dvplayer.core.CatalogLibrary
+import com.dvplayer.data.HomeCard
 import com.dvplayer.data.HomeFeed
 import com.dvplayer.data.HomeHero
+import com.dvplayer.data.HomeRow
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
@@ -120,6 +124,10 @@ fun HomeScreen(
     activeSourceId: String? = null,
     /** 服务器库卡 OK：进该库内容页（库 id + 显示名；路由在宿主 TvRoot）。 */
     onOpenHubLibrary: (libraryId: String, title: String) -> Unit = { _, _ -> },
+    /** 首页覆盖层（媒体库宫格 / 内容页）关闭时递增：把焦点还给打开它的库卡。 */
+    focusRestoreTick: Int = 0,
+    /** 首页当前在最上层（无覆盖层 / 抽屉）：窗口重获焦点时才把焦点还给上次的卡。 */
+    homeActive: Boolean = true,
 ) {
     val palette = DvTheme.palette
     val repo = LocalDvRepo.current
@@ -127,6 +135,20 @@ fun HomeScreen(
     // 滚动自持（顶栏撤掉后 TvRoot 不再有焦点桥，顶栏 DOWN/UP 桥连同
     // 「焦点回 Hero 复位滚动」的特判一起退役）。
     val scrollState = rememberScrollState()
+    // 首页最后拿到焦点的那张可还原卡（库卡 / 继续观看 / 最近添加）：从播放页、
+    // 详情页回来或媒体库覆盖层关闭后按它把焦点请回去，不落回默认首个可聚焦项。
+    // 卡片行额外记 rowKey + itemId + 原下标：静默刷新把播完 / 已看的卡从行里
+    // 移除时，按当前请求器表回退到同列邻近卡，不请一个已脱离节点的旧请求器。
+    var lastHomeFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    var lastHomeCard by remember { mutableStateOf<HomeCardFocus?>(null) }
+    val rowCardFocus = remember {
+        mutableStateOf<Map<String, Map<String, FocusRequester>>>(emptyMap())
+    }
+    // 逐行列表状态：跨行导航要把目标行滚到目标列后焦点才落得上去
+    // （LazyRow 只合成视口窗口内的卡），按行 key 创建后复用。
+    val rowListStates = remember {
+        mutableStateOf<Map<String, LazyListState>>(emptyMap())
+    }
     val slides = remember(feed.heroes, feed.rows) {
         val heroes = feed.heroes
         if (heroes.isNotEmpty()) {
@@ -243,6 +265,9 @@ fun HomeScreen(
         repo.ready && catalogStarted && !homeError &&
             !(catalogLoading && libraryCards.isEmpty() && catalogError == null)
     var manageLibraries by remember { mutableStateOf(false) }
+    // 管理弹层关闭时递增：弹层关闭后焦点不在首页任何卡上，等一帧把环还给
+    // 打开弹层前的最后焦点（同媒体库覆盖层关闭的 focusRestoreTick）。
+    var manageRestoreTick by remember { mutableIntStateOf(0) }
     // 初始焦点：数据就绪后落播放按钮。TvRoot 的窗口焦点监听太早——那时 Hero
     // 还没组合，requestFocus 静默失败，TV 焦点系统把初始环给了当时唯一可聚焦
     // 的顶部胶囊（环干等胶囊）。这里在 Hero 组合出来后补要一次；
@@ -254,7 +279,81 @@ fun HomeScreen(
     // 就是「按下没反应 / 焦点乱跳」。
     var userNavigated by remember { mutableStateOf(false) }
     val focusScope = rememberCoroutineScope()
-    LaunchedEffect(slides.isNotEmpty()) {
+    // 焦点还原两条触发：
+    // 1) 首页跳详情 / 播放 Activity 再返回：本 Activity 窗口重新拿到焦点后把焦点
+    //    还给离开前那张卡（等一帧，避开系统 / Compose 回前台时的默认落焦）；
+    // 2) 首页内媒体库覆盖层关闭（focusRestoreTick +1）：节点移除后等一帧再请焦。
+    val homeActiveNow = homeActive && !manageLibraries
+    val homeView = LocalView.current
+    fun restoreHomeFocus() {
+        focusScope.launch {
+            androidx.compose.runtime.withFrameNanos { }
+            fun tryFocus(requester: FocusRequester): Boolean =
+                runCatching { requester.requestFocus() }.getOrDefault(false)
+            suspend fun focusCard(rowKey: String, card: HomeCard, index: Int): FocusRequester? {
+                val requester = rowCardFocus.value[rowKey]?.get(card.itemId) ?: return null
+                if (tryFocus(requester)) return requester
+                // LazyRow 视口外尚未合成：滚到目标列后再请一次。
+                val state = rowListStates.value[rowKey] ?: return null
+                state.scrollToItem(index)
+                androidx.compose.runtime.withFrameNanos { }
+                return if (tryFocus(requester)) requester else null
+            }
+            val tracked = lastHomeCard
+            if (tracked != null) {
+                val resolved = resolveHomeCardFocus(tracked, feed.rows, rowCardFocus.value)
+                if (resolved != null) {
+                    val (rowKey, index) = resolved
+                    val card = feed.rows.firstOrNull { it.key == rowKey }?.cards?.getOrNull(index)
+                    if (card != null) {
+                        val focused = focusCard(rowKey, card, index)
+                        if (focused != null) {
+                            lastHomeFocus = focused
+                            lastHomeCard = HomeCardFocus(rowKey, card.itemId, index)
+                            return@launch
+                        }
+                    }
+                }
+                // 原卡被移除且行内回退没落上（或整行消失）：先试旧请求器（若只是
+                // 请求器表尚未合并，同 itemId 复用的旧请求器仍有效），再退到首个
+                // 有卡行的首卡，最后回 Hero 播放钮。
+                lastHomeFocus?.let { if (tryFocus(it)) return@launch }
+                val fallbackRow = feed.rows.firstOrNull { it.cards.isNotEmpty() }
+                val fallbackCard = fallbackRow?.cards?.firstOrNull()
+                if (fallbackRow != null && fallbackCard != null) {
+                    val focused = focusCard(fallbackRow.key, fallbackCard, 0)
+                    if (focused != null) {
+                        lastHomeFocus = focused
+                        lastHomeCard = HomeCardFocus(fallbackRow.key, fallbackCard.itemId, 0)
+                        return@launch
+                    }
+                }
+                if (tryFocus(heroPlayFocus)) {
+                    lastHomeFocus = heroPlayFocus
+                    lastHomeCard = null
+                }
+                return@launch
+            }
+            val target = lastHomeFocus ?: return@launch
+            if (tryFocus(target)) return@launch
+            if (tryFocus(heroPlayFocus)) lastHomeFocus = heroPlayFocus
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(homeView, homeActiveNow) {
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (!hasFocus || !homeActiveNow) return@OnWindowFocusChangeListener
+            if (lastHomeFocus == null && lastHomeCard == null) return@OnWindowFocusChangeListener
+            restoreHomeFocus()
+        }
+        homeView.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        onDispose { homeView.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+    }
+    androidx.compose.runtime.LaunchedEffect(focusRestoreTick, manageRestoreTick) {
+        if (focusRestoreTick <= 0 && manageRestoreTick <= 0) return@LaunchedEffect
+        if (lastHomeFocus == null && lastHomeCard == null) return@LaunchedEffect
+        restoreHomeFocus()
+    }
+    androidx.compose.runtime.LaunchedEffect(slides.isNotEmpty()) {
         if (slides.isNotEmpty()) {
             // 两层保险：TvRoot 的窗口焦点监听 + 这里的轮询。requestFocus 在窗口
             // 焦点到达前会「成功但落空」（实测环时有时无），所以重试
@@ -373,6 +472,10 @@ fun HomeScreen(
                                 },
                                 onPlay = { hero -> onPlayItem(hero.itemId) },
                                 onDetail = { hero -> onOpenDetail(hero.detailId) },
+                                onActionFocused = {
+                                    lastHomeFocus = it
+                                    lastHomeCard = null
+                                },
                                 fadeEnd = washTop,
                                 playFocus = heroPlayFocus,
                                 modifier = Modifier.fillMaxSize(),
@@ -416,7 +519,13 @@ fun HomeScreen(
                         onOpenDrawer = onOpenDrawer,
                         onFocusChange = { hasFocus ->
                             // 焦点落胶囊 / 设置按钮 = 回顶路径终点：页面复位回顶，Hero 完整可见。
-                            if (hasFocus) focusScope.launch { scrollState.scrollTo(0) }
+                            // 这两个控件不参与「返回还原到上次卡片」：清掉卡片记录，
+                            // 免得窗口重获焦点时把环从当前位置拉回旧卡。
+                            if (hasFocus) {
+                                lastHomeFocus = null
+                                lastHomeCard = null
+                                focusScope.launch { scrollState.scrollTo(0) }
+                            }
                         },
                     )
                 }
@@ -451,34 +560,38 @@ fun HomeScreen(
                             onOpenHubLibrary = { item ->
                                 onOpenHubLibrary(item.lib.id, item.title)
                             },
+                            onCardFocused = {
+                                lastHomeFocus = it
+                                lastHomeCard = null
+                            },
                         )
                         Spacer(Modifier.height(12.dp))
                     }
                 }
                 // 跨行焦点导航：navRows = 有卡片的行（空行不参与导航）；逐卡焦点
-                // 请求器按下标创建 / 复用——feed 流式填充、卡数会增长，按下标复用
-                // 避免整表替换时把已聚焦卡的请求器换掉丢焦点。
+                // 请求器按「行 key + 卡片 itemId」创建 / 复用——feed 流式填充、
+                // 静默刷新重排（如播过的续播卡移到最前）后仍是同一张卡的请求器，
+                // 焦点还原不会落到同列的另一张卡上。
                 val navRows = feed.rows.filter { it.cards.isNotEmpty() }
-                val rowCardFocus = remember { mutableStateOf<List<List<FocusRequester>>>(emptyList()) }
-                // 逐行列表状态：跨行导航要把目标行滚到目标列后焦点才落得上去
-                // （LazyRow 只合成视口窗口内的卡），按行序创建后复用。
-                val rowListStates = remember { mutableStateOf<List<LazyListState>>(emptyList()) }
                 val navScope = rememberCoroutineScope()
                 val rowCardSignature = navRows.joinToString("|") { row ->
-                    row.cards.joinToString(",") { it.itemId }
+                    row.key + ":" + row.cards.joinToString(",") { it.itemId }
                 }
                 androidx.compose.runtime.LaunchedEffect(rowCardSignature) {
-                    val old = rowCardFocus.value
-                    rowCardFocus.value = navRows.mapIndexed { ri, row ->
-                        val list = old.getOrNull(ri).orEmpty().toMutableList()
-                        while (list.size < row.cards.size) list.add(FocusRequester())
-                        if (list.size > row.cards.size) {
-                            list.subList(row.cards.size, list.size).clear()
-                        }
-                        list
+                    rowCardFocus.value = mergeRowCardFocusRequesters(rowCardFocus.value, navRows)
+                    val oldStates = rowListStates.value
+                    rowListStates.value = navRows.associate { row ->
+                        row.key to (oldStates[row.key] ?: LazyListState())
                     }
-                    rowListStates.value = navRows.mapIndexed { ri, _ ->
-                        rowListStates.value.getOrNull(ri) ?: LazyListState()
+                    // 正在聚焦的续播卡被静默刷新移除（播完 / 已看）：窗口仍在首页
+                    // 时立刻按同列邻近卡回补焦点，不等下一次返回 / 覆盖层关闭。
+                    val tracked = lastHomeCard
+                    val trackedGone = tracked != null && (
+                        navRows.firstOrNull { it.key == tracked.rowKey }
+                            ?.cards?.none { it.itemId == tracked.itemId } ?: true
+                        )
+                    if (trackedGone && homeActiveNow && homeView.hasWindowFocus()) {
+                        restoreHomeFocus()
                     }
                 }
                 var navRowIndex = 0
@@ -493,6 +606,8 @@ fun HomeScreen(
                     Column {
                         feed.rows.forEach { row ->
                             val ri = if (row.cards.isEmpty()) -1 else navRowIndex.also { navRowIndex++ }
+                            val cardFocusRequesters =
+                                rowCardFocusList(rowCardFocus.value, row).orEmpty()
                             // 路由约定：继续观看行直接进播放，其余行先落详情页。
                             TvCardRow(
                                 title = row.title,
@@ -501,10 +616,8 @@ fun HomeScreen(
                                 onOpenItem = { card ->
                                     if (row.key == "resume") onPlayItem(card.itemId) else onOpenDetail(card.itemId)
                                 },
-                                cardFocusRequesters =
-                                    if (ri >= 0) rowCardFocus.value.getOrElse(ri) { emptyList() }
-                                    else emptyList(),
-                                listState = rowListStates.value.getOrNull(ri),
+                                cardFocusRequesters = cardFocusRequesters,
+                                listState = rowListStates.value[row.key],
                                 onVerticalNav =
                                     if (ri >= 0) { ci, down ->
                                         val targetRi = if (down) ri + 1 else ri - 1
@@ -519,9 +632,9 @@ fun HomeScreen(
                                             // 焦点，否则请求器未挂载会落空；吞键避免回落
                                             // 到会误落的几何搜索（见 TvRowCard 注释）。
                                             val index = ci.coerceAtMost(target.cards.size - 1)
-                                            val state = rowListStates.value.getOrNull(targetRi)
-                                            val requester =
-                                                rowCardFocus.value.getOrNull(targetRi)?.getOrNull(index)
+                                            val state = rowListStates.value[target.key]
+                                            val requester = rowCardFocus.value[target.key]
+                                                ?.get(target.cards[index].itemId)
                                             if (state != null && requester != null) {
                                                 navScope.launch {
                                                     state.scrollToItem(index)
@@ -531,6 +644,12 @@ fun HomeScreen(
                                             true
                                         }
                                     } else null,
+                                onCardFocused = { card, index, requester ->
+                                    if (requester != null) {
+                                        lastHomeFocus = requester
+                                        lastHomeCard = HomeCardFocus(row.key, card.itemId, index)
+                                    }
+                                },
                             )
                             // 行间观感间距保持 18dp：两行 LazyRow 的 contentPadding 纵向
                             // 各占 8dp（共 16dp），行间隔距收窄到 10dp 补齐。
@@ -552,10 +671,71 @@ fun HomeScreen(
                 onRename = { key, alias -> libraryPrefs.rename(keys, key, alias) },
                 onHide = { key, hidden -> libraryPrefs.setHidden(keys, key, hidden) },
                 onReset = { libraryPrefs.reset() },
-                onClose = { manageLibraries = false },
+                onClose = {
+                    manageLibraries = false
+                    manageRestoreTick++
+                },
             )
         }
     }
+}
+
+/** 首页卡片行最后聚焦的卡：行 key + 卡片 itemId + 聚焦时下标（移除时按列回退）。 */
+internal data class HomeCardFocus(val rowKey: String, val itemId: String, val index: Int)
+
+/**
+ * 按当前行与请求器表解析焦点还原目标（行 key + 卡下标）。
+ *
+ * 原卡还在（可能已被重排）按 itemId 命中；被静默刷新移除（播完 / 已看）时
+ * 回退到同一行的同列邻近卡（下标收口到行尾）；整行消失则回退到首个有卡的行。
+ * 请求器表还没合并到当前卡时返回 null，调用方再退旧请求器 / 首卡。
+ */
+internal fun resolveHomeCardFocus(
+    tracked: HomeCardFocus,
+    rows: List<HomeRow>,
+    focus: Map<String, Map<String, FocusRequester>>,
+): Pair<String, Int>? {
+    val sameRow = rows.firstOrNull { it.key == tracked.rowKey && it.cards.isNotEmpty() }
+    val row = sameRow ?: rows.firstOrNull { it.cards.isNotEmpty() } ?: return null
+    val rowFocus = focus[row.key] ?: return null
+    val sameIndex = if (sameRow != null) {
+        row.cards.indexOfFirst { it.itemId == tracked.itemId }
+    } else {
+        -1
+    }
+    val index = if (sameIndex >= 0) {
+        sameIndex
+    } else {
+        tracked.index.coerceIn(0, row.cards.size - 1)
+    }
+    val card = row.cards[index]
+    if (!rowFocus.containsKey(card.itemId)) return null
+    return row.key to index
+}
+
+/**
+ * 逐行逐卡焦点请求器表：按「行 key + 卡片 itemId」索引并复用。按下标复用会让
+ * 继续观看按 lastPlayed 重排后，焦点还原落到同列的另一张卡上；按 itemId 复用
+ * 后同一张卡始终是同一个 [FocusRequester]。
+ */
+internal fun mergeRowCardFocusRequesters(
+    old: Map<String, Map<String, FocusRequester>>,
+    rows: List<HomeRow>,
+): Map<String, Map<String, FocusRequester>> = rows.associate { row ->
+    val prev = old[row.key].orEmpty()
+    row.key to row.cards.associate { card ->
+        card.itemId to (prev[card.itemId] ?: FocusRequester())
+    }
+}
+
+/** 行内逐卡请求器（与 `row.cards` 对齐）；表未就绪 / 缺卡时回 null（不挂请求器）。 */
+internal fun rowCardFocusList(
+    focus: Map<String, Map<String, FocusRequester>>,
+    row: HomeRow,
+): List<FocusRequester>? {
+    val rowMap = focus[row.key] ?: return null
+    if (!row.cards.all { rowMap.containsKey(it.itemId) }) return null
+    return row.cards.map { rowMap.getValue(it.itemId) }
 }
 
 /**
@@ -806,6 +986,7 @@ private fun TvHero(
     onControlsFocusChange: (Boolean) -> Unit,
     onPlay: (HomeHero) -> Unit,
     onDetail: (HomeHero) -> Unit,
+    onActionFocused: ((FocusRequester) -> Unit)? = null,
     fadeEnd: Color,
     playFocus: FocusRequester,
     modifier: Modifier = Modifier,
@@ -966,6 +1147,7 @@ private fun TvHero(
                     filled = true,
                     focusRequester = playFocus,
                     onControlsFocusChange = onControlsFocusChange,
+                    onFocused = { onActionFocused?.invoke(playFocus) },
                     onClick = { onPlay(hero) },
                 )
                 TvHeroAction(
@@ -973,6 +1155,7 @@ private fun TvHero(
                     filled = false,
                     focusRequester = detailFocus,
                     onControlsFocusChange = onControlsFocusChange,
+                    onFocused = { onActionFocused?.invoke(detailFocus) },
                     onClick = { onDetail(hero) },
                 )
             }
@@ -1010,6 +1193,7 @@ private fun TvHeroAction(
     filled: Boolean,
     focusRequester: FocusRequester,
     onControlsFocusChange: (Boolean) -> Unit,
+    onFocused: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1021,6 +1205,7 @@ private fun TvHeroAction(
             .onFocusChanged {
                 focused = it.isFocused
                 onControlsFocusChange(it.isFocused)
+                if (it.isFocused) onFocused?.invoke()
             }
             .clip(pill)
             .background(if (filled) Color.White else Color.White.copy(alpha = 0.13f))

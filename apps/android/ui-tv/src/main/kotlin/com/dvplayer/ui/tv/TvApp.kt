@@ -167,11 +167,6 @@ internal fun TvHomeFeedEffect(
     sourcePrefs: TvSourcePrefs,
     feed: HomeFeed,
 ) {
-    // 播放结束（最后一次上报落地后 PlaybackEvents.revision +1）：回首页时重拉一轮，
-    // 「继续观看」的进度条 / 剩余时间跟上刚看的进度；watchedRevision 覆盖本地源
-    // 播放跨过 95% 或标记已看后的「已看」角标（与手机侧 SourceHomeScreen 同口径）。
-    val playbackRevision by PlaybackEvents.revision.collectAsState()
-    val watchedRevision = repo.watchedRevision
     // 连接就绪后拉一次聚合 feed；行内是流式填充，不等最慢的源。
     // 源被添加 / 删除后（sourcesRevision 变了）重拉一轮，首页不用等下次启动；
     // 手动切源（activeSourceId 变了）同样重拉，首页立刻换成新源的数据。
@@ -182,10 +177,32 @@ internal fun TvHomeFeedEffect(
         repo.reconnecting,
         sourcePrefs.activeSourceId,
         feed.retryTick,
-        playbackRevision,
-        watchedRevision,
     ) {
         if (repo.ready) feed.load()
+    }
+    // 播放结束（最后一次上报落地后 PlaybackEvents.revision +1）或已看状态变化：
+    // 静默刷新两行——只更新「继续观看」进度 / 已看角标；不重排 hero、不中途把
+    // 空 / 半成品行发出去，从播放页返回首页时不会整页重新刷新、焦点也不丢。
+    val playbackRevision by PlaybackEvents.revision.collectAsState()
+    val watchedRevision = repo.watchedRevision
+    var seenPlaybackRevision by remember { mutableIntStateOf(playbackRevision) }
+    var seenWatchedRevision by remember { mutableIntStateOf(watchedRevision) }
+    androidx.compose.runtime.LaunchedEffect(
+        playbackRevision,
+        watchedRevision,
+        repo.ready,
+        // 切源 / 源增删 / 重连时取消在途静默刷新：旧源快照不覆盖新源主刷新
+        // （HomeFeed.load 内部也串行化了完整刷新与静默刷新）。
+        sourcePrefs.activeSourceId,
+        repo.sourcesRevision,
+        repo.connecting,
+        repo.reconnecting,
+    ) {
+        if (!repo.ready) return@LaunchedEffect
+        val changed = playbackRevision != seenPlaybackRevision || watchedRevision != seenWatchedRevision
+        seenPlaybackRevision = playbackRevision
+        seenWatchedRevision = watchedRevision
+        if (changed) feed.load(silent = true)
     }
 }
 
@@ -243,6 +260,9 @@ internal fun TvRoot(
     var hubLibraryOpen by rememberSaveable { mutableStateOf(false) }
     var hubLibraryId by rememberSaveable { mutableStateOf("") }
     var hubLibraryTitle by rememberSaveable { mutableStateOf("") }
+    // 首页覆盖层（媒体库宫格 / 服务器库内容页）关闭计数：递增通知首页把焦点
+    // 还给打开覆盖层的那张库卡，不落回默认首个可聚焦项。
+    var homeFocusTick by remember { mutableIntStateOf(0) }
     // 内存态隐私会话源 id 与隐藏入口弹窗链状态：绝不 rememberSaveable、绝不写持久当前源。
     var privateSourceId by remember { mutableStateOf<String?>(null) }
     var privateFlow by remember { mutableStateOf<TvPrivateFlow>(TvPrivateFlow.None) }
@@ -354,6 +374,9 @@ internal fun TvRoot(
                         hubLibraryOpen = true
                     },
                     activeSourceId = activeId,
+                    focusRestoreTick = homeFocusTick,
+                    homeActive = !libraryOpen && !hubLibraryOpen &&
+                        privateSourceId == null && privateFlow == TvPrivateFlow.None && !drawerOpen,
                 )
             } else {
                 Box(
@@ -409,13 +432,19 @@ internal fun TvRoot(
                     .fillMaxSize()
                     .background(palette.background),
             ) {
-                BackHandler(enabled = true) { libraryOpen = false }
+                BackHandler(enabled = true) {
+                    libraryOpen = false
+                    homeFocusTick++
+                }
                 TvCloudLibrary(
                     repo = repo,
                     libraryId = libraryId,
                     initialTitle = libraryTitle,
                     onOpenDetail = onOpenDetail,
-                    onBack = { libraryOpen = false },
+                    onBack = {
+                        libraryOpen = false
+                        homeFocusTick++
+                    },
                 )
             }
         }
@@ -427,13 +456,19 @@ internal fun TvRoot(
                     .fillMaxSize()
                     .background(palette.background),
             ) {
-                BackHandler(enabled = true) { hubLibraryOpen = false }
+                BackHandler(enabled = true) {
+                    hubLibraryOpen = false
+                    homeFocusTick++
+                }
                 TvHubLibrary(
                     repo = repo,
                     libraryId = hubLibraryId,
                     initialTitle = hubLibraryTitle,
                     onOpenDetail = onOpenDetail,
-                    onBack = { hubLibraryOpen = false },
+                    onBack = {
+                        hubLibraryOpen = false
+                        homeFocusTick++
+                    },
                 )
             }
         }

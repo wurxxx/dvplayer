@@ -56,6 +56,7 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     var browseResult: DiscoveryResult? = null
 
     var recordsResult: List<PlayRecord> = emptyList()
+    var recordsError: Throwable? = null
     val recordsCalls = AtomicInteger(0)
 
     var favoritesResult: Page<MediaItem> = Page()
@@ -68,11 +69,17 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     var itemsResult: Page<MediaItem> = Page()
     var itemsError: Throwable? = null
 
+    /** 按库 id 注入 items 失败（多源部分失败场景）；优先于 [itemsError]。 */
+    var itemsErrorByLibrary: Map<String, Throwable> = emptyMap()
+
     /**
      * [items] 的按页返回：非空时按 page 取（服务器库内容页「加载更多」的
      * 分页测试用）；页不在表里或表为空时回 [itemsResult]（既有口径不变）。
      */
     var itemsByPage: Map<Int, Page<MediaItem>> = emptyMap()
+
+    /** 按库 id 注入 items 返回（多源测试区分不同源）；缺省回 [itemsResult]。 */
+    var itemsByLibrary: Map<String, Page<MediaItem>> = emptyMap()
 
     /** [detail] 的返回；未设置时抛错（hero 补全管线按失败跳过）。 */
     var detailResult: MediaDetail? = null
@@ -116,6 +123,7 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     override suspend fun records(): List<PlayRecord> {
         recordsCalls.incrementAndGet()
         gate?.await()
+        recordsError?.let { throw it }
         return recordsResult
     }
 
@@ -165,8 +173,9 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
         pageSize: Int,
         query: ListQuery?,
     ): Page<MediaItem> {
+        itemsErrorByLibrary[libraryId]?.let { throw it }
         itemsError?.let { throw it }
-        return itemsByPage[page] ?: itemsResult
+        return itemsByLibrary[libraryId] ?: itemsByPage[page] ?: itemsResult
     }
 
     override suspend fun detail(itemId: String): MediaDetail {

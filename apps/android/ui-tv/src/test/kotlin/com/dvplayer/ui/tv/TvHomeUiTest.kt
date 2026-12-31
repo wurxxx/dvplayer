@@ -14,7 +14,9 @@ import com.dvplayer.core.MediaItem
 import com.dvplayer.core.MediaLibrary
 import com.dvplayer.core.Page
 import com.dvplayer.core.PlayRecord
+import com.dvplayer.data.HomeCard
 import com.dvplayer.data.HomeFeed
+import com.dvplayer.data.HomeRow
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TvSourcePrefs
 import com.dvplayer.design.DvTheme
@@ -22,6 +24,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -67,12 +71,14 @@ class TvHomeUiTest : TvScreenTestBase() {
         sourceId: String = "s1",
         position: Long = 300,
         duration: Long = 1200,
+        lastPlayed: Long? = null,
     ) = PlayRecord(
         itemId = itemId,
         title = title,
         sourceId = sourceId,
         positionSeconds = position,
         durationSeconds = duration,
+        lastPlayed = lastPlayed,
     )
 
     private fun library(sourceId: String = "s1") =
@@ -884,12 +890,16 @@ class TvHomeUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `playback close reloads continue watching progress`() {
-        // 播放页退出且最后一次上报落地后 PlaybackEvents +1：首页 effect 把
-        // revision 收进 key 重拉一轮，「继续观看」的剩余时间跟上刚看的进度。
+    fun `playback close reloads continue watching progress silently`() {
+        // 播放页退出且最后一次上报落地后 PlaybackEvents +1：首页静默刷新两行，
+        // 「继续观看」的剩余时间跟上刚看的进度；刷新在途时旧内容 / hero 原样保留，
+        // 不切 loading、不出空行、不重排 hero（返回首页不整页重刷）。
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "源一")
+            markConnected("s1", "源一")
             makeReady()
+            libraryResult = listOf(library())
+            itemsResult = Page(items = listOf(mediaItem("s1:m1", "英雄一"), mediaItem("s1:m2", "英雄二")))
             recordsResult = listOf(
                 playRecord("s1:r1", "追到一半", "s1", position = 300, duration = 1200),
             )
@@ -905,15 +915,248 @@ class TvHomeUiTest : TvScreenTestBase() {
             }
         }
         awaitUi { hasNode(remainingLabel(900)) }
+        awaitUi { feed.heroes.isNotEmpty() }
         compose.onNodeWithText(remainingLabel(900)).assertExists()
-        // 播放进度推进后再关闭：记录更新，通知落地。
+        val heroesBefore = feed.heroes
+        // 播放进度推进后再关闭：记录更新，通知落地；后台刷新挂起在 records 上。
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
         repo.recordsResult = listOf(
             playRecord("s1:r1", "追到一半", "s1", position = 600, duration = 1200),
         )
         PlaybackEvents.notifyPlaybackClosed("s1:r1")
+        awaitUi { repo.recordsCalls.get() >= 2 }
+        settle()
+        // 刷新在途：旧进度还在屏上，没有 loading / 空行闪烁，hero 没被重建。
+        assertFalse(feed.loading)
+        compose.onNodeWithText(remainingLabel(900)).assertExists()
+        compose.onNodeWithText(remainingLabel(600)).assertDoesNotExist()
+        assertSame(heroesBefore, feed.heroes)
+        gate.complete(Unit)
         awaitUi { hasNode(remainingLabel(600)) }
         compose.onNodeWithText(remainingLabel(600)).assertExists()
         compose.onNodeWithText(remainingLabel(900)).assertDoesNotExist()
+        assertSame(heroesBefore, feed.heroes)
+    }
+
+    @Test
+    fun `silent refresh keeps old resume row when records fetch fails`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            makeReady()
+            libraryResult = listOf(library())
+            itemsResult = Page(items = listOf(mediaItem("s1:m1", "旧片")))
+            recordsResult = listOf(
+                playRecord("s1:r1", "追到一半", "s1", position = 300, duration = 1200),
+            )
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertEquals(
+            listOf("s1:r1"),
+            feed.rows.first { it.key == "resume" }.cards.map { it.itemId },
+        )
+        // records 瞬断：静默刷新不能把失败当「没有继续观看」清空旧行；
+        // 同一轮里最近添加成功照常更新。
+        repo.recordsError = java.io.IOException("records down")
+        repo.itemsResult = Page(items = listOf(mediaItem("s1:m2", "新片")))
+        runBlocking { feed.load(silent = true) }
+        assertEquals(
+            listOf("s1:r1"),
+            feed.rows.first { it.key == "resume" }.cards.map { it.itemId },
+        )
+        assertEquals(
+            listOf("s1:m2"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+    }
+
+    @Test
+    fun `silent refresh keeps failed source cards in source order when others succeed`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            seedSource("s2", "源二")
+            seedSource("s3", "源三")
+            markConnected("s1")
+            markConnected("s2")
+            markConnected("s3")
+            makeReady()
+            libraryResult = listOf(library("s1"), library("s2"), library("s3"))
+            itemsByLibrary = mapOf(
+                "lib-s1" to Page(items = listOf(mediaItem("s1:m1", "源一片", "s1"))),
+                "lib-s2" to Page(items = listOf(mediaItem("s2:m2", "源二片", "s2"))),
+                "lib-s3" to Page(items = listOf(mediaItem("s3:m3", "源三片", "s3"))),
+            )
+            recordsResult = listOf(
+                playRecord("s1:r1", "追到一半", "s1", position = 300, duration = 1200),
+            )
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertEquals(
+            setOf("s1:m1", "s2:m2", "s3:m3"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId }.toSet(),
+        )
+        // 中间源二 items 失败、源一源三成功：静默刷新保留源二旧卡，只更新源一源三，
+        // 且交错顺序仍按 sources 原顺序（失败源旧卡不能落到末尾）。
+        repo.itemsByLibrary = mapOf(
+            "lib-s1" to Page(items = listOf(mediaItem("s1:m1b", "源一新片", "s1"))),
+            "lib-s3" to Page(items = listOf(mediaItem("s3:m3b", "源三新片", "s3"))),
+        )
+        repo.itemsErrorByLibrary = mapOf("lib-s2" to java.io.IOException("s2 down"))
+        runBlocking { feed.load(silent = true) }
+        // 交错顺序按 sources 原顺序重建：失败源 s2 留在原位，不能被追加到末尾。
+        val expected = repo.connections.filterValues { it.ok }.keys.map { sid ->
+            when (sid) {
+                "s1" -> "s1:m1b"
+                "s2" -> "s2:m2"
+                else -> "s3:m3b"
+            }
+        }
+        assertEquals(
+            expected,
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+    }
+
+    @Test
+    fun `silent refresh success clears previous all failed error state`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            makeReady()
+            libraryResult = listOf(library())
+            itemsError = java.io.IOException("items down")
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        assertTrue(feed.loadAllFailed)
+        repo.itemsError = null
+        repo.itemsResult = Page(items = listOf(mediaItem("s1:m1", "恢复片")))
+        runBlocking { feed.load(silent = true) }
+        assertFalse(feed.loadAllFailed)
+        assertNull(feed.loadError)
+        assertEquals(
+            listOf("s1:m1"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+    }
+
+    @Test
+    fun `silent refresh in flight is serialized with source switch reload`() {
+        val prefs = TvSourcePrefs(context).apply { setActive("s1") }
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            seedSource("s2", "源二")
+            markConnected("s1")
+            markConnected("s2")
+            makeReady()
+            libraryResult = listOf(library("s1"), library("s2"))
+            itemsByLibrary = mapOf(
+                "lib-s1" to Page(items = listOf(mediaItem("s1:m1", "源一片", "s1"))),
+                "lib-s2" to Page(items = listOf(mediaItem("s2:m2", "源二片", "s2"))),
+            )
+            recordsResult = listOf(
+                playRecord("s1:r1", "源一续播", "s1"),
+                playRecord("s2:r2", "源二续播", "s2"),
+            )
+        }
+        val feed = HomeFeed(repo) { prefs.activeSourceId.ifBlank { null } }
+        runBlocking { feed.load() }
+        assertEquals(
+            listOf("s1:m1"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        val silent = thread { runBlocking { feed.load(silent = true) } }
+        awaitUi { repo.recordsCalls.get() >= 2 }
+        // 静默刷新还卡在旧源 records 上：切源后启动完整刷新，必须等静默轮结束，
+        // 不能与它并发 publish 让旧源结果覆盖新源。
+        prefs.setActive("s2")
+        val main = thread { runBlocking { feed.load() } }
+        Thread.sleep(300)
+        assertEquals(2, repo.recordsCalls.get())
+        assertEquals(
+            listOf("s1:m1"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+        gate.complete(Unit)
+        silent.join(8_000)
+        main.join(8_000)
+        assertEquals(
+            listOf("s2:m2"),
+            feed.rows.first { it.key == "recent" }.cards.map { it.itemId },
+        )
+        assertEquals(
+            listOf("s2:r2"),
+            feed.rows.first { it.key == "resume" }.cards.map { it.itemId },
+        )
+    }
+
+    @Test
+    fun `row card focus requesters stay bound to the same card after reorder`() {
+        // 首页卡片行按「行 key + itemId」索引请求器：继续观看按 lastPlayed 重排后，
+        // 同一张卡仍拿到同一个 FocusRequester，焦点还原不会落到同列的另一张卡。
+        val r1 = HomeCard(itemId = "s1:r1", title = "追到一半", posterPath = null, sourceId = "s1")
+        val r2 = HomeCard(itemId = "s1:r2", title = "另一部", posterPath = null, sourceId = "s1")
+        val before = HomeRow("resume", "继续观看", listOf(r2, r1))
+        val focusBefore = mergeRowCardFocusRequesters(emptyMap(), listOf(before))
+        val r1Requester = focusBefore.getValue("resume").getValue("s1:r1")
+        assertEquals(
+            listOf(
+                focusBefore.getValue("resume").getValue("s1:r2"),
+                r1Requester,
+            ),
+            rowCardFocusList(focusBefore, before),
+        )
+        // 静默刷新重排：[追到一半, 另一部]。
+        val after = HomeRow("resume", "继续观看", listOf(r1, r2))
+        val focusAfter = mergeRowCardFocusRequesters(focusBefore, listOf(after))
+        assertSame(r1Requester, focusAfter.getValue("resume").getValue("s1:r1"))
+        assertEquals(r1Requester, rowCardFocusList(focusAfter, after)?.first())
+        // 新卡尚未建请求器时整行不挂（回 null，调用方回退空列表）。
+        val withNew = HomeRow(
+            "resume",
+            "继续观看",
+            listOf(r1, HomeCard(itemId = "s1:r3", title = "新卡", posterPath = null, sourceId = "s1")),
+        )
+        assertNull(rowCardFocusList(focusAfter, withNew))
+    }
+
+    @Test
+    fun `focus restore falls back to same column neighbor when tracked card is removed`() {
+        val r1 = HomeCard(itemId = "s1:r1", title = "追到一半", posterPath = null, sourceId = "s1")
+        val r2 = HomeCard(itemId = "s1:r2", title = "另一部", posterPath = null, sourceId = "s1")
+        val r3 = HomeCard(itemId = "s1:r3", title = "第三部", posterPath = null, sourceId = "s1")
+        val n1 = HomeCard(itemId = "s1:n1", title = "最近片", posterPath = null, sourceId = "s1")
+        val resume = HomeRow("resume", "继续观看", listOf(r1, r2, r3))
+        val recent = HomeRow("recent", "最近添加", listOf(n1))
+        val focus = mergeRowCardFocusRequesters(emptyMap(), listOf(resume, recent))
+        // 原卡还在但重排：按 itemId 命中新下标。
+        val reordered = HomeRow("resume", "继续观看", listOf(r3, r1, r2))
+        assertEquals(
+            "resume" to 1,
+            resolveHomeCardFocus(HomeCardFocus("resume", "s1:r1", 0), listOf(reordered, recent), focus),
+        )
+        // 播完 / 已看被移出继续观看：回退到同列邻近卡（原下标 1 的 r2 移走后 r3 补位）。
+        val removed = HomeRow("resume", "继续观看", listOf(r1, r3))
+        assertEquals(
+            "resume" to 1,
+            resolveHomeCardFocus(HomeCardFocus("resume", "s1:r2", 1), listOf(removed, recent), focus),
+        )
+        // 行尾被移除：下标收口到新的末列。
+        val tailRemoved = HomeRow("resume", "继续观看", listOf(r1, r2))
+        assertEquals(
+            "resume" to 1,
+            resolveHomeCardFocus(HomeCardFocus("resume", "s1:r3", 2), listOf(tailRemoved, recent), focus),
+        )
+        // 整行消失：回退到首个有卡的行。
+        assertEquals(
+            "recent" to 0,
+            resolveHomeCardFocus(HomeCardFocus("resume", "s1:r3", 2), listOf(recent), focus),
+        )
     }
 
     @Test

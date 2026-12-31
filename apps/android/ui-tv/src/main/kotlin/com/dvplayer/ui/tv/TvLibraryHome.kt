@@ -435,6 +435,8 @@ fun TvLibraryHomeRow(
     onManage: () -> Unit,
     /** 服务器库卡 OK：进该库内容页（[TvHubLibrary]，路由在宿主 TvRoot）。 */
     onOpenHubLibrary: (TvHubLibraryItem) -> Unit = {},
+    /** 库卡 / 管理钮拿到焦点时回报其请求器：首页记住最后焦点，返回时按它还原。 */
+    onCardFocused: ((FocusRequester) -> Unit)? = null,
 ) {
     val palette = DvTheme.palette
     val repo = LocalDvRepo.current
@@ -465,6 +467,7 @@ fun TvLibraryHomeRow(
                 onClick = onManage,
                 focusRequester = manageFocus,
                 onDescend = { runCatching { firstCardFocus()?.requestFocus() } },
+                onFocused = { onCardFocused?.invoke(manageFocus) },
             )
         }
         Spacer(Modifier.height(2.dp))
@@ -499,26 +502,30 @@ fun TvLibraryHomeRow(
                     when (card) {
                         is TvHomeLibraryCard.Hub -> {
                             val item = card.item
+                            val fr = cardFocus.getOrPut(card.key) { FocusRequester() }
                             TvHubLibraryCoverCard(
                                 repo = repo,
                                 item = item,
                                 cover = hubCovers[item.lib.id],
                                 onCover = { hubCovers[item.lib.id] = it },
-                                focusRequester = cardFocus.getOrPut(card.key) { FocusRequester() },
+                                focusRequester = fr,
                                 onAscend = { runCatching { manageFocus.requestFocus() } },
                                 onClick = { onOpenHubLibrary(item) },
+                                onFocused = { onCardFocused?.invoke(fr) },
                             )
                         }
                         is TvHomeLibraryCard.Catalog -> {
                             val item = card.item
+                            val fr = cardFocus.getOrPut(card.key) { FocusRequester() }
                             TvLibraryCoverCard(
                                 repo = repo,
                                 item = item,
                                 cover = covers[item.lib.id],
                                 onCover = { covers[item.lib.id] = it },
-                                focusRequester = cardFocus.getOrPut(card.key) { FocusRequester() },
+                                focusRequester = fr,
                                 onAscend = { runCatching { manageFocus.requestFocus() } },
                                 onClick = { onOpenLibrary(item) },
+                                onFocused = { onCardFocused?.invoke(fr) },
                             )
                         }
                     }
@@ -538,6 +545,7 @@ private fun TvHomeLibraryManageButton(
     onClick: () -> Unit,
     focusRequester: FocusRequester,
     onDescend: () -> Unit,
+    onFocused: () -> Unit = {},
 ) {
     val palette = DvTheme.palette
     var focused by remember { mutableStateOf(false) }
@@ -557,7 +565,10 @@ private fun TvHomeLibraryManageButton(
                     false
                 }
             }
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .background(if (focused) palette.glassPill else palette.glass, shape)
             .border(1.dp, Color.White.copy(alpha = 0.06f), shape)
@@ -620,6 +631,7 @@ private fun TvLibraryCoverCard(
     focusRequester: FocusRequester,
     onAscend: () -> Unit,
     onClick: () -> Unit,
+    onFocused: () -> Unit = {},
 ) {
     val palette = DvTheme.palette
     val lib = item.lib
@@ -681,7 +693,10 @@ private fun TvLibraryCoverCard(
                     false
                 }
             }
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             // 统一 1.06 档（核算见 [tvFocusScale] doc）：封面卡 260dp 居中放大
             // 每侧溢出 7.8dp，落在 LazyRow 8dp contentPadding 内，焦点环不被
@@ -785,6 +800,7 @@ private fun TvHubLibraryCoverCard(
     focusRequester: FocusRequester,
     onAscend: () -> Unit,
     onClick: () -> Unit,
+    onFocused: () -> Unit = {},
 ) {
     val palette = DvTheme.palette
     val lib = item.lib
@@ -839,7 +855,10 @@ private fun TvHubLibraryCoverCard(
                     false
                 }
             }
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             // 放大倍率与网盘库卡一致（见 [TvLibraryCoverCard] 的裁切核算）。
             .tvFocusScale(focused),

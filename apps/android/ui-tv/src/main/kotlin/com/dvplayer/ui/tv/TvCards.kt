@@ -112,6 +112,8 @@ fun TvCardRow(
     listState: LazyListState? = null,
     /** UP/DOWN 跨行回调：(卡下标, 是否向下)，返回是否已接管；null = 不做显式跨行。 */
     onVerticalNav: ((Int, Boolean) -> Boolean)? = null,
+    /** 卡拿到焦点时回报卡片、下标与请求器：首页记住最后焦点，返回时按它还原。 */
+    onCardFocused: ((HomeCard, Int, FocusRequester?) -> Unit)? = null,
 ) {
     val rowState = listState ?: rememberLazyListState()
     val palette = DvTheme.palette
@@ -149,6 +151,9 @@ fun TvCardRow(
                         cardIndex = index,
                         cardCount = cards.size,
                         onVerticalNav = onVerticalNav,
+                        onFocused = {
+                            onCardFocused?.invoke(card, index, cardFocusRequesters.getOrNull(index))
+                        },
                     )
                 }
             }
@@ -172,6 +177,8 @@ fun TvRowCard(
     cardCount: Int = 1,
     /** UP/DOWN 跨行回调：(卡下标, 是否向下)，返回是否已接管；null = 行跨交给默认焦点搜索。 */
     onVerticalNav: ((Int, Boolean) -> Boolean)? = null,
+    /** 卡拿到焦点时回调：首页记住最后焦点，返回时按它还原。 */
+    onFocused: (() -> Unit)? = null,
 ) {
     val palette = DvTheme.palette
     var focused by remember { mutableStateOf(false) }
@@ -186,7 +193,10 @@ fun TvRowCard(
         Modifier
             // 定宽：标题再长也在卡宽内省略，不把整行撑开。
             .width(width)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused?.invoke()
+            }
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent

@@ -1723,13 +1723,20 @@ private suspend fun <T> timed(block: suspend () -> T): Timed<T> {
  * 拿不到再远端探测码流头尾兜底路由；本地文件起播前探一次。
  * （只这一类源付探测延迟：有 DV 嫌疑而服务器元数据缺失 / 撒谎时标志不可信。）
  */
-private fun dvProfileForRoute(play: PlaySource, allowSelfSigned: Boolean): Int? {
+private fun dvProfileForRoute(
+    play: PlaySource,
+    allowSelfSigned: Boolean,
+    userAgent: String,
+): Int? {
     if (play.disc) return null
     if (play.url.contains("://")) {
         return play.dvProfile ?: runCatching {
             DolbyVisionProbe.probeRemote(
                 play.url,
-                play.headers.map { it.name to it.value },
+                // 与播放 / 容器探测同口径：源自带 UA 优先，缺省补统一 UA——
+                // 否则 HttpURLConnection 落回 Dalvik 默认 UA 被源站 WAF 挡掉。
+                DvUserAgent.withDefault(play.headers, userAgent)
+                    .map { it.name to it.value },
                 allowSelfSigned,
             )
         }.getOrNull()?.profile
@@ -1759,6 +1766,7 @@ private suspend fun load(
     return try {
         if (!repo.ready) repo.connect()
         if (repo.connectedCount() == 0) return Load.Failed("没有已连接的媒体源")
+        val userAgent = DvUserAgent.of(context)
 
         val sourceId = itemId.substringBefore(':', "")
         coroutineScope {
@@ -1832,7 +1840,7 @@ private suspend fun load(
             val cfg = repo.configs.firstOrNull { it.id == sourceId }
             val dvDeferred = async {
                 val play = playDeferred.await().value
-                timed { dvProfileForRoute(play, cfg?.allowSelfSigned ?: true) }
+                timed { dvProfileForRoute(play, cfg?.allowSelfSigned ?: true, userAgent) }
             }
             val probeDeferred = async {
                 val play = playDeferred.await().value
@@ -1850,7 +1858,7 @@ private suspend fun load(
                             // 与播放器同口径的身份头：飞牛等源按 UA 识别客户端，探测
                             // 缺统一 UA 时可能被挡（403）→ 容器误判未知拖到 mpv embed。
                             val probeHeaders = DvUserAgent
-                                .withDefault(play.headers, DvUserAgent.of(context))
+                                .withDefault(play.headers, userAgent)
                                 .map { it.name to it.value }
                             MatroskaProbe.probeInfo(
                                 play.url,

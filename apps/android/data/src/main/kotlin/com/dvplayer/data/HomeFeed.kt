@@ -14,6 +14,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** 首页行里的一张卡：徽标标出处，进度给续播进度条用。 */
 data class HomeCard(
@@ -134,6 +136,13 @@ class HomeFeed(
     /** hero 补全的世代号：每轮 load +1，还在跑的旧一轮结果作废。 */
     private var heroGeneration = 0
 
+    /**
+     * 串行化完整刷新与静默刷新：两类加载可能由不同 effect 同时发起（如播放
+     * 退出撞上切源 / 重试），串行后后启动的一轮不会与在途一轮并发 publish
+     * 互相覆盖旧源结果。
+     */
+    private val loadMutex = Mutex()
+
     companion object {
         /** 「最近添加」行每源取前几条（首页一屏放得下的量）。 */
         private const val RECENT_ROW_SIZE = 12
@@ -160,12 +169,25 @@ class HomeFeed(
         retryTick++
     }
 
-    suspend fun load() {
-        loading = true
-        // 轮首清空空手而归标记：重试在途时先收错误态（出加载胶囊），
-        // 新一轮跑完再按本轮结果重写，旧一轮的失败不短暂复现。
-        loadAllFailed = false
-        loadError = null
+    /**
+     * 拉一轮首页聚合 feed。
+     *
+     * [silent] = true 用于「从播放页返回」等后台刷新：保留现有行与 hero（不重排、
+     * 不中途把半成品行发出去、不切 loading / 错误态），全部取完才整表替换两行，
+     * 体感上只更新继续观看进度 / 已看角标，首页不会闪一下或跳回第一张 hero。
+     */
+    suspend fun load(silent: Boolean = false) {
+        loadMutex.withLock { loadLocked(silent) }
+    }
+
+    private suspend fun loadLocked(silent: Boolean) {
+        if (!silent) {
+            loading = true
+            // 轮首清空空手而归标记：重试在途时先收错误态（出加载胶囊），
+            // 新一轮跑完再按本轮结果重写，旧一轮的失败不短暂复现。
+            loadAllFailed = false
+            loadError = null
+        }
         try {
             // 上一轮有源库列表读取失败（源已连上但库列表被服务端拒绝）：重拉前
             // 先重取一次库列表与失败原因——错误态「重试」也走这条路径，服务端
@@ -198,13 +220,14 @@ class HomeFeed(
             val failureReasons = mutableMapOf<String, String>()
             // 继续观看（全源 records）与各源最近添加并行取：以前先串行等
             // records 回来才发每源 items，慢源记录会拖住整个首屏。两边谁先
-            // 回来谁先 publish，最后再合并一次。
-            val resumeRef = java.util.concurrent.atomic.AtomicReference<List<HomeCard>>(emptyList())
+            // 回来谁先 publish，最后再合并一次。静默刷新保留 Result，records
+            // 失败时不能当成「没有继续观看」清空旧行。
+            val resumeRef = java.util.concurrent.atomic.AtomicReference<Result<List<HomeCard>>?>(null)
             coroutineScope {
                 launch {
-                    val cards = loadResume()
-                    resumeRef.set(cards)
-                    publish(cards, bySource)
+                    val result = loadResume()
+                    resumeRef.set(result)
+                    if (!silent) publish(result.getOrDefault(emptyList()), bySource)
                 }
                 sources.forEach { sid ->
                     launch {
@@ -243,62 +266,96 @@ class HomeFeed(
                             bySource[sid] = page.items.take(RECENT_ROW_SIZE).map(::recentCard)
                         }
                         synchronized(heroPages) { heroPages[sid] = page.items }
-                        publish(resumeRef.get(), bySource)
+                        if (!silent) publish(resumeRef.get()?.getOrNull().orEmpty(), bySource)
                     }
                 }
             }
-            publish(resumeRef.get(), bySource)
             // 空手而归判定：没有任何可聚合的源（全部源没连上 / 当前源未连上），
             // 或所有可聚合的源 items 取数都失败（含库列表读取失败）。源连上了
             // 但没有可见库且没有错误不算失败（合法空态，行区照走「暂无内容」占位）。
-            loadAllFailed = sources.isEmpty() ||
+            val allFailed = sources.isEmpty() ||
                 synchronized(failedSources) { failedSources.size == sources.size }
-            loadError = if (loadAllFailed) {
+            val error = if (allFailed) {
                 synchronized(failureReasons) {
                     (active?.let { failureReasons[it] } ?: failureReasons.values.firstOrNull())
                 }
             } else {
                 null
             }
+            if (silent) {
+                // 后台静默刷新：失败的部分保留旧行 / 旧源卡片（records 失败保留
+                // 继续观看旧行；某源 items 失败保留该源最近添加旧卡），全源失败
+                // 则整表不动、也不碰错误态；成功发布后收掉旧错误态。
+                if (!allFailed) {
+                    val resumeResult = resumeRef.get()
+                    val oldResume = rows.firstOrNull { it.key == "resume" }?.cards.orEmpty()
+                    val oldRecent = rows.firstOrNull { it.key == "recent" }?.cards.orEmpty()
+                    val freshBySource = synchronized(bySource) { bySource.toMap() }
+                    val failed = synchronized(failedSources) { failedSources.toSet() }
+                    // 按 sources 原顺序重建：失败源回填旧卡不能改变多源交错顺序。
+                    val mergedBySource = linkedMapOf<String, List<HomeCard>>()
+                    sources.forEach { sid ->
+                        val fresh = freshBySource[sid]
+                        if (fresh != null) {
+                            mergedBySource[sid] = fresh
+                        } else if (sid in failed) {
+                            val oldCards = oldRecent.filter { it.sourceId == sid }
+                            if (oldCards.isNotEmpty()) mergedBySource[sid] = oldCards
+                        }
+                    }
+                    publish(
+                        resumeResult?.getOrNull() ?: oldResume,
+                        mergedBySource,
+                    )
+                    loadAllFailed = false
+                    loadError = null
+                }
+                return
+            }
+            publish(resumeRef.get()?.getOrNull().orEmpty(), bySource)
+            loadAllFailed = allFailed
+            loadError = error
             // 首屏行已经落地，loading 先收；hero 是更重的后台补全（含分批详情），
             // 不再让加载胶囊陪它等预算跑完。
             loading = false
             // 行不等 hero：hero 取数更重（含分批详情），放后面单独跑。
             loadHeroes(sources, heroPages)
         } finally {
-            loading = false
+            if (!silent) loading = false
         }
     }
 
     /** 没看过、或已经看到尾的不进续播行；当前源非空时只留该源的记录。 */
-    private suspend fun loadResume(): List<HomeCard> {
+    private suspend fun loadResume(): Result<List<HomeCard>> {
         val active = resolveActive()
-        return runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
-            .filter { !repo.isPrivateSource(it.sourceId) }
-            .filter { active == null || it.sourceId == active }
-            .filter {
-                it.positionSeconds > 0 &&
-                    (it.durationSeconds == 0L || it.positionSeconds < it.durationSeconds * 0.97)
-            }
-            .sortedByDescending { it.lastPlayed ?: 0L }
-            .take(12)
-            .map { r ->
-                HomeCard(
-                    itemId = r.itemId,
-                    detailId = r.continueDetailId(),
-                    title = r.resumeTitle(),
-                    subtitle = r.resumeEpisodeLabel(),
-                    posterPath = r.backdropPath?.takeIf { it.isNotBlank() }
-                        ?: r.posterPath?.takeIf { it.isNotBlank() },
-                    sourceId = r.sourceId,
-                    progress = if (r.durationSeconds > 0) {
-                        r.positionSeconds.toDouble() / r.durationSeconds
-                    } else {
-                        0.0
-                    },
-                    remainingSeconds = (r.durationSeconds - r.positionSeconds).coerceAtLeast(0),
-                )
-            }
+        return runCatchingNoCancellation { repo.records() }.map { records ->
+            records
+                .filter { !repo.isPrivateSource(it.sourceId) }
+                .filter { active == null || it.sourceId == active }
+                .filter {
+                    it.positionSeconds > 0 &&
+                        (it.durationSeconds == 0L || it.positionSeconds < it.durationSeconds * 0.97)
+                }
+                .sortedByDescending { it.lastPlayed ?: 0L }
+                .take(12)
+                .map { r ->
+                    HomeCard(
+                        itemId = r.itemId,
+                        detailId = r.continueDetailId(),
+                        title = r.resumeTitle(),
+                        subtitle = r.resumeEpisodeLabel(),
+                        posterPath = r.backdropPath?.takeIf { it.isNotBlank() }
+                            ?: r.posterPath?.takeIf { it.isNotBlank() },
+                        sourceId = r.sourceId,
+                        progress = if (r.durationSeconds > 0) {
+                            r.positionSeconds.toDouble() / r.durationSeconds
+                        } else {
+                            0.0
+                        },
+                        remainingSeconds = (r.durationSeconds - r.positionSeconds).coerceAtLeast(0),
+                    )
+                }
+        }
     }
 
     /** 当前源 id；不存在或属于隐私源时退回 null = 全部非隐私源。 */
