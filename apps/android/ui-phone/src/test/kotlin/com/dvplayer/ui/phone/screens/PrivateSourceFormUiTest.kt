@@ -122,6 +122,38 @@ class PrivateSourceFormUiTest {
 
     @Test
     @Config(sdk = [29])
+    fun `privacy locked edit form hides toggle and password and submits private without touching password`() {
+        var confirmed: Triple<Boolean, String, SourceConfig>? = null
+        compose.setContent {
+            DvTheme(darkTheme = true) {
+                AddSourceSheet(
+                    onDismiss = {},
+                    initial = embyInitial("src-form-lock", "隐藏源"),
+                    privacyLocked = true,
+                    onConfirm = { cfg, _, isPrivate, pw ->
+                        confirmed = Triple(isPrivate, pw, cfg)
+                        null
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("privacy-server-toggle").assertDoesNotExist()
+        compose.onNodeWithTag("privacy-password-input").assertDoesNotExist()
+        compose.onNodeWithText("已在隐私管理中隐藏；编辑保存不会修改隐私密码").assertExists()
+
+        submitFormAndWait()
+
+        val result = confirmed
+        assertTrue("锁定编辑提交应回调", result != null)
+        assertEquals(true, result!!.first)
+        assertEquals("", result.second)
+        assertEquals("src-form-lock", result.third.id)
+    }
+
+    @Test
+    @Config(sdk = [29])
     fun `toggle on with empty password submits passwordless flag with empty string`() {
         var confirmedPrivate: Boolean? = null
         var confirmedPassword: String? = null

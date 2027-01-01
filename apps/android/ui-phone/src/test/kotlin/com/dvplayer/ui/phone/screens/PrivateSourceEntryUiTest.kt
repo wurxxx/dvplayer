@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import com.dvplayer.core.DiscoveryResult
@@ -171,6 +172,7 @@ class PrivateSourceEntryUiTest {
             set(value) { session.sessionSourceId = value }
         var tab by mutableIntStateOf(0)
         var switcherOpen by mutableStateOf(false)
+        var editedSourceId by mutableStateOf<String?>(null)
 
         init {
             session.sessionSourceId = initialSession
@@ -257,6 +259,10 @@ class PrivateSourceEntryUiTest {
                 onUnlocked = { id ->
                     h.tab = 0
                     h.session.enter(id)
+                },
+                onEdit = { cfg ->
+                    h.controller.close()
+                    h.editedSourceId = cfg.id
                 },
             )
         }
@@ -471,7 +477,7 @@ class PrivateSourceEntryUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("private-password-input").assertDoesNotExist()
         compose.onNodeWithText("隐私管理").assertExists()
-        compose.onNodeWithText("取消隐藏").performClick()
+        compose.onNodeWithText("取消隐藏").performScrollTo().performClick()
         compose.waitUntil(15_000) { repo.liveHiddenConfigs.none { it.id == open.id } }
         compose.waitForIdle()
         assertTrue(repo.normalConfigs.any { it.id == open.id })
@@ -480,12 +486,36 @@ class PrivateSourceEntryUiTest {
 
         compose.onNodeWithTag("private-manage-${pw.id}").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("取消隐藏").performClick()
+        compose.onNodeWithText("取消隐藏").performScrollTo().performClick()
         compose.waitUntil(15_000) { repo.liveHiddenConfigs.isEmpty() }
         compose.waitForIdle()
         compose.onNodeWithTag("private-list-sheet").assertDoesNotExist()
         compose.onNodeWithText("管理免密源", substring = true).assertExists()
         compose.onNodeWithText("管理带密源", substring = true).assertExists()
+    }
+
+    @Test
+    fun `manage edit button hands source config to editor and keeps hidden record intact`() {
+        val repo = FakeRepo(context)
+        val cfg = config("src-edit", "待编辑私库")
+        val record = PrivacySourceRecord.passwordless()
+        seedHidden(repo, cfg, record)
+
+        val h = HostHarness(repo, LibraryPrefs(context))
+        renderHost(h)
+        longPressTitle()
+        compose.onNodeWithTag("private-manage-${cfg.id}").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("隐私管理").assertExists()
+        compose.onNodeWithTag("private-edit-${cfg.id}").assertIsEnabled().performClick()
+        compose.waitForIdle()
+
+        assertEquals(cfg.id, h.editedSourceId)
+        assertFalse(h.controller.flowOpen)
+        compose.onNodeWithText("隐私管理").assertDoesNotExist()
+        assertTrue(repo.isPrivateSource(cfg.id))
+        assertEquals(record, repo.privacyStore.get(cfg.id))
+        assertTrue(repo.normalConfigs.none { it.id == cfg.id })
     }
 
     @Test

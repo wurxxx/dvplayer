@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -141,6 +143,7 @@ internal fun PrivateSourceDialogs(
     repo: DvRepository,
     controller: PrivateFlowController,
     onUnlocked: (String) -> Unit,
+    onEdit: (SourceConfig) -> Unit = {},
 ) {
     val flowState = controller.state
     if (flowState is PrivateFlowState.Closed) return
@@ -252,6 +255,7 @@ internal fun PrivateSourceDialogs(
             onUnhidden = {
                 if (repo.liveHiddenConfigs.isEmpty()) controller.close() else controller.showList()
             },
+            onEdit = onEdit,
         )
     }
 }
@@ -518,6 +522,7 @@ private fun PrivateManageDialog(
     sourceId: String,
     onBackToList: () -> Unit,
     onUnhidden: () -> Unit,
+    onEdit: (SourceConfig) -> Unit,
 ) {
     val p = DvTheme.palette
     val scope = rememberCoroutineScope()
@@ -527,7 +532,8 @@ private fun PrivateManageDialog(
     var busy by remember(sourceId) { mutableStateOf(false) }
     var error by remember(sourceId) { mutableStateOf<String?>(null) }
 
-    val sourceName = repo.liveHiddenConfigs.firstOrNull { it.id == sourceId }?.name
+    val sourceCfg = repo.liveHiddenConfigs.firstOrNull { it.id == sourceId }
+    val sourceName = sourceCfg?.name
     AlertDialog(
         onDismissRequest = { if (!busy) onBackToList() },
         containerColor = p.surface,
@@ -554,7 +560,10 @@ private fun PrivateManageDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 DialogFullscreen()
                 // 当前状态块：锁形图标 + 状态文案；深色下靠 1px 描边分层。
                 Row(
@@ -577,6 +586,12 @@ private fun PrivateManageDialog(
                         color = p.text,
                     )
                 }
+                DialogButton(
+                    text = "编辑服务器",
+                    enabled = !busy && sourceCfg != null,
+                    onClick = { sourceCfg?.let(onEdit) },
+                    modifier = Modifier.fillMaxWidth().testTag("private-edit-$sourceId"),
+                )
                 PrivatePasswordField(
                     label = "新隐私密码",
                     value = newPassword,

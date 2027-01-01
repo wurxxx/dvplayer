@@ -122,6 +122,11 @@ fun AddSourceSheet(
     /** 新增时「添加」弹框选中的类型；编辑时以 [initial] 为准。 */
     presetKind: String? = null,
     initialCollage: LibraryCollageOptions = LibraryCollageOptions(),
+    /**
+     * 从隐私管理弹层编辑隐藏源时为 true：隐私开关锁定为开且不渲染密码区，
+     * 保存只更新源配置，不修改原隐私记录。
+     */
+    privacyLocked: Boolean = false,
 ) {
     val p = DvTheme.palette
     val editing = initial != null
@@ -188,7 +193,7 @@ fun AddSourceSheet(
     // 默认沿用旧行为：接受自签名证书（mpv 的 tls-verify=no）。只有 https 源才显示。
     var allowSelfSigned by remember { mutableStateOf(initial?.allowSelfSigned ?: true) }
     // 普通表单只服务可见源，隐私开关默认关；隐私密码独立于登录密码，空字符串即免密。
-    var privateEnabled by remember { mutableStateOf(false) }
+    var privateEnabled by remember { mutableStateOf(privacyLocked) }
     var privacyPassword by remember { mutableStateOf("") }
     var submitError by remember { mutableStateOf<String?>(null) }
     var collage by remember(initial?.id, initialCollage) { mutableStateOf(initialCollage) }
@@ -424,8 +429,8 @@ fun AddSourceSheet(
         if (closing) return
         closing = true
         val confirmedCollage = collage
-        val confirmedPrivate = privateEnabled
-        val confirmedPrivacyPassword = if (privateEnabled) privacyPassword else ""
+        val confirmedPrivate = if (privacyLocked) true else privateEnabled
+        val confirmedPrivacyPassword = if (!privacyLocked && privateEnabled) privacyPassword else ""
         scope.launch {
             // 和 macOS / Windows 对齐：关掉面板就把进行中的 Plex 登录会话丢掉。
             plexSession?.let { session ->
@@ -1054,38 +1059,54 @@ fun AddSourceSheet(
                         )
                     }
                     // 通用选项区（网盘、本地与媒体服务器都渲染）：隐私开关与独立密码草稿。
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("隐私服务器", style = DvType.Caption, color = p.text)
-                            Text(
-                                "从常规列表、搜索和观看记录中隐藏；长按「媒体库」标题进入",
-                                style = DvType.Micro,
-                                color = p.faint,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.testTag("privacy-server-toggle")) {
-                            DvToggle(privateEnabled) { on ->
-                                privateEnabled = on
-                                if (!on) privacyPassword = ""
-                                submitError = null
+                    if (privacyLocked) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("隐私服务器", style = DvType.Caption, color = p.text)
+                                Text(
+                                    "已在隐私管理中隐藏；编辑保存不会修改隐私密码",
+                                    style = DvType.Micro,
+                                    color = p.faint,
+                                )
                             }
                         }
-                    }
-                    // 隐私密码控件只在开关打开时出现（与桌面端同一语义）：
-                    // 关闭时整块隐藏 + 清草稿，不留一个禁用态的空框占位。
-                    if (privateEnabled) {
-                        Field(
-                            "隐私密码",
-                            privacyPassword,
-                            { if (it.length <= 256) privacyPassword = it },
-                            "留空则无需隐私密码",
-                            isSecret = true,
-                            modifier = Modifier.testTag("privacy-password-input"),
-                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("隐私服务器", style = DvType.Caption, color = p.text)
+                                Text(
+                                    "从常规列表、搜索和观看记录中隐藏；长按「媒体库」标题进入",
+                                    style = DvType.Micro,
+                                    color = p.faint,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.testTag("privacy-server-toggle")) {
+                                DvToggle(privateEnabled) { on ->
+                                    privateEnabled = on
+                                    if (!on) privacyPassword = ""
+                                    submitError = null
+                                }
+                            }
+                        }
+                        // 隐私密码控件只在开关打开时出现（与桌面端同一语义）：
+                        // 关闭时整块隐藏 + 清草稿，不留一个禁用态的空框占位。
+                        if (privateEnabled) {
+                            Field(
+                                "隐私密码",
+                                privacyPassword,
+                                { if (it.length <= 256) privacyPassword = it },
+                                "留空则无需隐私密码",
+                                isSecret = true,
+                                modifier = Modifier.testTag("privacy-password-input"),
+                            )
+                        }
                     }
                     if (submitError != null) {
                         Text(

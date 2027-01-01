@@ -62,6 +62,11 @@ class DvRepositoryPrivacyTest {
         var itemPages: Map<String, Page<MediaItem>> = emptyMap()
         var recordList: List<PlayRecord> = emptyList()
         var searchResult: SearchResult = SearchResult()
+        val reconnectCalls = mutableListOf<String>()
+
+        override suspend fun reconnect(sourceId: String) {
+            reconnectCalls.add(sourceId)
+        }
 
         override fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions?) {
             addSourceError?.let { throw it }
@@ -434,5 +439,91 @@ class DvRepositoryPrivacyTest {
             items = listOf(MediaItem(id = "H:m", title = "Same Movie", kind = "movie", sourceId = "H", year = 2024)),
         )
         assertNull(store.matchOne(wanted))
+    }
+
+    private class FailingUpdateSyncRepo(context: Context) : DvRepository(context) {
+        var failSync = false
+        override fun persistSourceSync(config: SourceConfig, coverOptions: LibraryCollageOptions?): Boolean =
+            if (failSync) false else super.persistSourceSync(config, coverOptions)
+    }
+
+    @Test
+    fun updatePrivateSourceConfigKeepsPasswordRecordAndDoesNotReconnectLockedSource() = runBlocking {
+        val repo = MountFakeRepo(context)
+        val source = cfg("H", kind = "custom")
+        repo.addSource(source)
+        val record = PrivacySourceRecord.passwordProtected("secret-pw", iterations = 1_000)
+        assertTrue(repo.privacyStore.save("H", record))
+        repo.reloadPrivacyRecords()
+
+        val updated = source.copy(name = "Renamed", base = "asset-2")
+        val result = repo.updatePrivateSourceConfig(updated)
+
+        assertTrue(result.isSuccess)
+        assertEquals("Renamed", repo.configs.first { it.id == "H" }.name)
+        assertEquals("asset-2", repo.configs.first { it.id == "H" }.base)
+        assertEquals(record, repo.privacyStore.get("H"))
+        assertTrue(repo.isPrivateSource("H"))
+        assertTrue(repo.normalConfigs.isEmpty())
+        assertEquals(listOf("H"), repo.liveHiddenConfigs.map { it.id })
+        assertTrue("locked private source must not reconnect into main hub", repo.reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun updatePrivateSourceConfigKeepsPasswordlessRecord() = runBlocking {
+        val repo = MountFakeRepo(context)
+        val source = cfg("P")
+        repo.addSource(source)
+        assertTrue(repo.privacyStore.save("P", PrivacySourceRecord.passwordless()))
+        repo.reloadPrivacyRecords()
+
+        val result = repo.updatePrivateSourceConfig(source.copy(name = "FreeEntry"))
+
+        assertTrue(result.isSuccess)
+        val record = repo.privacyStore.get("P")
+        assertNotNull(record)
+        assertFalse(record!!.hasPassword)
+        assertTrue(record.canEnterWithoutPassword)
+        assertEquals("FreeEntry", repo.configs.first { it.id == "P" }.name)
+    }
+
+    @Test
+    fun updatePrivateSourceConfigReconnectsUnlockedSource() = runBlocking {
+        val repo = MountFakeRepo(context)
+        val source = cfg("U")
+        repo.addSource(source)
+        val record = PrivacySourceRecord.passwordProtected("pw", iterations = 1_000)
+        assertTrue(repo.privacyStore.save("U", record))
+        repo.reloadPrivacyRecords()
+        assertNotNull(repo.unlockPrivateSource(source))
+        assertTrue("U" in repo.unlockedPrivateIds)
+
+        val result = repo.updatePrivateSourceConfig(source.copy(base = "http://127.0.0.1:9001"))
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("U"), repo.reconnectCalls)
+        assertEquals("http://127.0.0.1:9001", repo.configs.first { it.id == "U" }.base)
+        assertEquals(record, repo.privacyStore.get("U"))
+        assertTrue(repo.isPrivateSource("U"))
+    }
+
+    @Test
+    fun updatePrivateSourceConfigRollsBackOnWriteFailure() = runBlocking {
+        val repo = FailingUpdateSyncRepo(context)
+        val source = cfg("F")
+        repo.addSource(source)
+        val record = PrivacySourceRecord.passwordProtected("pw", iterations = 1_000)
+        assertTrue(repo.privacyStore.save("F", record))
+        repo.reloadPrivacyRecords()
+        repo.failSync = true
+
+        val result = repo.updatePrivateSourceConfig(source.copy(name = "Broken", base = "http://127.0.0.1:9999"))
+
+        assertTrue(result.isFailure)
+        assertEquals("Server-F", repo.configs.first { it.id == "F" }.name)
+        assertEquals("http://127.0.0.1:8096", repo.configs.first { it.id == "F" }.base)
+        assertEquals(source.name, com.dvplayer.core.config.SourceStore(context).load().first { it.id == "F" }.name)
+        assertEquals(record, repo.privacyStore.get("F"))
+        assertTrue(repo.isPrivateSource("F"))
     }
 }

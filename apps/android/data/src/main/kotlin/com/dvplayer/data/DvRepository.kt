@@ -485,6 +485,35 @@ open class DvRepository(
         return true
     }
 
+    /**
+     * 隐私管理弹层里编辑隐藏源的配置：只更新源配置，不触碰隐私记录（原密码 / 免密状态原样保留）。
+     *
+     * 写盘失败时回滚到写前配置并返回失败；未解锁的隐私源保持不挂载，
+     * 已解锁挂载的源重连一次让新配置生效（不触发全量 hub 重建）。
+     */
+    open suspend fun updatePrivateSourceConfig(config: SourceConfig): Result<Unit> {
+        if (!PrivacyRules.supportsPrivacyKind(config.kind)) {
+            return Result.failure(IllegalArgumentException("自定义脚本源不支持隐私服务器"))
+        }
+        val previous = configs.firstOrNull { it.id == config.id }
+            ?: return Result.failure(IllegalArgumentException("源不存在"))
+        return withContext(Dispatchers.IO) {
+            try {
+                if (!persistSourceSync(config)) {
+                    return@withContext Result.failure(IllegalStateException("源配置写入失败"))
+                }
+            } catch (error: Exception) {
+                runCatching { store.upsertSync(previous) }
+                configs = runCatching { store.load() }.getOrDefault(configs)
+                return@withContext Result.failure(error)
+            }
+            if (config.id in unlockedPrivateIds) {
+                reconnect(config.id)
+            }
+            Result.success(Unit)
+        }
+    }
+
     /** 管理面板改密码：仅允许非空且 ≤256 字符的新密码，源保持隐藏，不动主 hub 与源配置。 */
     open suspend fun updatePrivatePassword(sourceId: String, newPassword: String): Boolean {
         if (newPassword.isEmpty() || newPassword.length > PrivacySourceRecord.MAX_PASSWORD_LENGTH) return false

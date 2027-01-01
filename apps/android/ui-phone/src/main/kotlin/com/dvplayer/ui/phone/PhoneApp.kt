@@ -493,6 +493,8 @@ fun PhoneApp(
     var iptvAddOpen by remember { mutableStateOf(false) }
     // 编辑 / 删除走同一份配置；添加和编辑共用一个弹窗（有 initial 就是编辑）。
     var editingSource by remember { mutableStateOf<SourceConfig?>(null) }
+    // 从隐私管理弹层进入编辑的隐藏源 id；保存 / 取消后回到该源的管理弹层。
+    var editingPrivateSourceId by remember { mutableStateOf<String?>(null) }
     var deletingSource by remember { mutableStateOf<SourceConfig?>(null) }
     // 源首页左上角「源名 ▾」弹出的切换面板。
     var switchingSource by remember { mutableStateOf(false) }
@@ -505,6 +507,12 @@ fun PhoneApp(
     var discoverResourceId by remember { mutableStateOf<String?>(null) }
     // 隐藏入口流程与内存隐私会话：只活在本进程内存，绝不写持久当前源指针。
     val privateFlow = remember { PrivateFlowController() }
+
+    fun reopenPrivateManage(sourceId: String?) {
+        if (sourceId != null && repo.isPrivateSource(sourceId)) {
+            privateFlow.showManage(sourceId)
+        }
+    }
 
     fun onSourceMarkedPrivate(sourceId: String) {
         privateSession.onSourceMarkedPrivate(sourceId)
@@ -766,14 +774,32 @@ fun PhoneApp(
                         presetKind = addingKind,
                         initialCollage = initial?.let { repo.libraryCollagePrefs[it.id] }
                             ?: com.dvplayer.data.LibraryCollageOptions(),
+                        privacyLocked = initial != null && initial.id == editingPrivateSourceId,
                         onDismiss = {
+                            val privateEditId = editingPrivateSourceId
                             addingSource = false
                             addingKind = null
                             editingSource = null
+                            editingPrivateSourceId = null
+                            reopenPrivateManage(privateEditId)
                         },
                         onConfirm = { config, collage, isPrivate, privacyPassword ->
+                            val privateEditId = editingPrivateSourceId
                             val wasEditing = initial != null
-                            if (isPrivate) {
+                            if (privateEditId != null) {
+                                val result = repo.updatePrivateSourceConfig(config)
+                                val failure = result.exceptionOrNull()
+                                if (failure != null) {
+                                    failure.message ?: "保存源失败"
+                                } else {
+                                    repo.libraryCollagePrefs.save(config.id, collage)
+                                    editingSource = null
+                                    editingPrivateSourceId = null
+                                    syncLocalChange()
+                                    reopenPrivateManage(privateEditId)
+                                    null
+                                }
+                            } else if (isPrivate) {
                                 val result = repo.savePrivateSource(config, privacyPassword)
                                 val failure = result.exceptionOrNull()
                                 if (failure != null) {
@@ -842,10 +868,21 @@ fun PhoneApp(
                     CustomSourceManageSheet(
                         config = config,
                         dataDir = config.dataDir.ifBlank { context.filesDir.absolutePath },
-                        onDismiss = { editingSource = null },
-                        onReconnect = { id -> scope.launch { repo.reconnect(id) } },
+                        onDismiss = {
+                            val privateEditId = editingPrivateSourceId
+                            editingSource = null
+                            editingPrivateSourceId = null
+                            reopenPrivateManage(privateEditId)
+                        },
+                        onReconnect = { id ->
+                            // 未解锁的隐藏源不能重连：reconnect 会把它挂进主 hub。
+                            if (!repo.isPrivateSource(id) || id in repo.unlockedPrivateIds) {
+                                scope.launch { repo.reconnect(id) }
+                            }
+                        },
                         onRequestDelete = {
                             editingSource = null
+                            editingPrivateSourceId = null
                             deletingSource = config
                         },
                     )
@@ -937,6 +974,11 @@ fun PhoneApp(
                     onUnlocked = { id ->
                         tab = 0
                         privateSession.enter(id)
+                    },
+                    onEdit = { cfg ->
+                        privateFlow.close()
+                        editingPrivateSourceId = cfg.id
+                        editingSource = cfg
                     },
                 )
 
